@@ -16,10 +16,10 @@
   },
   "optionalDependencies": {
     "@agentclientprotocol/sdk": "^1.5.0",
-    "@anthropic-ai/claude-agent-sdk": "^0.3.281",
-    "@anthropic-ai/claude-code": "^2.1.281",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.282",
+    "@anthropic-ai/claude-code": "^2.1.282",
     "@github/copilot-sdk": "^1.0.14",
-    "@google/gemini-cli": "^0.60.0",
+    "@google/gemini-cli": "^0.61.0",
     "@openai/codex-sdk": "^0.156.1"
   },
   "devDependencies": {
