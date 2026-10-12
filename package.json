@@ -12,7 +12,7 @@
     "@modelcontextprotocol/sdk": "^1.32.1",
     "discord.js": "^14.27.0",
     "node-cron": "^4.6.0",
-    "zod": "^4.6.5"
+    "zod": "^4.6.6"
   },
   "optionalDependencies": {
     "@agentclientprotocol/sdk": "^1.8.0",
