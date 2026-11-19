@@ -20,7 +20,7 @@
     "@anthropic-ai/claude-code": "^2.1.327",
     "@github/copilot-sdk": "^1.0.34",
     "@google/gemini-cli": "^0.68.0",
-    "@openai/codex-sdk": "^0.169.1"
+    "@openai/codex-sdk": "^0.170.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
