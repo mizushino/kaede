@@ -55,6 +55,10 @@ test('init prompts without echo, commits only workspace templates and works with
   assert.equal(env.BOT_ADMIN_IDS, '123,456');
   assert.equal(env.RESPONSE_MODE, 'mention');
   assert.equal(env.PERMISSION_AUTO_APPROVE, '');
+  const instructions = read(path.join(p.work, 'AGENTS.md'));
+  assert.match(instructions, /prompts\/commands\//);
+  assert.match(instructions, /growth\/interests\.json/);
+  assert.equal(fs.existsSync(path.join(p.work, 'docs', 'workspace.md')), false);
   assert.equal(read(path.join(p.work, 'personality.md')), '短く答えます。\n');
   assert.deepEqual(JSON.parse(read(path.join(p.work, 'config.json'))), { language: 'ja', replyStyle: '簡潔' });
   for (const name of ['.env', 'policy.json']) assert.equal(fs.statSync(path.join(p.state, name)).mode & 0o777, 0o600);

@@ -575,7 +575,7 @@ npm run growth -- issue diagnostics
 | ワークスペース内のファイル | 内容 |
 | --- | --- |
 | [`config.json`](templates/default/config.json) | 回答言語 `language`（`auto` で相手に合わせる）と回答形式 `replyStyle` |
-| [`AGENTS.md`](templates/default/AGENTS.md) | 会話の基本方針 |
+| [`AGENTS.md`](templates/default/AGENTS.md) | 会話の基本方針、ワークスペースの使い方、学習用の資料の編集方法 |
 | [`personality.md`](templates/default/personality.md) | 性格、口調、表現の好み |
 | [`prompts/chat.md`](templates/default/prompts/chat.md) | 会話に追加する指示 |
 | [`prompts/schedules/`](templates/default/prompts/schedules/) | 定期タスクの本文。`/schedule add` の `prompt` に `@template:daily` と入力すると、実行時に `daily.md` を読み込む |
