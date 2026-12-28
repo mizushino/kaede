@@ -1,5 +1,5 @@
-import { isAdmin } from '../security/admin.js';
-import { Client, ActivityType, TextChannel, ThreadChannel, AttachmentBuilder, Message } from 'discord.js';
+import { askDiscordQuestion, canApprove } from './questions.js';
+import { Client, ActivityType, TextChannel, ThreadChannel, AttachmentBuilder } from 'discord.js';
 import { attachmentBytes } from '../security/attachments.js';
 import path from 'path';
 import { Messenger } from '../core/messenger.js';
@@ -117,7 +117,7 @@ export class DiscordMessenger extends Messenger {
       const collector = msg.createReactionCollector({
         filter: (reaction, user) => {
           if (user.bot || user.id === botId) return false;
-          if (process.env.BOT_ADMIN_IDS?.trim() && !isAdmin(user.id)) return false;
+          if (!canApprove(user.id)) return false;
           return reaction.emoji.name === '✅' || reaction.emoji.name === '❌';
         },
         max: 1,
@@ -147,115 +147,10 @@ export class DiscordMessenger extends Messenger {
     });
   }
 
-  async requestUserInput(question: string, choices?: string[], allowFreeform?: boolean): Promise<{ answer: string; wasFreeform: boolean }> {
-    const channel = await this.client.channels.fetch(this.channelId);
-    if (!channel || !(channel instanceof TextChannel || channel instanceof ThreadChannel)) {
-      throw new Error('Channel not found');
-    }
-
-    const NUMBER_EMOJIS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
-    const hasChoices = choices && choices.length > 0;
-    const canFreeform = allowFreeform !== false; // default true
-    const normalizeEmoji = (value: string): string => value.replace(/\uFE0F|\u20E3/g, '');
-    const getChoiceIndexFromReaction = (reaction: { emoji: { name?: string | null; toString(): string } }): number => {
-      const candidates = [reaction.emoji.name ?? '', reaction.emoji.toString?.() ?? '']
-        .map(normalizeEmoji)
-        .filter(Boolean);
-
-      for (const candidate of candidates) {
-        if (candidate === '🔟') return 9;
-        if (/^[1-9]$/.test(candidate)) return Number(candidate) - 1;
-      }
-
-      return -1;
-    };
-    const getChoiceIndexFromMessage = (value: string): number => {
-      const normalized = value.trim().replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
-      if (normalized === '10') return 9;
-      if (/^[1-9]$/.test(normalized)) return Number(normalized) - 1;
-      return -1;
-    };
-
-    // Build prompt message
-    let prompt = `❓ **質問**\n${question}`;
-    if (hasChoices) {
-      prompt += '\n\n' + choices.map((c, i) => `${NUMBER_EMOJIS[i] ?? `${i + 1}.`} ${c}`).join('\n');
-      if (canFreeform) {
-        prompt += '\n\n💬 リアクションで選択、またはメッセージで自由回答';
-      }
-    }
-
-    const msg = await channel.send(prompt);
-    const botId = this.client.user?.id;
-    const timeoutMs = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
-
-    return new Promise<{ answer: string; wasFreeform: boolean }>((resolve) => {
-      let settled = false;
-      let timer: NodeJS.Timeout | null = null;
-      const reactionCollector = hasChoices
-        ? msg.createReactionCollector({
-            filter: (reaction, user) => {
-              if (user.bot || user.id === botId) return false;
-              const idx = getChoiceIndexFromReaction(reaction);
-              return idx >= 0 && idx < choices.length;
-            },
-            max: 1,
-            time: timeoutMs,
-          })
-        : null;
-      const messageCollector = canFreeform
-        ? channel.createMessageCollector({
-            filter: (m: Message) => m.author.id !== botId,
-            max: 1,
-            time: timeoutMs,
-          })
-        : null;
-
-      const finalize = (result: { answer: string; wasFreeform: boolean }, displaySuffix: string) => {
-        if (settled) return;
-        settled = true;
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        try {
-          reactionCollector?.stop('settled');
-          messageCollector?.stop('settled');
-          void msg.reactions.removeAll().catch(() => {});
-          void msg.edit(prompt + displaySuffix).catch(() => {});
-        } catch (err) {
-          // Resolve regardless so callers don't hang on cleanup failures.
-          void err;
-        }
-        resolve(result);
-      };
-
-      timer = setTimeout(() => {
-        finalize({ answer: '', wasFreeform: true }, '\n\n**→ ⏰ タイムアウト**');
-      }, timeoutMs);
-
-      reactionCollector?.on('collect', (reaction) => {
-        const idx = getChoiceIndexFromReaction(reaction);
-        const answer = idx >= 0 && idx < choices!.length ? choices![idx] : '';
-        finalize({ answer, wasFreeform: false }, `\n\n**→ ${answer}**`);
-      });
-
-      messageCollector?.on('collect', (collected) => {
-        const rawAnswer = collected.content ?? '';
-        const choiceIndex = hasChoices ? getChoiceIndexFromMessage(rawAnswer) : -1;
-        const answer = choiceIndex >= 0 && choices && choiceIndex < choices.length ? choices[choiceIndex] : rawAnswer;
-        finalize({ answer, wasFreeform: choiceIndex < 0 }, `\n\n**→ 💬 ${answer.slice(0, 100)}**`);
-      });
-
-      // Add reaction emojis after collectors are active.
-      if (hasChoices) {
-        void (async () => {
-          for (let i = 0; i < Math.min(choices.length, NUMBER_EMOJIS.length); i++) {
-            if (settled) break;
-            await msg.react(NUMBER_EMOJIS[i]).catch(() => {});
-          }
-        })();
-      }
-    });
+  async requestUserInput(question: string, choices?: string[], allowFreeform?: boolean, mode?: 'approval') {
+    const { answer, wasFreeform } = await askDiscordQuestion(this.client, {
+      channelId: this.channelId, requesterId: this.requesterId, mode,
+    }, { question, options: choices?.map(label => ({ label })), allowFreeform });
+    return { answer, wasFreeform };
   }
 }

@@ -395,15 +395,12 @@ export abstract class AcpProvider extends BaseProvider {
     ].join('\n\n');
 
     try {
-      const { answer } = await this.context.messenger.requestUserInput(prompt, choices, false);
-      const selected = params.options.find(option => option.name === answer)
-        ?? params.options.find(option => option.kind === 'reject_once')
-        ?? params.options[0];
-
-      if (!selected) return { outcome: { outcome: 'cancelled' } };
+      const { answer, wasFreeform } = await this.context.messenger.requestUserInput(prompt, choices, false, 'approval');
+      const matches = params.options.filter(option => option.name === answer);
+      if (!answer || wasFreeform || matches.length !== 1) return { outcome: { outcome: 'cancelled' } };
 
       return {
-        outcome: { outcome: 'selected', optionId: selected.optionId },
+        outcome: { outcome: 'selected', optionId: matches[0].optionId },
       };
     } catch (err) {
       logger.error(`[${this.name}] Permission prompt failed:`, err);

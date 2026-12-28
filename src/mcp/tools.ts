@@ -1,10 +1,10 @@
 import type { Client } from 'discord.js';
 import { z } from 'zod';
-import { FunctionService } from '../core/function_service.js';
+import type { FunctionService } from '../core/function_service.js';
 import { getDiscordToolContracts } from '../core/tool_contract.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { DiscordTools } from './discord_tools.js';
-import { Questions } from './questions.js';
+import { askUser } from './questions.js';
 
 const ScheduleAddSchema = z.object({
   cron: z.string(),
@@ -18,9 +18,12 @@ const ScheduleIdSchema = z.object({
   id: z.string(),
 });
 
-export function createTools(discord: Client, scheduler: Scheduler, functions: FunctionService) {
+export function createTools(discord: Client, scheduler: Scheduler | undefined, functions: FunctionService) {
   const messages = new DiscordTools(discord);
-  const questions = new Questions(discord);
+  const schedules = () => {
+    if (!scheduler) throw new Error('Schedule management unavailable');
+    return scheduler;
+  };
   return async (name: string, args: unknown, sessionKey: string) => {
     if (!getDiscordToolContracts().some(t => t.name === name)) throw new Error('Unknown tool');
     const text = (result: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(result) }] });
@@ -28,11 +31,11 @@ export function createTools(discord: Client, scheduler: Scheduler, functions: Fu
       case 'send_message': return messages.sendMessage(args, sessionKey);
       case 'get_messages': return messages.getMessages(args);
       case 'get_channels': return messages.getChannels(args);
-      case 'ask_user': return questions.askUser(args);
-      case 'add_schedule': return text({ success: true, schedule: scheduler.add(ScheduleAddSchema.parse(args)) });
-      case 'list_schedules': return text({ schedules: scheduler.list() });
+      case 'ask_user': return askUser(discord, args, sessionKey);
+      case 'add_schedule': return text({ success: true, schedule: schedules().add(ScheduleAddSchema.parse(args)) });
+      case 'list_schedules': return text({ schedules: schedules().list() });
       case 'remove_schedule':
-        return text(scheduler.remove(ScheduleIdSchema.parse(args).id) ? { success: true } : { error: 'Schedule not found' });
+        return text(schedules().remove(ScheduleIdSchema.parse(args).id) ? { success: true } : { error: 'Schedule not found' });
       default: return text(await functions.invoke(name, args));
     }
   };

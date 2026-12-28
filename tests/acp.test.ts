@@ -137,6 +137,7 @@ if (process.argv[2] === '--stdio') {
       }), /outside the allowed workspace/);
       await provider.sendPrompt('hello', { model: 'large' });
       assert.equal(requestUserInput.mock.callCount(), 1);
+      assert.equal(requestUserInput.mock.calls[0].arguments.at(-1), 'approval');
       assert.deepEqual(await provider.getContextUsage(), {
         totalTokens: 25, maxTokens: 200, percentage: 12.5, model: 'large', categories: [],
       });
@@ -144,6 +145,26 @@ if (process.argv[2] === '--stdio') {
       await provider.dispose();
       await rm(workspaceDir, { recursive: true, force: true });
     }
+  });
+
+  test('ACP cancels on timeout and ambiguous approval choices', async () => {
+    let response = { answer: '', wasFreeform: true };
+    const messenger = { async requestUserInput() { return response; } } as unknown as Messenger;
+    const provider = new TestProvider({ workspaceDir: tmpdir(), messenger, channelId: 'test', sessionKey: 'test' });
+    const result = await provider.requestPermission({
+      sessionId: 'test', toolCall: { toolCallId: '1', kind: 'edit' },
+      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+    });
+    assert.deepEqual(result.outcome, { outcome: 'cancelled' });
+    response = { answer: 'Allow', wasFreeform: false };
+    const ambiguous = await provider.requestPermission({
+      sessionId: 'test', toolCall: { toolCallId: '2', kind: 'edit' },
+      options: [
+        { optionId: 'always', name: 'Allow', kind: 'allow_always' },
+        { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+      ],
+    });
+    assert.deepEqual(ambiguous.outcome, { outcome: 'cancelled' });
   });
 
   test('Antigravity selects the ACP subcommand, resumes a session and cancels the active turn', async t => {

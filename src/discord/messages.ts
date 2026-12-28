@@ -1,3 +1,4 @@
+import { consumeQuestionReply } from './questions.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PermissionFlagsBits, type Message } from 'discord.js';
@@ -33,6 +34,7 @@ export async function textWatch(message: Message, filter: ResponseFilter) {
 export async function receive(ctx: MessageContext, message: Message) {
   if (message.author.bot || message.webhookId || message.system || message.interaction || message.interactionMetadata) return;
   if ((!message.content && !message.attachments.size) || ctx.duplicate(message.id)) return;
+  if (consumeQuestionReply(message)) return;
   if (await textWatch(message, ctx.filter)) return;
   if (!ctx.filter.shouldRespond(message, message.client.user.id)) return;
 
