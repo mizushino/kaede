@@ -263,6 +263,55 @@ test('workspace comparison uses working revisions and retained outcomes, indepen
   assert.doesNotMatch((await fresh().nightly()).report, /応答成功率/);
 });
 
+test('a withdrawal during another channel’s reflection also updates the rollback comparison', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-late-rating-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let revision = 'old';
+  let first: string | undefined;
+  const channels = new GrowthChannels(dir, '1', async events => {
+    if (!first) first = events[0].id[0];
+    else channels.forChannel(first).feedback('4', '119', 'down', true);
+    return null;
+  }, undefined, () => revision);
+  for (const channel of ['2', '3']) {
+    const store = channels.forChannel(channel);
+    store.join('4');
+    for (let i = 0; i < 20; i++) {
+      revision = i < 10 ? 'old' : 'new';
+      const reply = String(100 + i);
+      store.record('4', channel + i, '質問');
+      store.reply('4', channel + i, reply, '回答');
+      store.feedback('4', reply, i < 18 ? 'up' : 'down');
+    }
+  }
+  const { impact, metrics, deliveries } = await channels.nightly(['source', 'issues']);
+  assert.equal(deliveries.prepare('source').down, 3);
+  assert.equal(impact.regression('old', 'new', 20, 0.2), false);
+  assert.equal(impact.recent.down, 3);
+  assert.equal(metrics.down, 3);
+  assert.equal(deliveries.prepare('issues').down, 3);
+});
+
+test('nightly excludes forgotten accounts but keeps evidence from failed planners', async t => {
+  const { file } = setup(t);
+  const dir = path.resolve(path.dirname(file), '../../..');
+  const channels = new GrowthChannels(dir, '1', async events => {
+    if (events[0].id === '1') channels.forChannel('2').forget('3');
+    else throw new Error('planner unavailable');
+    return null;
+  });
+  const store = channels.forChannel('2');
+  store.join('4');
+  store.record('3', '1', '削除する質問')!.failure('provider');
+  store.record('4', '2', '再試行する質問')!.failure('tool');
+  const result = await channels.nightly(['source']);
+  assert.equal(result.failed, 1);
+  assert.match(result.report, /参加登録 1 件/);
+  assert.equal(result.impact.recent.completed, 1);
+  assert.deepEqual(result.deliveries.prepare('source'), { requests: 1, failures: 1, corrections: 0, down: 0 });
+  assert.equal(fs.existsSync(file), false);
+});
+
 test('durable delivery retains only failed consumers and respects late ratings and forget', async t => {
   const { store, file } = setup(t);
   const dir = path.resolve(path.dirname(file), '../../..');
@@ -591,4 +640,19 @@ test('an explicit early review is invalidated when the reply arrives during or a
   other.reply('3', '1', '10', '要約');
   assert.match(other.review('3', 'approve'), /確認待ちの提案はありません/);
   assert.match(await other.reflect('3'), /変更なし/);
+});
+
+test('late failure invalidates a pending proposal and reopens its source for reflection', async t => {
+  const seen: (string | undefined)[] = [];
+  const { store, open } = setup(t, async events => {
+    seen.push(events[0].failure);
+    return events[0].failure ? null : { source: '1', goal: '資料整理', lesson: '要点を示す', triggers: ['資料'], steps: [] };
+  });
+  const request = store.record('3', '1', '資料をまとめて')!;
+  assert.match(await store.reflect('3'), /採用するには/);
+  request.failure('provider');
+  assert.match(open().review('3', 'approve'), /確認待ちの提案はありません/);
+  assert.equal((await open().nightly()).metrics.failures, 1);
+  assert.equal((await open().nightly()).metrics.failures, 0);
+  assert.deepEqual(seen, [undefined, 'provider']);
 });

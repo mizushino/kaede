@@ -2,7 +2,7 @@ import { control } from './control.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { Deliveries, type Consumer, skillImpact, syncPendingRating, WorkspaceImpact } from './outcomes.js';
+import { addEvidence, counters, Deliveries, type Consumer, skillImpact, syncPendingRating, WorkspaceImpact } from './outcomes.js';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
 import { execute, normalize, excerpt, previewSchema, recall, replay, sensitive, validity, usable, conflict, type Experience, type Planner, type Skill } from './skills.js';
@@ -298,6 +298,7 @@ export class GrowthStore {
           const event = latest?.events.find(e => e.id === id);
           if (latest && event && !event.failure) {
             event.failure = kind;
+            if (latest.pending?.source === id) delete latest.pending;
             event.reviewed = false;
             this.save(user, latest, false);
           }
@@ -437,42 +438,63 @@ export class GrowthStore {
     return summary(p);
   }
 
-  async nightly(impact?: WorkspaceImpact, deliveries = new Deliveries([])) {
+  nightly(impact?: WorkspaceImpact, deliveries = new Deliveries([])) {
+    return GrowthStore.reviewAll([this], impact, deliveries);
+  }
+
+  static async reviewAll(stores: GrowthStore[], impact: WorkspaceImpact | undefined, deliveries: Deliveries) {
     let pending = 0, failed = 0;
-    const metrics = { requests: 0, down: 0, corrections: 0, failures: 0 };
-    const users = fs.existsSync(this.dir) ? fs.readdirSync(this.dir).filter(f => /^\d+\.json$/.test(f)) : [];
-    for (const file of users) {
+    const metrics = counters();
+    const profiles: { store: GrowthStore; user: string; reflectionFailed: boolean }[] = [];
+    for (const store of stores) {
       control()?.remaining();
-      const user = file.slice(0, -5);
+      let files: string[];
       try {
-        const loaded = this.load(user);
-        if (!loaded) continue;
-        const p = loaded.profile;
-        const fresh = deliveries.collect(p.events);
-        if (loaded.pruned || Object.values(fresh).some(Boolean)) this.save(user, p, false);
-        metrics.requests += fresh.requests;
-        metrics.failures += fresh.failures;
-        metrics.corrections += fresh.corrections;
-        metrics.down += fresh.down;
-        try {
-          await this.reflect(user, true);
-        } finally {
-          const current = this.read(user);
-          if (current?.pending) pending++;
-          if (current) {
-            impact?.observe(current.events);
-            deliveries.register(current.events, apply => {
-              const latest = this.read(user);
-              if (latest && apply(latest.events)) this.save(user, latest, false);
-            });
-          }
-        }
+        files = fs.existsSync(store.dir) ? fs.readdirSync(store.dir) : [];
       } catch {
         failed++;
-        logger.warn('[Growth] Skipping failed reflection');
+        logger.warn('[Growth] Skipping unavailable channel');
+        continue;
+      }
+      for (const file of files) {
+        if (!/^\d+\.json$/.test(file)) continue;
+        control()?.remaining();
+        const user = file.slice(0, -5);
+        let reflectionFailed = false;
+        try { await store.reflect(user, true); }
+        catch {
+          reflectionFailed = true;
+          failed++;
+          logger.warn('[Growth] Skipping failed reflection');
+        }
+        profiles.push({ store, user, reflectionFailed });
       }
     }
-    return { metrics, profiles: users.length, pending, failed };
+    // Other channels can take minutes to reflect. Read current ratings,
+    // replies and enrollment together after the last await so delivery and
+    // automatic rollback use the same observations, even if planning failed.
+    let enrolled = profiles.length;
+    for (const { store, user, reflectionFailed } of profiles) {
+      control()?.remaining();
+      try {
+        const loaded = store.load(user);
+        if (!loaded) { enrolled--; continue; }
+        const p = loaded.profile;
+        const fresh = deliveries.collect(p.events);
+        if (loaded.pruned || Object.values(fresh).some(Boolean)) store.save(user, p, false);
+        addEvidence(metrics, fresh);
+        if (p.pending) pending++;
+        impact?.observe(p.events);
+        deliveries.register(p.events, apply => {
+          const latest = store.read(user);
+          if (latest && apply(latest.events)) store.save(user, latest, false);
+        });
+      } catch {
+        if (!reflectionFailed) failed++;
+        logger.warn('[Growth] Skipping unavailable observations');
+      }
+    }
+    return { metrics, profiles: enrolled, pending, failed };
   }
 }
 
@@ -502,27 +524,12 @@ export class GrowthChannels {
 
   async nightly(consumers: Consumer[] = []) {
     const deliveries = new Deliveries(consumers);
-    let profiles = 0, pending = 0, failed = 0;
-    const metrics = { requests: 0, down: 0, corrections: 0, failures: 0 };
     const impact = new WorkspaceImpact(control()?.zone);
     // Discover enrolled channels on disk, including those silent since the last restart.
-    for (const entry of fs.readdirSync(this.root, { withFileTypes: true })) {
-      control()?.remaining();
-      if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) continue;
-      try {
-        const result = await this.forChannel(entry.name).nightly(impact, deliveries);
-        profiles += result.profiles;
-        pending += result.pending;
-        failed += result.failed;
-        metrics.requests += result.metrics.requests;
-        metrics.down += result.metrics.down;
-        metrics.corrections += result.metrics.corrections;
-        metrics.failures += result.metrics.failures;
-      } catch {
-        failed++;
-        logger.warn('[Growth] Skipping unavailable channel');
-      }
-    }
+    const stores = fs.readdirSync(this.root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && /^\d+$/.test(entry.name))
+      .map(entry => this.forChannel(entry.name));
+    const { metrics, profiles, pending, failed } = await GrowthStore.reviewAll(stores, impact, deliveries);
     const report = `🌙 成長日記　参加登録 ${profiles} 件・確認待ち ${pending} 件・処理失敗 ${failed} 件。各チャンネルの /growth status で自分の詳細を確認できます。`;
     const delta = `新規依頼 ${metrics.requests} 件・新たな失敗 ${metrics.failures} 件・訂正 ${metrics.corrections} 件・低評価 ${metrics.down} 件`;
     return { metrics, deliveries, impact, pending, failed, report: [report, delta, impact.report(this.revision?.())].filter(Boolean).join('\n') };
