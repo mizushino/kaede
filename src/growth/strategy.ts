@@ -45,9 +45,11 @@ export function remember(base: string, fingerprint: string, task: Task, outcome:
     .run(Date.now(), base, fingerprint, task, outcome, Math.round(ms));
   db.exec('DELETE FROM attempts WHERE id <= (SELECT MAX(id)-200 FROM attempts)');
 }
-export function previouslyFailed(base: string, fingerprint: string) {
-  return !!control()?.db.prepare(`SELECT 1 FROM attempts WHERE fingerprint=? AND
-    ((base=? AND outcome IN ('invalid','reproduce','regression')) OR outcome='reverted') LIMIT 1`).get(fingerprint, base);
+export function previouslyFailed(base: string, fingerprint: string, trial = fingerprint) {
+  // A corrected test can justify a fresh trial, never re-adoption of a rollback.
+  return !!control()?.db.prepare(`SELECT 1 FROM attempts WHERE
+    (fingerprint=? AND base=? AND outcome IN ('invalid','reproduce','regression'))
+    OR (fingerprint=? AND outcome='reverted') LIMIT 1`).get(trial, base, fingerprint);
 }
 export function history(run = control(), count = 8) {
   if (!run) return [];

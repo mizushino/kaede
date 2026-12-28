@@ -15,6 +15,12 @@ const run = promisify(execFile);
 const code = /\.[cm]?[jt]s$/i;
 export type Candidate = { edit: Edit; content: string; fingerprint: string; size: number; ms: number };
 
+// A patch has one identity across deployments. A failed experiment also
+// depends on the test(s) used to evaluate it. Never store their source.
+function trialId(fingerprint: string, test?: string) {
+  return test ? digest(JSON.stringify([fingerprint, test])) : fingerprint;
+}
+
 export async function checkInContainer(dir: string, regression?: string): Promise<boolean> {
   if (dir.includes(':')) throw new Error('Invalid mount path');
   const command = regression ? ['node', '--test', regression] : ['node', '--test'];
@@ -57,14 +63,17 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
   const run = control();
   const task = options.task ?? 'owner';
   const check = options.check ?? checkInContainer;
-  const candidates: Candidate[] = [];
+  const prepared: Candidate[] = [];
   const seen = new Set<string>();
   let failure: unknown = new Error('No new candidate');
+  function record(edit: Edit, id: string, result: 'invalid' | 'reproduce' | 'regression' | 'passed', ms = 0) {
+    recordAction(id, edit.action ?? (edit.file.endsWith('.md') ? 'docs' : edit.find ? 'fix' : 'feature'));
+    remember(base, id, task, result, ms);
+  }
   for (const edit of edits) {
     const fingerprint = digest(JSON.stringify([edit.file, edit.find, edit.replace]));
-    if (seen.has(fingerprint) || previouslyFailed(base, fingerprint)) continue;
-    seen.add(fingerprint);
-    recordAction(fingerprint, edit.action ?? (edit.file.endsWith('.md') ? 'docs' : edit.find ? 'fix' : 'feature'));
+    const trial = trialId(fingerprint, edit.test);
+    if (seen.has(fingerprint) || previouslyFailed(base, fingerprint, trial)) continue;
     try {
       const content = await prepare(dir, snapshot, edit);
       if (options.project?.tool && (!/^functions\/[a-zA-Z][\w-]*\.ts$/.test(edit.file) || edit.find ||
@@ -72,18 +81,18 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
         throw new Error('Invalid tool proposal');
       }
       const size = Buffer.byteLength(edit.find) + Buffer.byteLength(edit.replace);
-      candidates.push({ edit, content, fingerprint, size, ms: 0 });
+      seen.add(fingerprint);
+      prepared.push({ edit, content, fingerprint, size, ms: 0 });
     } catch (err) {
       failure = err;
-      remember(base, fingerprint, task, 'invalid');
+      record(edit, trial, 'invalid');
     }
   }
-  if (!candidates.length) throw failure;
+  if (!prepared.length) throw failure;
   // Every alternative must solve the same problem under the same tests.
-  if (new Set(candidates.map(c => c.edit.file)).size !== 1) throw new Error('Expected alternatives for one file');
-  run?.charge({ experiments: candidates.length });
+  if (new Set(prepared.map(c => c.edit.file)).size !== 1) throw new Error('Expected alternatives for one file');
   const tests = new Map<string, string>();
-  for (const text of new Set(candidates.map(c => c.edit.test))) {
+  for (const text of new Set(prepared.map(c => c.edit.test))) {
     if (!text) continue;
     const regression = 'tests/learned-' + randomUUID() + '.test.ts';
     await validatePath(dir, regression, true);
@@ -96,7 +105,7 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
     await validatePath(dir, name, true);
     tests.set(name, [
       "import assert from 'node:assert/strict';",
-      "import { createTools } from '../" + candidates[0].edit.file + "';",
+      "import { createTools } from '../" + prepared[0].edit.file + "';",
       'const tools = createTools({});',
       'assert.ok(Array.isArray(tools) && tools.length > 0);',
       'assert.equal(new Set(tools.map(t => t.name)).size, tools.length);',
@@ -108,6 +117,12 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
       '}',
     ].join('\n'));
   }
+  // Competing patches run against the same suite. Ignore random filenames
+  // and ordering when deciding whether that exact trial already failed.
+  const suite = tests.size ? digest(JSON.stringify([...tests.values()].sort())) : undefined;
+  const candidates = prepared.filter(c => !previouslyFailed(base, c.fingerprint, trialId(c.fingerprint, suite)));
+  if (!candidates.length) throw failure;
+  run?.charge({ experiments: candidates.length });
   const tmp = await fs.mkdtemp(path.join(dir, '.git', 'growth-check-'));
   const results: Candidate[] = [];
   const scores: string[] = [];
@@ -130,7 +145,9 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
       for (const [file, text] of tests) {
         await writeFile(original, file, text);
         if (await evaluate(original, file)) {
-          for (const c of candidates.filter(c => c.edit.test === text)) remember(base, c.fingerprint, task, 'reproduce');
+          for (const c of prepared.filter(c => c.edit.test === text)) {
+            record(c.edit, trialId(c.fingerprint, text), 'reproduce');
+          }
           throw new Error('Test does not reproduce failure');
         }
       }
@@ -149,7 +166,7 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
       const valid = !tests.size || passed === tests.size + 1;
       const label = tests.size ? passed + '/' + (tests.size + 1) + '・' + c.ms + 'ms' : c.size + 'B';
       scores.push('案' + (i + 1) + ' ' + label);
-      remember(base, c.fingerprint, task, valid ? 'passed' : 'regression', c.ms);
+      record(c.edit, valid ? c.fingerprint : trialId(c.fingerprint, suite), valid ? 'passed' : 'regression', c.ms);
       if (valid) results.push(c);
     }
   } catch (err) {

@@ -15,6 +15,7 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { initWorkspace, activeRevision } from '../src/growth/workspace.js';
 import { evolveSource, runWorkspaceCycle } from '../src/growth/source.js';
+import { compete } from '../src/growth/verification.js';
 
 const metrics = { requests: 6, corrections: 2, down: 1, failures: 1 };
 const file = 'functions/counter.ts';
@@ -234,6 +235,37 @@ test('a known failing patch is not rerun on the same base after restart', async 
   await assert.rejects(attempt(), /No new candidate/);
   assert.equal(check.mock.callCount(), 2);
   assert.equal(head(), old);
+});
+
+test('a corrected test can retry the same change after a missing test or failed reproduction', async t => {
+  const { env, dir, head } = await fixture(t);
+  const check = async (cwd: string, test?: string) => {
+    if (!test) return true;
+    const contents = await fs.readFile(path.join(cwd, test), 'utf8');
+    return contents.includes('always passes') || (await fs.readFile(path.join(cwd, file), 'utf8')).includes('a + b');
+  };
+  const attempt = (test?: string) => withControl(env, () =>
+    evolveSource(env, metrics, { plan: async () => ({ ...edit, test }), check }));
+  await assert.rejects(attempt(), /Regression test required/);
+  const bad = '// always passes\n' + edit.test;
+  await assert.rejects(attempt(bad), /does not reproduce/);
+  await assert.rejects(attempt(bad), /No new candidate/);
+  await attempt(edit.test);
+  assert.match(git(dir, 'show', head() + ':' + file), /a \+ b/);
+});
+
+test('a revised shared test suite permits a new trial without rerunning a failed suite in another order', async t => {
+  const { env, dir, head } = await fixture(t);
+  const bad = { ...edit, replace: 'return 42', test: '// invalid expectation\n' + edit.test };
+  const check = async (cwd: string, test?: string) => !test ||
+    !(await fs.readFile(path.join(cwd, test), 'utf8')).includes('invalid expectation') &&
+    (await fs.readFile(path.join(cwd, file), 'utf8')).includes('a + b');
+  const attempt = (...items: typeof edit[]) => withControl(env, () =>
+    evolveSource(env, metrics, { plan: async () => items, check }));
+  await assert.rejects(attempt(edit, bad), /Candidate failed/);
+  await assert.rejects(attempt(bad, edit), /No new candidate/);
+  await attempt(edit);
+  assert.match(git(dir, 'show', head() + ':' + file), /a \+ b/);
 });
 
 test('pending deployment recovery preserves fresh source evidence until a later cycle evaluates it', async t => {
@@ -504,6 +536,10 @@ test('failed checkout smoke check restores the previous tree and records a faile
   assert.match(result,/採用後.*復元/);
   assert.equal(head(),activeRevision(env));
   assert.equal(git(dir,'diff',old,head()),'');
+  await assert.rejects(withControl(env, () => evolveSource(env, metrics, {
+    plan: async () => ({ ...edit, test: '// changed test\n' + edit.test }),
+    check: async () => assert.fail('a rolled-back change must stay blocked'),
+  })), /No new candidate/);
 });
 
 test('a project researches committed references, proposes a change and waits for adoption across restarts', async t => {
