@@ -1,13 +1,13 @@
 # 🍁 Kaede
 
-GitHub Copilot SDK / Claude Agent SDK / Codex SDK / Gemini CLI (ACP) を利用した Discord AI エージェント。チャンネルやフォーラムスレッドで AI アシスタントと対話できます。
+GitHub Copilot SDK / Claude Agent SDK / Codex SDK / Antigravity CLI (ACP) / 汎用 ACP を利用した Discord AI エージェント。チャンネルやフォーラムスレッドで AI アシスタントと対話できます。
 
 ## ✨ 特徴
 
 - 🎯 **Discord 徹底連携**: 画像認識、ステータス表示、リアクション承認、カスタムプロンプトコマンドなど、Discord の機能をフル活用した対話が可能です。
 - 🧩 **自律的な拡張性**: ボット自身が自らツールを作成・実装する「関数システム」を搭載し、必要な機能を会話から追加できます。
 - 📅 **スケジュール機能**: cron ベースのスケジューラを内蔵し、定期的なニュース巡回や定型タスクを自動で走らせられます。
-- 🔁 **マルチ SDK 対応**: Copilot SDK / Claude Agent SDK / Codex SDK / Gemini CLI (ACP) をサポートし、用途に応じた最適なエージェントを選択できます。
+- 🔁 **マルチ SDK 対応**: Copilot SDK / Claude Agent SDK / Codex SDK / Antigravity CLI (ACP) / 汎用 ACP から、用途に応じたエージェントを選択できます。
 - 🔀 **動的モデル切り替え**: `/model` コマンドで、対話中でも利用するモデルをワンタッチで切り替えられます。
 - 🔐 **柔軟な権限管理**: 操作種別ごとの自動承認や、Discord リアクションによる対話的な承認をきめ細かく制御できます。
 - 🌐 **マルチスコープ対応**: チャンネル単位／サーバー単位でセッションを使い分け、目的に応じた会話空間を構築できます。
@@ -32,7 +32,7 @@ cd kaede
 npm install
 ```
 
-> **Note:** 各 Provider の SDK / CLI（`@github/copilot-sdk` / `@anthropic-ai/claude-agent-sdk` `@anthropic-ai/claude-code` / `@openai/codex-sdk` / `@agentclientprotocol/sdk` / `@google/gemini-cli`）は `optionalDependencies` として定義されています。`npm install` でも全部インストールされますが、利用しない Provider のインストールに失敗しても起動には影響しません。利用中の Provider に必要な依存が見つからない場合のみ、起動時にエラーが表示されます。
+> 各 Provider の SDK は `optionalDependencies` として定義されています。Antigravity CLI（`agy`）や汎用 ACP で使う CLI は別途インストールしてください。
 >
 > 必要な SDK だけインストールしたい場合は、`npm install --omit=optional` の後に使う SDK だけ個別にインストールしてください。
 >
@@ -41,7 +41,7 @@ npm install
 > npm install @github/copilot-sdk        # Copilot を使う場合
 > # npm install @anthropic-ai/claude-agent-sdk @anthropic-ai/claude-code  # Claude を使う場合
 > # npm install @openai/codex-sdk        # Codex を使う場合
-> # npm install @agentclientprotocol/sdk @google/gemini-cli  # Gemini を使う場合
+> # npm install @agentclientprotocol/sdk@^2.16.1  # Antigravity CLI または汎用 ACP を使う場合
 > ```
 
 ### 4. 環境変数の設定
@@ -61,9 +61,10 @@ cp ./examples/.env.example.claude .env
 cp ./examples/.env.example.codex .env
 ```
 
-#### Gemini を使用する場合
+#### Antigravity CLI を使用する場合
+
 ```sh
-cp ./examples/.env.example.gemini .env
+cp ./examples/.env.example.antigravity .env
 ```
 
 ### 5. AI Provider の認証設定
@@ -101,14 +102,14 @@ npm start
 
 ## 🤖 AI Provider
 
-Kaede は **GitHub Copilot SDK**、**Claude Agent SDK**、**Codex SDK**、**Gemini CLI (ACP)**、**汎用 ACP**（環境変数だけで任意の ACP 対応 CLI を接続）の 5 つの AI Provider に対応しています。`AGENT_PROVIDER` 環境変数で切り替えます。
+Kaede は **GitHub Copilot SDK**、**Claude Agent SDK**、**Codex SDK**、**Antigravity CLI (ACP)**、**汎用 ACP**（環境変数だけで任意の ACP 対応 CLI を接続）の 5 つの AI Provider に対応しています。`AGENT_PROVIDER` 環境変数で切り替えます。
 
-| `AGENT_PROVIDER` | 実行方式 | 主なモデル環境変数 |
-|------------------|----------|--------------------|
+| `AGENT_PROVIDER` | 実行方式 |
+|------------------|----------|
 | `copilot`（デフォルト） | GitHub Copilot SDK |
 | `claude` | Claude Agent SDK (`claude`) |
 | `codex` | OpenAI Codex SDK (`codex`) |
-| `gemini` | Gemini CLI (`gemini`) |
+| `antigravity` | Antigravity CLI（`agy acp`） |
 | `acp` | 任意の ACP CLI（`ACP_COMMAND` で指定） |
 
 ### 切り替え方法
@@ -305,34 +306,26 @@ Codex SDK には Claude / Copilot のような外部承認コールバックが�
 
 ---
 
-### 🔷 Gemini CLI（`AGENT_PROVIDER=gemini`）
+### 🔷 Antigravity CLI（`AGENT_PROVIDER=antigravity`）
 
-#### 認証
+Kaede は `WORKSPACE_DIR` で `agy acp` を起動し、`@agentclientprotocol/sdk` 2.16.1 の安定版 API で [ACP v1](https://antigravity.google/docs/ide/extensions/acp/) に接続します。Discord 操作には同梱の MCP サーバーを使います。
 
-Gemini provider は **Gemini CLI を ACP server として起動**し、Discord 操作は同梱の MCP サーバー経由で実行します。
+#### インストールと初回ログイン
 
-- **方法 A: `gemini` でログイン済み**  
-  `npx gemini` を一度起動して Google アカウントでログインしておくと、その認証情報を再利用します。Google One AI Premium / Code Assist など、CLI 側で使える契約もそのまま活かせます。
-- **方法 B: API キー**  
-  `GEMINI_API_KEY` を `.env` に設定すると API キー認証で動かせます。
+1. [公式のインストール手順](https://antigravity.google/docs/getting-started/?tab=cli) に従って、`agy acp` に対応する Antigravity CLI（[1.5.0 以降](https://antigravity.google/docs/changelog/)）をインストールします。
+2. Bot を実行する OS ユーザーで `agy acp --help` を確認し、ターミナルで `agy` を起動してログインします。プロジェクト内の CLI を使う場合は、各コマンドの `agy` を `./.kaede/bin/agy` に置き換えてください。
+3. `.env` の `AGENT_PROVIDER` を `antigravity` に設定して Bot を起動または再起動します。初回は `AGENT_MODEL` と `ANTIGRAVITY_APPROVAL_MODE` を空にして、CLI の既定値で開始できます。
 
-```sh
-npx gemini   # 起動して画面の指示に従いログイン
-```
-
-#### Gemini 関連の環境変数
+#### Antigravity 関連の環境変数
 
 | 環境変数 | 説明 |
 |----------|------|
-| `AGENT_MODEL` | 使用するモデル（空なら Gemini CLI の既定） |
-| `GEMINI_COMMAND` | `gemini` 実行ファイルのパスまたはコマンド（既定: `node_modules/.bin/gemini` → `PATH` 上の `gemini`） |
-| `GEMINI_ARGS` | Gemini CLI に追加する引数（`--acp` は自動付与） |
-| `GEMINI_APPROVAL_MODE` | ACP の session mode（`default` / `auto-edit` / `yolo` / `plan`、既定: `default`） |
-| `GEMINI_CLI_TRUST_WORKSPACE` | headless 実行時の trust ダイアログをスキップ（既定: `true`） |
-| `GEMINI_API_KEY` | API キー認証を使う場合の Gemini API キー |
-| `GEMINI_CLI_HOME` | Gemini CLI の設定 / ログイン情報の保存先を切り替える場合に指定 |
+| `AGENT_MODEL` | 使用するモデル ID。`/model list` で候補を確認できます |
+| `ANTIGRAVITY_COMMAND` | `agy` の実行ファイルのパス。空ならリポジトリ内の `.kaede/bin/agy`、次に `PATH` 上の `agy` を探します |
+| `ANTIGRAVITY_ARGS` | `agy acp` に追加する引数をスペース区切りで指定します。`acp` は自動で付きます |
+| `ANTIGRAVITY_APPROVAL_MODE` | CLI の ACP セッションモード。`default` / `accept-edits` / `plan` または利用可能な環境では `auto` も指定できます |
 
-> **Note:** Gemini provider は ACP の file-system proxy を使うため、`WORKSPACE_DIR` に加えてリポジトリルートと `TEMPORARY_DIR` もセッションの追加ワークスペースとして公開します。
+`PERMISSION_AUTO_APPROVE` は、CLI が Kaede に送る承認リクエストの処理を決めます。CLI 自体の許可・拒否ルールも引き続き適用されます。
 
 ### 🤖 汎用 ACP（`AGENT_PROVIDER=acp`）
 
@@ -423,8 +416,8 @@ src/
 │   ├── claude_agent.ts   # Claude 用 Agent ラッパー（MCP 経由で Discord 操作）
 │   ├── codex.ts          # Codex SDK 実装
 │   ├── codex_agent.ts    # Codex 用 Agent ラッパー（MCP 経由で Discord 操作）
-│   ├── gemini.ts         # Gemini CLI / ACP 実装
-│   ├── gemini_agent.ts   # Gemini 用 Agent ラッパー（MCP 経由で Discord 操作）
+│   ├── antigravity.ts    # Antigravity CLI / ACP 実装
+│   ├── antigravity_agent.ts # Antigravity 用 Agent ラッパー（MCP 経由で Discord 操作）
 │   ├── acp.ts            # ACP 共通基底クラス（接続/セッション/権限/ファイルIO）
 │   ├── acp_agent.ts      # ACP 用 Agent ラッパー（McpAgent を継承）
 │   ├── acp_generic.ts    # 環境変数駆動の汎用 ACP provider
@@ -433,7 +426,7 @@ src/
 │   ├── bot.ts            # Discord Bot 実装（イベントハンドリング・画像DL）
 │   └── messenger.ts      # Discord Messenger 実装（リアクション承認・ステータス）
 └── mcp/
-    └── server.ts         # Discord 操作用 stdio MCP サーバー（Claude / Codex / Gemini provider が利用）
+    └── server.ts         # Discord 操作用 stdio MCP サーバー（Claude / Codex / Antigravity / 汎用 ACP が利用）
 ```
 
 ### 🏗️ アーキテクチャ
@@ -452,8 +445,8 @@ DiscordBot (discord/bot.ts)               ← Discord イベント受信
             │    └─ ClaudeCodeProvider     ← Claude Agent SDK ラップ（resume/effort/MCP）
             ├─ CodexAgent (providers/codex_agent.ts)
             │    └─ CodexCodeProvider      ← Codex SDK ラップ（thread/MCP）
-            └─ GeminiAgent (providers/gemini_agent.ts)
-                 └─ GeminiCodeProvider     ← Gemini CLI (ACP) ラップ（session/MCP）
+            └─ AntigravityAgent (providers/antigravity_agent.ts)
+                 └─ AntigravityCodeProvider ← Antigravity CLI (ACP) ラップ（session/MCP）
                       └─ Discord MCP server (mcp/server.ts)
 
 Messenger (core/messenger.ts)             ← プラットフォーム抽象化
@@ -555,7 +548,7 @@ Hello! I'm your AI assistant. How can I help you today?
 
 ### Copilot SDK / Claude Agent SDK 組み込みツール
 
-各 SDK / CLI が提供する組み込みツール（`bash`, `view` / `Read`, `create` / `Write`, `edit`, `glob`, `grep`, `web_fetch` / `WebFetch` 等）も自動的に利用可能です。Claude / Codex / Gemini provider では Discord 操作は同梱の MCP サーバー（`mcp__discord__*`）経由で行われます。
+各 SDK / CLI が提供する組み込みツール（`bash`, `view` / `Read`, `create` / `Write`, `edit`, `glob`, `grep`, `web_fetch` / `WebFetch` 等）も自動的に利用可能です。Claude / Codex / Antigravity / 汎用 ACP は、同梱の MCP サーバー（`mcp__discord__*`）経由で Discord を操作します。
 
 ## 🧩 関数システム
 

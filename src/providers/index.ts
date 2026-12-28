@@ -3,7 +3,7 @@ import type { ProviderContext } from './provider.js';
 import { ClaudeCodeProvider } from './claude.js';
 import { CopilotCodeProvider } from './copilot.js';
 import { CodexCodeProvider } from './codex.js';
-import { GeminiCodeProvider } from './gemini.js';
+import { AntigravityCodeProvider } from './antigravity.js';
 import { GenericAcpProvider } from './acp_generic.js';
 
 export { BaseProvider } from './provider.js';
@@ -14,8 +14,8 @@ export { ClaudeCodeProvider } from './claude.js';
 export { ClaudeAgent } from './claude_agent.js';
 export { CodexCodeProvider } from './codex.js';
 export { CodexAgent } from './codex_agent.js';
-export { GeminiCodeProvider } from './gemini.js';
-export { GeminiAgent } from './gemini_agent.js';
+export { AntigravityCodeProvider } from './antigravity.js';
+export { AntigravityAgent } from './antigravity_agent.js';
 export { AcpProvider } from './acp.js';
 export { killAllAcpChildren } from './acp.js';
 export { AcpAgent } from './acp_agent.js';
@@ -34,8 +34,8 @@ export function createCodexProvider(context: ProviderContext): BaseProvider {
   return new CodexCodeProvider(context);
 }
 
-export function createGeminiProvider(context: ProviderContext): BaseProvider {
-  return new GeminiCodeProvider(context);
+export function createAntigravityProvider(context: ProviderContext): BaseProvider {
+  return new AntigravityCodeProvider(context);
 }
 
 export function createAcpProvider(context: ProviderContext): BaseProvider {

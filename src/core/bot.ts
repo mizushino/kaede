@@ -11,7 +11,7 @@ import { logger } from './logger.js';
 import { getConfiguredTemporaryDir } from './temporary_dir.js';
 
 export type SessionScope = 'channel' | 'server';
-export const AGENT_PROVIDER_TYPES = ['copilot', 'claude', 'codex', 'gemini', 'acp'] as const;
+export const AGENT_PROVIDER_TYPES = ['copilot', 'claude', 'codex', 'antigravity', 'acp'] as const;
 export type AgentProviderType = typeof AGENT_PROVIDER_TYPES[number];
 
 const DEFAULT_PROVIDER: AgentProviderType = 'copilot';
@@ -19,7 +19,7 @@ const PROVIDER_SDK_PACKAGE: Record<AgentProviderType, string> = {
   copilot: '@github/copilot-sdk',
   claude: '@anthropic-ai/claude-agent-sdk @anthropic-ai/claude-code',
   codex: '@openai/codex-sdk',
-  gemini: '@agentclientprotocol/sdk @google/gemini-cli',
+  antigravity: '@agentclientprotocol/sdk',
   acp: '@agentclientprotocol/sdk',
 };
 
@@ -123,9 +123,9 @@ export abstract class Bot {
           this.agentClass = mod.CodexAgent;
           return;
         }
-        case 'gemini': {
-          const mod = await import('../providers/gemini_agent.js');
-          this.agentClass = mod.GeminiAgent;
+        case 'antigravity': {
+          const mod = await import('../providers/antigravity_agent.js');
+          this.agentClass = mod.AntigravityAgent;
           return;
         }
         case 'acp': {
@@ -238,6 +238,9 @@ export abstract class Bot {
   private normalizeProvider(value?: string): AgentProviderType {
     const normalizedValue = value?.trim().toLowerCase();
     if (!normalizedValue) return DEFAULT_PROVIDER;
+    if (normalizedValue === 'gemini') {
+      throw new Error('Gemini CLI support was removed. Install Antigravity CLI and set AGENT_PROVIDER=antigravity.');
+    }
 
     if ((AGENT_PROVIDER_TYPES as readonly string[]).includes(normalizedValue)) {
       return normalizedValue as AgentProviderType;

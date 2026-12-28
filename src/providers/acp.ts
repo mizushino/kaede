@@ -10,8 +10,16 @@ import { loadPermissionConfig, type PermissionConfig, type PermissionKind } from
 import { getConfiguredTemporaryDir } from '../core/temporary_dir.js';
 
 const DEFAULT_TEMPORARY_DIR = path.resolve(getConfiguredTemporaryDir());
+const sessionMethods = acp.methods.agent.session;
 
 export type SessionOpenResponse = acp.NewSessionResponse | acp.LoadSessionResponse;
+
+function modelSelector(response: SessionOpenResponse) {
+  return response.configOptions?.find(
+    (option): option is acp.SessionConfigOption & { type: 'select' } =>
+      option.id === 'model' && option.type === 'select',
+  );
+}
 
 export interface PersistedSessionState {
   sessionId: string;
@@ -159,7 +167,7 @@ export interface AcpSpawnConfig {
   args: string[];
   env: Record<string, string>;
   cwd: string;
-  /** Tag used in log lines (e.g. "gemini"). Defaults to the basename of `command`. */
+  /** Tag used in log lines. Defaults to the basename of `command`. */
   logTag?: string;
 }
 
@@ -227,7 +235,7 @@ async function terminateAcpChild(
   child: ChildProcessWithoutNullStreams,
   graceMs = 3000,
 ): Promise<void> {
-  if (child.exitCode !== null) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
     untrackAcpChild(child);
     return;
   }
@@ -250,13 +258,30 @@ async function terminateAcpChild(
   untrackAcpChild(child);
 }
 
-export async function spawnAcpConnection<TClient extends acp.Client>(
-  client: TClient,
-  config: AcpSpawnConfig,
-): Promise<{
+type AcpClient = Pick<AcpProvider, 'requestPermission' | 'sessionUpdate'>
+  & Partial<Pick<AcpProvider, 'readTextFile' | 'writeTextFile'>>;
+
+interface AcpProcess {
   child: ChildProcessWithoutNullStreams;
-  connection: acp.ClientSideConnection;
-}> {
+  connection: acp.ClientConnection;
+  capabilities: acp.AgentCapabilities;
+}
+
+async function closeAcpProcess({ child, connection }: AcpProcess): Promise<void> {
+  connection.close();
+  await terminateAcpChild(child);
+}
+
+export async function spawnAcpConnection(client: AcpClient, config: AcpSpawnConfig): Promise<AcpProcess> {
+  const { fs: fileMethods, session } = acp.methods.client;
+  const app = acp.client()
+    .onRequest(session.requestPermission, ({ params }) => client.requestPermission(params))
+    .onNotification(session.update, ({ params }) => client.sessionUpdate(params));
+  const read = client.readTextFile?.bind(client);
+  const write = client.writeTextFile?.bind(client);
+  if (read) app.onRequest(fileMethods.readTextFile, ({ params }) => read(params));
+  if (write) app.onRequest(fileMethods.writeTextFile, ({ params }) => write(params));
+
   const tag = config.logTag || path.basename(config.command);
   const child = spawn(config.command, config.args, {
     cwd: config.cwd,
@@ -278,39 +303,42 @@ export async function spawnAcpConnection<TClient extends acp.Client>(
     logger.log(`[${tag}] process exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`);
   });
 
-  const stream = acp.ndJsonStream(
-    Writable.toWeb(child.stdin),
-    Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-  );
-  const connection = new acp.ClientSideConnection(() => client, stream);
-
   const spawnError = new Promise<never>((_, reject) => {
     child.once('error', err => reject(formatSpawnError(config.command, err)));
   });
 
-  await Promise.race([
-    connection.initialize({
-      protocolVersion: acp.PROTOCOL_VERSION,
-      clientCapabilities: {
-        fs: { readTextFile: true, writeTextFile: true },
-      },
-      clientInfo: { name: 'kaede', version: '1.0.0' },
-    }),
-    spawnError,
-  ]);
-
-  return { child, connection };
+  let connection: acp.ClientConnection | undefined;
+  try {
+    connection = app.connect(acp.ndJsonStream(
+      Writable.toWeb(child.stdin),
+      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+    ));
+    const init = await Promise.race([
+      connection.agent.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: !!read, writeTextFile: !!write } },
+        clientInfo: { name: 'kaede', version: '1.0.0' },
+      }, { cancellationSignal: AbortSignal.timeout(30_000), stopWaitingOnCancel: true }),
+      spawnError,
+    ]);
+    if (init.protocolVersion !== acp.PROTOCOL_VERSION) {
+      throw new Error(`Unsupported ACP protocol version: ${init.protocolVersion}`);
+    }
+    return { child, connection, capabilities: init.agentCapabilities ?? {} };
+  } catch (err) {
+    connection?.close();
+    await terminateAcpChild(child);
+    throw err;
+  }
 }
 
 /**
  * Generic ACP-based provider. Handles connection lifecycle, session
  * persistence, MCP tool trust, file IO, status/usage forwarding. Subclasses
- * provide the CLI command + env + per-provider quirks (usage extraction,
- * context window, approval mode env name, etc.).
+ * provide the CLI command, environment and session defaults.
  */
-export abstract class AcpProvider extends BaseProvider implements acp.Client {
-  protected child?: ChildProcessWithoutNullStreams;
-  protected connection?: acp.ClientSideConnection;
+export abstract class AcpProvider extends BaseProvider {
+  private active?: AcpProcess;
   protected sessionId: string | null = null;
   protected currentModelId = '';
   protected currentModeId = '';
@@ -323,7 +351,7 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
   protected readonly toolSnapshots = new Map<string, ToolSnapshot>();
   protected readonly permissionConfig: PermissionConfig = loadPermissionConfig();
 
-  /** CLI binary path (e.g. "gemini"). */
+  /** CLI binary path (e.g. "agy"). */
   protected abstract resolveCommand(): string;
   /** CLI args including the ACP entrypoint flag. */
   protected abstract buildArgs(): string[];
@@ -333,18 +361,8 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
   protected getApprovalMode(): string {
     return 'default';
   }
-  /** Maximum context window for the given model id (in tokens). */
-  protected abstract getContextWindow(modelId: string): number;
-  /**
-   * Extract `(used, modelId)` from a prompt response. Default implementation
-   * uses the standard ACP `response.usage.totalTokens`. Override when the
-   * provider stuffs usage into `_meta`.
-   */
-  protected extractUsageFromResponse(response: acp.PromptResponse): { used: number; modelId: string } | null {
-    const used = response.usage?.totalTokens;
-    if (typeof used !== 'number') return null;
-    return { used, modelId: this.currentModelId };
-  }
+  /** Optional context window for older peers without usage_update notifications. */
+  protected getContextWindow?(_modelId: string): number;
   /** Extra environment vars on top of the spawned process's PATH/HOME etc. */
   protected getProviderEnv(): Record<string, string> {
     return {};
@@ -363,10 +381,10 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
   }
 
   sendToTerminal(text: string): void {
-    if (text.includes('\u0003') || text.includes('\x03')) {
-      if (this.sessionId && this.connection && !this.currentAbort) {
+    if (text.includes('\u0003')) {
+      if (this.sessionId && this.active && !this.currentAbort) {
         this.currentAbort = true;
-        void this.connection.cancel({ sessionId: this.sessionId }).catch(err => {
+        void this.active.connection.agent.notify(sessionMethods.cancel, { sessionId: this.sessionId }).catch(err => {
           logger.error(`[${this.name}] Failed to cancel prompt:`, err);
         }).finally(() => {
           this.currentAbort = false;
@@ -383,9 +401,9 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
   }
 
   override async deleteSession(): Promise<void> {
-    if (this.connection && this.sessionId) {
+    if (this.active?.capabilities.sessionCapabilities?.close && this.sessionId) {
       try {
-        await this.connection.closeSession({ sessionId: this.sessionId });
+        await this.active.connection.agent.request(sessionMethods.close, { sessionId: this.sessionId });
       } catch (err) {
         logger.log('[' + this.name + '] Best-effort session close failed: ' + (err instanceof Error ? err.message : String(err)));
       }
@@ -398,20 +416,20 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
   }
 
   async setModel(): Promise<void> {
-    if (!this.connection || !this.sessionId) return;
-    await this.applySessionOptions(this.connection, { model: process.env.AGENT_MODEL });
+    // McpAgent supplies the selected model on the next turn, including /model overrides.
   }
 
   async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
     try {
-      const connection = await this.ensureConnection();
-      await this.ensureSession(connection, options);
+      const active = await this.ensureConnection();
+      await this.ensureSession(active, options);
 
       if (!this.sessionId) {
         throw new Error(`${this.name} ACP session was not created.`);
       }
 
-      const response = await connection.prompt({
+      const previousUsage = this.currentUsage;
+      const response = await active.connection.agent.request(sessionMethods.prompt, {
         sessionId: this.sessionId,
         prompt: [{ type: 'text', text: prompt }],
       });
@@ -420,7 +438,11 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
         throw new Error(`${this.name} prompt cancelled`);
       }
 
-      this.updateUsage(response);
+      // Older ACP peers only report usage in the prompt result. Prefer usage_update.
+      if (this.currentUsage === previousUsage && this.getContextWindow && 'usage' in response) {
+        const used = asJsonObject(response.usage)?.totalTokens;
+        if (typeof used === 'number') this.updateUsage(used, this.getContextWindow(this.currentModelId));
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const lower = message.toLowerCase();
@@ -481,17 +503,9 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
         this.context.messenger.setStatus(this.formatToolStatus('report_intent'));
         return;
 
-      case 'usage_update': {
-        const percentage = update.size > 0 ? Math.round((update.used / update.size) * 1000) / 10 : 0;
-        this.currentUsage = {
-          totalTokens: update.used,
-          maxTokens: update.size,
-          percentage,
-          model: this.currentModelId || undefined,
-          categories: [],
-        };
+      case 'usage_update':
+        this.updateUsage(update.used, update.size);
         return;
-      }
 
       case 'current_mode_update':
         this.currentModeId = update.currentModeId;
@@ -571,39 +585,40 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
     return env;
   }
 
-  protected async ensureConnection(): Promise<acp.ClientSideConnection> {
-    if (this.connection) return this.connection;
-    const launched = await spawnAcpConnection(this, {
+  protected async ensureConnection(): Promise<AcpProcess> {
+    if (this.active && !this.active.connection.signal.aborted) return this.active;
+    if (this.active) {
+      await this.shutdownConnection();
+      this.sessionId = null;
+    }
+    this.active = await spawnAcpConnection(this, {
       command: this.resolveCommand(),
       args: this.buildArgs(),
       env: this.getProcessEnv(),
       cwd: this.cwd,
       logTag: this.name,
     });
-    this.child = launched.child;
-    this.connection = launched.connection;
-    return this.connection;
+    return this.active;
   }
 
   protected async ensureSession(
-    connection: acp.ClientSideConnection,
+    { connection: { agent }, capabilities }: AcpProcess,
     options?: ProviderOptions,
   ): Promise<void> {
     if (!this.sessionId) {
-      const persisted = await this.loadPersistedSessionState();
-      const mcpServers = this.getMcpServers();
+      const persisted = capabilities.loadSession ? await this.loadPersistedSessionState() : null;
+      const params: acp.NewSessionRequest = {
+        cwd: this.cwd,
+        mcpServers: this.getMcpServers(),
+        ...(capabilities.sessionCapabilities?.additionalDirectories
+          ? { additionalDirectories: this.additionalDirectories } : {}),
+      };
 
       if (persisted?.sessionId) {
         try {
-          const response = await connection.loadSession({
-            sessionId: persisted.sessionId,
-            cwd: this.cwd,
-            additionalDirectories: this.additionalDirectories,
-            mcpServers,
-          });
+          const response = await agent.request(sessionMethods.load, { ...params, sessionId: persisted.sessionId });
           this.sessionId = persisted.sessionId;
-          this.currentModelId = persisted.currentModel || this.findModelId(response) || '';
-          this.applySessionMetadata(response);
+          this.applySessionMetadata(response, persisted.currentModel);
           logger.log(`[${this.name}] Loaded ACP session ${this.sessionId}`);
         } catch (err) {
           logger.log(`[${this.name}] Failed to load saved ACP session, creating a new one: ${(err as Error).message}`);
@@ -612,46 +627,31 @@ export abstract class AcpProvider extends BaseProvider implements acp.Client {
       }
 
       if (!this.sessionId) {
-        const response = await connection.newSession({
-          cwd: this.cwd,
-          additionalDirectories: this.additionalDirectories,
-          mcpServers,
-        });
+        const response = await agent.request(sessionMethods.new, params);
         this.sessionId = response.sessionId;
-        this.currentModelId = this.findModelId(response) || '';
         this.applySessionMetadata(response);
         await this.persistSessionState();
         logger.log(`[${this.name}] Created ACP session ${this.sessionId}`);
       }
     }
 
-    await this.applySessionOptions(connection, options);
+    await this.applySessionOptions(agent, options);
   }
 
-    private findModelId(response: SessionOpenResponse): string | undefined {
-    const modelOption = response.configOptions?.find(
-      (opt): opt is acp.SessionConfigOption & { type: 'select' } =>
-        opt.id === 'model' && opt.type === 'select'
-    );
-    return (modelOption as any)?.currentValue;
-  }
-
-protected applySessionMetadata(response: SessionOpenResponse): void {
-    this.currentModeId = response.modes?.currentModeId || this.currentModeId;
-    if (this.findModelId(response)) {
-      this.currentModelId = this.findModelId(response)!;
-    }
+  protected applySessionMetadata(response: SessionOpenResponse, savedModel = ''): void {
+    this.currentModeId = response.modes?.currentModeId ?? 'default';
+    this.currentModelId = modelSelector(response)?.currentValue ?? savedModel;
   }
 
   protected async applySessionOptions(
-    connection: acp.ClientSideConnection,
+    agent: acp.ClientContext,
     options?: ProviderOptions,
   ): Promise<void> {
     if (!this.sessionId) return;
 
     const targetMode = this.getApprovalMode().trim();
     if (targetMode && targetMode !== this.currentModeId) {
-      await connection.setSessionMode({
+      await agent.request(sessionMethods.setMode, {
         sessionId: this.sessionId,
         modeId: targetMode,
       });
@@ -660,7 +660,7 @@ protected applySessionMetadata(response: SessionOpenResponse): void {
 
     const targetModel = options?.model?.trim();
     if (targetModel && targetModel !== this.currentModelId) {
-      await connection.setSessionConfigOption({
+      await agent.request(sessionMethods.setConfigOption, {
         sessionId: this.sessionId,
         configId: 'model',
         value: targetModel,
@@ -670,27 +670,20 @@ protected applySessionMetadata(response: SessionOpenResponse): void {
     }
   }
 
-  protected updateUsage(response: acp.PromptResponse): void {
-    const extracted = this.extractUsageFromResponse(response);
-    if (!extracted) return;
-
-    const max = this.getContextWindow(extracted.modelId);
+  private updateUsage(used: number, max: number): void {
     this.currentUsage = {
-      totalTokens: extracted.used,
+      totalTokens: used,
       maxTokens: max,
-      percentage: max > 0 ? Math.round((extracted.used / max) * 1000) / 10 : 0,
-      model: extracted.modelId || undefined,
+      percentage: max > 0 ? Math.round((used / max) * 1000) / 10 : 0,
+      model: this.currentModelId || undefined,
       categories: [],
     };
   }
 
   protected async shutdownConnection(): Promise<void> {
-    const child = this.child;
-    this.child = undefined;
-    this.connection = undefined;
-    if (child) {
-      await terminateAcpChild(child);
-    }
+    const active = this.active;
+    this.active = undefined;
+    if (active) await closeAcpProcess(active);
   }
 
   protected handleToolProgress(update: ToolSnapshot): void {
@@ -830,31 +823,20 @@ protected applySessionMetadata(response: SessionOpenResponse): void {
 export async function listAcpModels(
   config: AcpSpawnConfig,
 ): Promise<Array<{ id: string; displayName: string; description: string }>> {
-  class NullClient implements acp.Client {
-    async requestPermission(_params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
-      return { outcome: { outcome: 'cancelled' } };
-    }
-    async sessionUpdate(_params: acp.SessionNotification): Promise<void> {}
-  }
-
-  let child: ChildProcessWithoutNullStreams | undefined;
+  let active: AcpProcess | undefined;
   try {
-    const launched = await spawnAcpConnection(new NullClient(), config);
-    child = launched.child;
-
-    const response = await launched.connection.newSession({
+    active = await spawnAcpConnection({
+      async requestPermission() { return { outcome: { outcome: 'cancelled' } }; },
+      async sessionUpdate() {},
+    }, config);
+    const response = await active.connection.agent.request(sessionMethods.new, {
       cwd: config.cwd,
-      additionalDirectories: buildAdditionalDirectories(config.cwd),
+      ...(active.capabilities.sessionCapabilities?.additionalDirectories
+        ? { additionalDirectories: buildAdditionalDirectories(config.cwd) } : {}),
       mcpServers: [],
     });
-
-    const modelOption = response.configOptions?.find(
-      (opt) => opt.id === 'model' && opt.type === 'select'
-    ) as acp.SessionConfigOption & { type: 'select' } | undefined;
-
-    const models = (modelOption?.options || []).flatMap(opt => 
-      'value' in opt ? [opt] : ((opt as any).options || [])
-    );
+    const options = modelSelector(response)?.options ?? [];
+    const models = options.flatMap(opt => 'value' in opt ? [opt] : opt.options);
 
     return models.map(model => ({
       id: model.value, displayName: model.name,
@@ -864,8 +846,6 @@ export async function listAcpModels(
     logger.error(`[${config.logTag || 'acp'}] Failed to list models via ACP:`, err);
     return [];
   } finally {
-    if (child) {
-      await terminateAcpChild(child);
-    }
+    if (active) await closeAcpProcess(active);
   }
 }
