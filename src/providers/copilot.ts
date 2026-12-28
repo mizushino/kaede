@@ -46,6 +46,7 @@ export class CopilotCodeProvider extends BaseProvider {
 	readonly name = 'copilot';
 
 	private currentSession: CopilotSession | null = null;
+	private disconnecting?: Promise<void>;
 	private cancelTurn?: () => void;
 	private lastUsageInfo: {
 		currentTokens: number;
@@ -65,10 +66,7 @@ export class CopilotCodeProvider extends BaseProvider {
 	}
 
 	async setModel(): Promise<void> {
-		if (this.currentSession) {
-			try { await this.currentSession.disconnect(); } catch {}
-			this.currentSession = null;
-		}
+		await this.disconnectCurrentSession();
 	}
 
 	override async getContextUsage(): Promise<ContextUsageInfo | null> {
@@ -89,6 +87,7 @@ export class CopilotCodeProvider extends BaseProvider {
 
 	async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
 		const { config, fnTools } = await this.buildSessionConfig();
+		this.context.messenger.activeRequest?.signal?.throwIfAborted();
 		const session = await this.ensureSession(config, fnTools.length);
 
 		const imageAttachments = (options?.attachments ?? []).map(filePath => ({ type: 'file' as const, path: filePath }));
@@ -164,15 +163,10 @@ export class CopilotCodeProvider extends BaseProvider {
 	async handleSendError(error: Error): Promise<CopilotSendErrorAction> {
 		const message = error.message || '';
 
-		if (message.includes('No tool output found for function call')) {
-			logger.log(`[${this.context.getModel()}] Discarding corrupted session after interrupted tool call`);
-			await this.discardSession();
-			return 'retry';
-		}
-
-		if (message.includes("Cannot read properties of null") || message.includes("Cannot read properties of undefined")) {
-			logger.log(`[${this.context.getModel()}] Null/undefined property error in session, discarding session and retrying`);
-			await this.discardSession();
+		if (message.includes('No tool output found for function call') ||
+			message.includes('Cannot read properties of null') || message.includes('Cannot read properties of undefined')) {
+			// A failed turn is not proof that the saved conversation is invalid.
+			await this.disconnectCurrentSession();
 			return 'retry';
 		}
 
@@ -185,34 +179,29 @@ export class CopilotCodeProvider extends BaseProvider {
 		return 'fail';
 	}
 
-	dispose(): void {
+	async dispose(): Promise<void> {
 		this.cancelTurn?.();
-		this.disconnectCurrentSession();
+		await this.disconnectCurrentSession();
 		super.dispose();
 	}
 
 	async deleteSession(): Promise<void> {
+		await this.disconnectCurrentSession();
 		const client = await this.context.clientManager.getClient();
 		const sessionId = this.getSessionId();
-		try { await client.deleteSession(sessionId); } catch {}
+		if (await client.getSessionMetadata(sessionId) !== undefined) await client.deleteSession(sessionId);
 	}
 
 	private getSessionId(): string {
 		return `session_${this.context.sessionKey}`;
 	}
 
-	private disconnectCurrentSession(): void {
-		if (!this.currentSession) return;
-		void this.currentSession.disconnect().catch(() => {});
-		this.currentSession = null;
-	}
-
-	private async discardSession(): Promise<void> {
-		const sessionId = this.getSessionId();
-		this.disconnectCurrentSession();
-
-		const client = await this.context.clientManager.getClient();
-		try { await client.deleteSession(sessionId); } catch {}
+	private disconnectCurrentSession() {
+		if (this.currentSession) {
+			this.disconnecting = this.currentSession.disconnect().catch(() => {});
+			this.currentSession = null;
+		}
+		return this.disconnecting;
 	}
 
 	private async buildSessionConfig() {
@@ -299,21 +288,13 @@ export class CopilotCodeProvider extends BaseProvider {
 		const client = await this.context.clientManager.getClient();
 		const sessionId = this.getSessionId();
 
-		try {
-			const session = await client.resumeSession(sessionId, config);
-			this.setupEventHandlers(session);
-			this.currentSession = session;
-			logger.log(`[${this.context.getModel()}] Resumed session ${sessionId} (${fnToolCount} function tool(s) loaded)`);
-			return session;
-		} catch (error) {
-			logger.log(`[${this.context.getModel()}] Could not resume session ${sessionId}: ${(error as Error).message?.slice(0, 100) || 'unknown'}`);
-		}
-
-		try { await client.deleteSession(sessionId); } catch {}
-		const session = await client.createSession({ sessionId, ...config });
+		const existing = await client.getSessionMetadata(sessionId);
+		const session = existing === undefined
+			? await client.createSession({ sessionId, ...config })
+			: await client.resumeSession(sessionId, config);
 		this.setupEventHandlers(session);
 		this.currentSession = session;
-		logger.log(`[${this.context.getModel()}] Created session ${sessionId} (${fnToolCount} function tool(s) loaded)`);
+		logger.log(`[${this.context.getModel()}] ${existing ? 'Resumed' : 'Created'} session ${sessionId} (${fnToolCount} function tool(s) loaded)`);
 		return session;
 	}
 

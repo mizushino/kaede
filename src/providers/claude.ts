@@ -248,7 +248,6 @@ export class ClaudeCodeProvider extends BaseProvider {
 
   dispose(): void {
     this.tearDownStream(new Error('claude provider disposed'));
-    this.currentSessionId = undefined;
     super.dispose();
   }
 
@@ -256,12 +255,15 @@ export class ClaudeCodeProvider extends BaseProvider {
     const sessionId = this.currentSessionId ?? this.getStableSessionId();
     this.dispose();
 
+    const dir = path.resolve(this.context.workspaceDir);
     try {
-      await deleteSession(sessionId, { dir: path.resolve(this.context.workspaceDir) });
-      logger.log(`[${this.name}] Deleted session ${sessionId}`);
-    } catch (err) {
-      logger.log(`[${this.name}] Failed to delete session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`);
+      await deleteSession(sessionId, { dir });
+    } catch (error) {
+      // The SDK also throws on partial deletion. Ignore only its exact
+      // missing-session result for this ID and workspace.
+      if (!(error instanceof Error) || error.message !== `Session ${sessionId} not found in project directory for ${dir}`) throw error;
     }
+    this.currentSessionId = undefined;
   }
 
   async setModel(): Promise<void> {
@@ -350,6 +352,7 @@ export class ClaudeCodeProvider extends BaseProvider {
     }
 
     const queryOptions = await this.buildQueryOptions(options, modelOverride, effort);
+    this.context.messenger.activeRequest?.signal?.throwIfAborted();
     const queue = new PromptQueue<SDKUserMessage>();
     const stream = query({ prompt: queue, options: queryOptions });
 
@@ -585,7 +588,7 @@ export class ClaudeCodeProvider extends BaseProvider {
 
   private async resolveSessionOptions(workspaceDir: string): Promise<Pick<Options, 'resume' | 'sessionId'>> {
     const sessionId = this.getStableSessionId();
-    const existing = await getSessionInfo(sessionId, { dir: workspaceDir }).catch(() => undefined);
+    const existing = await getSessionInfo(sessionId, { dir: workspaceDir });
     if (existing) {
       this.currentSessionId = existing.sessionId;
       return { resume: existing.sessionId };

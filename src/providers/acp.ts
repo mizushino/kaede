@@ -12,9 +12,8 @@ import { BaseProvider, asJsonObject, normalizeToolName } from './provider.js';
 import type { ContextUsageInfo, JsonObject, ProviderOptions } from './provider.js';
 import { logger } from '../core/logger.js';
 import { loadPermissionConfig, type PermissionConfig, type PermissionKind } from '../core/permissions.js';
-import { botPaths } from '../core/config.js';
+import { sessionFile, readSessionFile, writeSessionFile, removeSessionFile } from './session_state.js';
 
-const DEFAULT_TEMPORARY_DIR = botPaths(process.env).temp;
 const sessionMethods = acp.methods.agent.session;
 
 export type SessionOpenResponse = acp.NewSessionResponse | acp.LoadSessionResponse;
@@ -120,11 +119,6 @@ function detectToolNameFromPayload(value: unknown, depth = 0): string | null {
 function buildDiscordMcpServer(sessionKey: string): acp.McpServerStdio {
   const { command, args, env } = discordMcp(sessionKey);
   return { name: 'discord', command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) };
-}
-
-function getSessionStateFilePath(subdir: string, sessionKey: string): string {
-  const safe = encodeURIComponent(sessionKey);
-  return path.join(DEFAULT_TEMPORARY_DIR, subdir, `${safe}.json`);
 }
 
 export interface AcpSpawnConfig {
@@ -338,8 +332,11 @@ export abstract class AcpProvider extends BaseProvider {
 
   async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
     try {
+      const signal = this.context.messenger.activeRequest?.signal;
       const active = await this.ensureConnection();
+      signal?.throwIfAborted();
       await this.ensureSession(active, options);
+      signal?.throwIfAborted();
 
       if (!this.sessionId) {
         throw new Error(`${this.name} ACP session was not created.`);
@@ -533,9 +530,11 @@ export abstract class AcpProvider extends BaseProvider {
           this.sessionId = persisted.sessionId;
           this.applySessionMetadata(response, persisted.currentModel);
           logger.log(`[${this.name}] Loaded ACP session ${this.sessionId}`);
-        } catch (err) {
-          logger.log(`[${this.name}] Failed to load saved ACP session, creating a new one: ${(err as Error).message}`);
-          await this.clearPersistedSessionState();
+        } catch (error) {
+          // -32002 can refer to an unrelated resource. Replace a reference
+          // only if the peer explicitly identifies this session as missing.
+          if (!(error instanceof acp.RequestError) || error.code !== -32002 ||
+              asJsonObject(error.data)?.sessionId !== persisted.sessionId) throw error;
         }
       }
 
@@ -703,30 +702,20 @@ export abstract class AcpProvider extends BaseProvider {
   }
 
   protected async loadPersistedSessionState(): Promise<PersistedSessionState | null> {
-    try {
-      const raw = await fs.readFile(getSessionStateFilePath(this.getStateSubdir(), this.context.sessionKey), 'utf8');
-      return JSON.parse(raw) as PersistedSessionState;
-    } catch {
-      return null;
-    }
+    const saved = await readSessionFile(sessionFile(this.getStateSubdir(), this.context.sessionKey), 'sessionId');
+    return saved ? { sessionId: saved.id, currentModel: saved.currentModel } : null;
   }
 
   protected async persistSessionState(): Promise<void> {
-    if (!this.sessionId) return;
-    const filePath = getSessionStateFilePath(this.getStateSubdir(), this.context.sessionKey);
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, JSON.stringify({
+    if (!this.sessionId || !this.active?.capabilities.loadSession) return;
+    await writeSessionFile(sessionFile(this.getStateSubdir(), this.context.sessionKey), {
       sessionId: this.sessionId,
       currentModel: this.currentModelId || undefined,
-    }), 'utf8');
+    });
   }
 
   protected async clearPersistedSessionState(): Promise<void> {
-    try {
-      await fs.unlink(getSessionStateFilePath(this.getStateSubdir(), this.context.sessionKey));
-    } catch {
-      /* ignore */
-    }
+    await removeSessionFile(sessionFile(this.getStateSubdir(), this.context.sessionKey));
   }
 }
 

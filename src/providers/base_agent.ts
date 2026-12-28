@@ -216,6 +216,9 @@ export abstract class BaseAgent implements Agent {
   }
 
   async deleteSession(): Promise<void> {
+    // Allow cancelled turns to finish any in-flight persistence before
+    // deleting the session. Otherwise a late write can restore its old ID.
+    await this.processingPromise;
     await this.provider.deleteSession();
   }
 }

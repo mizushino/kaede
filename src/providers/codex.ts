@@ -1,7 +1,5 @@
 import { providerLaunch } from '../security/provider.js';
 import { discordMcp } from '../mcp/bridge.js';
-import { existsSync, readFileSync } from 'fs';
-import fs from 'fs/promises';
 import path from 'path';
 import {
   Codex,
@@ -21,9 +19,8 @@ import {
 import { BaseProvider, asJsonObject } from './provider.js';
 import type { JsonObject, ProviderContext, ProviderOptions, ReasoningEffort } from './provider.js';
 import { logger } from '../core/logger.js';
-import { botPaths } from '../core/config.js';
+import { sessionFile, readSessionFile, writeSessionFile, removeSessionFile } from './session_state.js';
 
-const DEFAULT_TEMPORARY_DIR = botPaths(process.env).temp;
 const THREAD_STATE_DIRNAME = 'codex-threads';
 
 export function codexAuthOptions(env = process.env, growthDir?: string): CodexOptions {
@@ -45,11 +42,6 @@ function parsePositiveIntegerEnv(name: string): number | undefined {
 
   logger.log(`[codex] Ignoring invalid ${name}=${raw}; expected a positive integer.`);
   return undefined;
-}
-
-function getThreadStateFilePath(sessionKey: string): string {
-  const safe = encodeURIComponent(sessionKey);
-  return path.join(DEFAULT_TEMPORARY_DIR, THREAD_STATE_DIRNAME, `${safe}.json`);
 }
 
 export class CodexCodeProvider extends BaseProvider {
@@ -111,18 +103,15 @@ export class CodexCodeProvider extends BaseProvider {
   }
 
   async deleteSession(): Promise<void> {
+    this.dispose();
+    await removeSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey));
     this.threadId = null;
     this.threadStateLoaded = true;
-    try {
-      await fs.unlink(getThreadStateFilePath(this.context.sessionKey));
-    } catch {
-      /* ignore */
-    }
-    this.dispose();
   }
 
   async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
     await this.ensureThreadStateLoaded();
+    this.context.messenger.activeRequest?.signal?.throwIfAborted();
 
     const codex = this.getCodex();
     const threadOptions = this.buildThreadOptions(options);
@@ -140,6 +129,11 @@ export class CodexCodeProvider extends BaseProvider {
       const { events } = await thread.runStreamed(prompt, { signal: abort.signal });
 
       for await (const event of events) {
+        if (event.type === 'thread.started') {
+          this.threadId = event.thread_id;
+          await this.persistThreadState();
+          continue;
+        }
         const stop = this.handleEvent(event);
         if (stop) {
           turnFailed = stop;
@@ -161,11 +155,6 @@ export class CodexCodeProvider extends BaseProvider {
 
   private handleEvent(event: ThreadEvent): string | null {
     switch (event.type) {
-      case 'thread.started':
-        this.threadId = event.thread_id;
-        void this.persistThreadState();
-        return null;
-
       case 'turn.started':
         return null;
 
@@ -347,30 +336,20 @@ export class CodexCodeProvider extends BaseProvider {
 
   private async ensureThreadStateLoaded(): Promise<void> {
     if (this.threadStateLoaded) return;
+    const state = await readSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey), 'threadId');
+    this.threadId = state?.id ?? null;
     this.threadStateLoaded = true;
-
-    const filePath = getThreadStateFilePath(this.context.sessionKey);
-    if (!existsSync(filePath)) return;
-    try {
-      const raw = readFileSync(filePath, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.threadId === 'string') {
-        this.threadId = parsed.threadId;
-        logger.log(`[${this.name}] Restored thread ${this.threadId}`);
-      }
-    } catch (err) {
-      logger.error(`[${this.name}] Failed to load thread state:`, err);
-    }
   }
 
   private async persistThreadState(): Promise<void> {
     if (!this.threadId) return;
-    const filePath = getThreadStateFilePath(this.context.sessionKey);
     try {
-      await fs.mkdir(path.dirname(filePath), { recursive: true });
-      await fs.writeFile(filePath, JSON.stringify({ threadId: this.threadId, updatedAt: new Date().toISOString() }, null, 2), 'utf-8');
-    } catch (err) {
-      logger.error(`[${this.name}] Failed to persist thread state:`, err);
+      await writeSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey), {
+        threadId: this.threadId, updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      // The provider may already have started work. Do not replay the turn.
+      logger.error('[codex] Failed to save thread reference');
     }
   }
 }
