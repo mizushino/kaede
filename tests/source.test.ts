@@ -108,7 +108,7 @@ test('source experiments inherit native chat authentication even with local-only
   const { env, head } = await fixture(t);
   const before = head();
   const result = await evolveSource({
-    ...env, PATH: process.env.PATH, GROWTH_REFLECT_WITH_AI: '0', GROWTH_ISSUE_TOKEN: 'not-for-sdk',
+    ...env, PATH: process.env.PATH, GROWTH_REFLECT_WITH_AI: '0', DISCORD_BOT_TOKEN: 'not-for-sdk',
     AGENT_PROVIDER: 'codex', AGENT_MODEL: 'growth-model', CODEX_API_KEY: 'test-codex',
     CODEX_BASE_URL: 'https://codex.invalid', CODEX_PATH: fileURLToPath(new URL('fixtures/growth-cli.mjs', import.meta.url)),
   }, metrics);
@@ -272,7 +272,7 @@ test('a revised shared test suite permits a new trial without rerunning a failed
 test('pending deployment recovery preserves fresh source evidence until a later cycle evaluates it', async t => {
   const { env, dir, head } = await fixture(t);
   const config = { ...env, GROWTH_ENABLED: '1', GROWTH_CURIOSITY_ENABLED: '0', GROWTH_SOURCE_ENABLED: '1',
-    GROWTH_ISSUES_ENABLED: '1', GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'mock' };
+    GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'mock' };
   git(dir, 'restore', '--staged', '--worktree', file);
   await withControl(config, async run => {
     await evolveSource(config, metrics, { plan: async () => ({ file: 'guide.md', find: '', replace: 'experiment' }) });
@@ -283,7 +283,7 @@ test('pending deployment recovery preserves fresh source evidence until a later 
   const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null);
   const store = open().forChannel('2');
   store.record('3', '1', 'リクエスト')!.failure('tool');
-  const reviewed: number[] = [], issues: number[] = [];
+  const reviewed: number[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const input = JSON.parse(String(init.body)).messages[1].content;
     reviewed.push(JSON.parse(input).metrics.failures);
@@ -291,7 +291,6 @@ test('pending deployment recovery preserves fresh source evidence until a later 
   });
   const cycle = () => growthCycle(config, loadGrowthConfig(config), open(), {
     source: runWorkspaceCycle,
-    issues: async (_env, e) => { issues.push(e.failures); return 'ok'; },
     practice,
   });
   await fs.writeFile(path.join(dir, 'guide.md'), 'manual edit');
@@ -302,7 +301,6 @@ test('pending deployment recovery preserves fresh source evidence until a later 
   await cycle();
   await cycle();
   assert.deepEqual(reviewed, [1]);
-  assert.deepEqual(issues, [1, 0, 0, 0]);
 });
 
 test('automatic rollback requires deployed provenance, sample size, deterioration and a clean checkout', async t => {
@@ -746,7 +744,7 @@ test('function evidence is scoped to the first eligible request and its active r
   const next = store.record('3','2','test')!;
   next.functionResult(key, false);
   store.reply('3','2','12','result');
-  const { impact } = await open().nightly([]);
+  const { impact } = await open().nightly();
   const { old, next: current } = impact.comparison('before','after',key);
   assert.equal(old?.completed, 1);
   assert.equal(old?.success, 0);
@@ -754,7 +752,7 @@ test('function evidence is scoped to the first eligible request and its active r
   assert.equal(impact.comparison('before','after',digest('another')).old, undefined);
   store.forget('3');
   next.functionResult(key, true);
-  assert.equal((await open().nightly([])).impact.comparison('before','after',key).samples, 0);
+  assert.equal((await open().nightly()).impact.comparison('before','after',key).samples, 0);
 });
 
 test('removing the owner objective releases an unfinished plan even without new issues', async t => {

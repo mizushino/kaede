@@ -181,10 +181,6 @@ export class WorkspaceImpact {
   }
 }
 
-// Each consumer acknowledges only its own snapshot. Pending signals expire
-// with their event, including on /forget. Late feedback survives an ack.
-const consumers = ['source', 'issues'] as const;
-export type Consumer = typeof consumers[number];
 const keys = ['requests', 'failures', 'corrections', 'down'] as const;
 export function counters(): Evidence {
   return { requests: 0, failures: 0, corrections: 0, down: 0 };
@@ -194,83 +190,70 @@ export function addEvidence(to: Evidence, from: Evidence) {
   for (const k of keys) to[k] += from[k];
 }
 
-function pruneDelivery(event: Experience, kind: Consumer) {
-  const pending = event.pendingDelivery?.[kind];
-  if (pending && keys.every(k => !pending[k])) delete event.pendingDelivery![kind];
-  if (event.pendingDelivery && !Object.keys(event.pendingDelivery).length) delete event.pendingDelivery;
+function pendingSource(event: Experience) {
+  event.pendingDelivery ??= {};
+  return event.pendingDelivery.source ??= counters();
 }
 
-// A rating counts once per answer. Reinstating it may resume only consumers
-// that never completed their work, even after a restart.
+function pruneDelivery(event: Experience) {
+  const pending = event.pendingDelivery?.source;
+  if (pending && keys.every(k => !pending[k])) delete event.pendingDelivery;
+}
+
+// Restore a withdrawn rating only if the workspace review never consumed it.
 export function syncPendingRating(event: Experience): void {
   if (event.feedback === 'down') {
-    if (!event.counted?.suspendedDown) return;
-    for (const kind of consumers) {
-      if (!event.counted.suspendedDown.includes(kind)) continue;
-      event.pendingDelivery ??= {};
-      (event.pendingDelivery[kind] ??= counters()).down = 1;
-    }
+    if (!event.counted?.suspendedDown?.includes('source')) return;
+    pendingSource(event).down = 1;
     delete event.counted.suspendedDown;
     return;
   }
-  if (!event.pendingDelivery) return;
-  for (const kind of consumers) {
-    const pending = event.pendingDelivery?.[kind];
-    if (!pending?.down) continue;
-    const counted = event.counted ??= {};
-    counted.down = true;
-    (counted.suspendedDown ??= []).push(kind);
-    pending.down = 0;
-    pruneDelivery(event, kind);
-  }
+  const pending = event.pendingDelivery?.source;
+  if (!pending?.down) return;
+  const counted = event.counted ??= {};
+  counted.down = true;
+  counted.suspendedDown = ['source'];
+  pending.down = 0;
+  pruneDelivery(event);
 }
 
 type Update = (apply: (current: Experience[]) => boolean) => void;
 type Receipt = { batch: Map<string, Evidence>; update: Update };
 
 export class Deliveries {
-  readonly totals = { source: counters(), issues: counters() };
-  private readonly receipts: Record<Consumer, Receipt[]> = { source: [], issues: [] };
-  constructor(readonly enabled: Consumer[]) {}
+  private readonly receipts: Receipt[] = [];
+  constructor(private readonly sourceEnabled = false) {}
 
   collect(events: Experience[]) {
+    if (!this.sourceEnabled) return collectNew(events);
     const metrics = counters();
     for (const event of events) {
       const fresh = collectNew([event]);
       addEvidence(metrics, fresh);
-      for (const kind of this.enabled) {
-        if (keys.some(k => fresh[k])) {
-          event.pendingDelivery ??= {};
-          addEvidence(event.pendingDelivery[kind] ??= counters(), fresh);
-        }
-      }
+      if (keys.some(k => fresh[k])) addEvidence(pendingSource(event), fresh);
     }
     return metrics;
   }
 
   register(events: Experience[], update: Update) {
-    for (const kind of this.enabled) {
-      const batch = new Map<string, Evidence>();
-      for (const event of events) {
-        const pending = event.pendingDelivery?.[kind];
-        if (!pending) continue;
-        batch.set(event.id, { ...pending });
-        addEvidence(this.totals[kind], pending);
-      }
-      if (batch.size) this.receipts[kind].push({ batch, update });
+    if (!this.sourceEnabled) return;
+    const batch = new Map<string, Evidence>();
+    for (const event of events) {
+      const pending = event.pendingDelivery?.source;
+      if (pending) batch.set(event.id, { ...pending });
     }
+    if (batch.size) this.receipts.push({ batch, update });
   }
 
-  // Another reflection or consumer may have taken minutes. Only dispatch
-  // still-pending evidence, and leave signals added later for the next run.
-  prepare(kind: Consumer) {
+  // Feedback may change during reflection. Only send still-pending signals.
+  prepare() {
     const totals = counters();
-    for (const receipt of this.receipts[kind]) {
+    for (const receipt of this.receipts) {
       const batch = new Map<string, Evidence>();
       receipt.update(current => {
         for (const event of current) {
           const sent = receipt.batch.get(event.id);
-          const left = event.pendingDelivery?.[kind];
+          const left = event.pendingDelivery?.source;
           if (!sent || !left) continue;
           for (const k of keys) sent[k] = Math.min(sent[k], left[k]);
           if (keys.some(k => sent[k])) batch.set(event.id, sent);
@@ -280,30 +263,26 @@ export class Deliveries {
       });
       receipt.batch = batch;
     }
-    this.totals[kind] = totals;
     return totals;
   }
 
-  acknowledge(kind: Consumer) {
-    for (const { batch, update } of this.receipts[kind].splice(0)) {
+  acknowledge() {
+    for (const { batch, update } of this.receipts.splice(0)) {
       if (!batch.size) continue;
       update(current => {
         let changed = false;
         for (const event of current) {
           const sent = batch.get(event.id);
           if (!sent) continue;
-          // If the user withdrew a rating during this successful call, a
-          // later re-addition must not send it to this consumer again.
-          const suspended = event.counted?.suspendedDown;
-          if (sent.down && suspended?.includes(kind)) {
-            suspended.splice(suspended.indexOf(kind), 1);
-            if (!suspended.length) delete event.counted!.suspendedDown;
+          // A rating withdrawn while the review ran has already been sent.
+          if (sent.down && event.counted?.suspendedDown) {
+            delete event.counted.suspendedDown;
             changed = true;
           }
-          const left = event.pendingDelivery?.[kind];
+          const left = event.pendingDelivery?.source;
           if (!left) continue;
           for (const k of keys) left[k] = Math.max(0, left[k] - sent[k]);
-          pruneDelivery(event, kind);
+          pruneDelivery(event);
           changed = true;
         }
         return changed;

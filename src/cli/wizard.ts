@@ -29,7 +29,6 @@ export function featureSummary(policy: NodeJS.ProcessEnv) {
       on('GROWTH_REFLECT_WITH_AI', '1') && '自主練習',
     growth && on('GROWTH_SOURCE_ENABLED') && '自己改修',
     growth && on('GROWTH_SOURCE_ENABLED') && on('GROWTH_AUTO_APPLY') && '自動採用',
-    growth && on('GROWTH_ISSUES_ENABLED') && 'Issue候補',
     on('GROWTH_PUSH') && '自動push',
   ].filter(Boolean).join('、') || 'なし';
 }
@@ -196,7 +195,6 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
         if (policy.GROWTH_REPOSITORY) await toggle('GROWTH_PUSH', '接続後にコミット履歴を自動送信');
         else policy.GROWTH_PUSH = '0';
       }
-      await toggle('GROWTH_ISSUES_ENABLED', 'Kaede への GitHub Issue 候補を AI で選ぶ（公開は手動）');
     }
     await field('BOT_ADMIN_IDS', 'Bot 管理者の Discord ユーザー ID（カンマ区切り）', '', ids);
     if (policy.GROWTH_ENABLED === '1') {

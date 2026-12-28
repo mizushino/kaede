@@ -7,7 +7,7 @@ test('Growth alone schedules a single daily cycle, with optional manual-only ope
   const base = { GROWTH_ENABLED: '1' };
   const config = loadGrowthConfig(base);
   assert.deepEqual(config, {
-    learning: true, issues: false, source: false,
+    learning: true, source: false,
     cron: '0 3 * * *', timezone: 'Asia/Tokyo',
   });
   const actions = { reflect: async () => {} };
@@ -21,7 +21,7 @@ test('Growth alone schedules a single daily cycle, with optional manual-only ope
     runner.stop();
   }
   assert.equal(cron.getTasks().size, before);
-  for (const env of [{}, { ...base, GROWTH_CRON: 'off' }, { ...base, GROWTH_ENABLED: '0', GROWTH_ISSUES_ENABLED: '1' }]) {
+  for (const env of [{}, { ...base, GROWTH_CRON: 'off' }, { ...base, GROWTH_ENABLED: '0' }]) {
     const disabled = new GrowthRunner(loadGrowthConfig(env), actions);
     try {
       disabled.start();
@@ -49,13 +49,11 @@ test('Growth ignores old report destinations and preserves scheduling and opt-in
     reflect: async () => { calls.push('reflect'); },
   };
   await new GrowthRunner(config, actions).run();
-  const noReport = loadGrowthConfig({ GROWTH_ENABLED: '1', GROWTH_ISSUES_ENABLED: '1' });
-  assert.equal(noReport.issues, true);
+  const noReport = loadGrowthConfig({ GROWTH_ENABLED: '1' });
   await new GrowthRunner(noReport, actions).run();
   const disabled = loadGrowthConfig({
-    ...env, GROWTH_ENABLED: '0', GROWTH_ISSUES_ENABLED: '1', GROWTH_SOURCE_ENABLED: '1',
+    ...env, GROWTH_ENABLED: '0', GROWTH_SOURCE_ENABLED: '1',
   });
-  assert.equal(disabled.issues, false);
   assert.equal(disabled.source, false);
   await new GrowthRunner(disabled, actions).run();
   assert.deepEqual(calls, ['reflect', 'reflect']);
@@ -65,7 +63,7 @@ test('overlapping cycles are skipped', async () => {
   const calls: string[] = [];
   const gate = Promise.withResolvers<void>();
   const runner = new GrowthRunner(loadGrowthConfig({
-    GROWTH_ENABLED: '1', GROWTH_ISSUES_ENABLED: '1', GROWTH_REPORT_CHANNEL_ID: '56', GROWTH_OBJECTIVES: '点検する',
+    GROWTH_ENABLED: '1', GROWTH_REPORT_CHANNEL_ID: '56', GROWTH_OBJECTIVES: '点検する',
   }), {
     reflect: async () => { calls.push('reflect'); await gate.promise; },
   });

@@ -18,7 +18,6 @@ export function loadGrowthConfig(env: NodeJS.ProcessEnv = process.env) {
   const schedule = env.GROWTH_CRON?.trim() || '0 3 * * *';
   return {
     learning,
-    issues: learning && enabled(env.GROWTH_ISSUES_ENABLED),
     source: learning && env.GROWTH_SOURCE_ENABLED === '1',
     cron: schedule.toLowerCase() === 'off' ? null : schedule,
     timezone: env.GROWTH_TIMEZONE?.trim() || 'Asia/Tokyo',

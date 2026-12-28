@@ -35,7 +35,7 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
   const { root, workspace } = fixture(t);
   const original = process.env;
   process.env = { ...original, ENABLE_FUNCTION_TOOLS: '0', ENABLE_SCHEDULE_TOOLS: '1',
-    DISCORD_BOT_TOKEN: 'private', GROWTH_ISSUE_TOKEN: 'private' };
+    DISCORD_BOT_TOKEN: 'private', GROWTH_API_KEY: 'private' };
   t.after(() => { process.env = original; });
   const channel = { id: '123', name: 'test', type: 0 };
   const discord = {

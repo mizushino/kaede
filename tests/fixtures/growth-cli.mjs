@@ -11,7 +11,6 @@ const args = process.argv.slice(2);
 const send = value => console.log(JSON.stringify(value));
 assert.equal(env.DISCORD_BOT_TOKEN, undefined);
 assert.equal(env.GROWTH_API_KEY, undefined);
-assert.equal(env.GROWTH_ISSUE_TOKEN, undefined);
 switch (env.AGENT_PROVIDER) {
   case 'codex': {
     assert.equal(env.CODEX_API_KEY, 'test-codex');

@@ -99,20 +99,19 @@ test('four-week plan uses new observations only, detects stagnation, reviews and
   });
 });
 
-test('nightly cycle isolates failed work, reports counts without personal data, and retries exactly that consumer', async t => {
-  const env = { ...fixture(t), GROWTH_ENABLED: '1', GROWTH_SOURCE_ENABLED: '1', GROWTH_ISSUES_ENABLED: '1',
+test('nightly cycle isolates failed work, reports counts without personal data, and retries the workspace review', async t => {
+  const env = { ...fixture(t), GROWTH_ENABLED: '1', GROWTH_SOURCE_ENABLED: '1',
     GROWTH_OBJECTIVES: 'sensitiveObjective', GROWTH_REFLECT_WITH_AI: '0' };
   const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null);
   const store = open().forChannel('2');
   store.record('3','1','private text')!.failure('tool');
-  const sources: number[] = [], issues: number[] = [];
+  const sources: number[] = [];
   const actions = {
     source: async (_: unknown, e: { failures: number }) => {
       sources.push(e.failures);
       if (sources.length === 1) throw new Error('sensitiveFailure');
       return 'ok';
     },
-    issues: async (_: unknown, e: { failures: number }) => { issues.push(e.failures); return 'ok'; },
     practice,
   };
   for (let i=0; i<3; i++) {
@@ -121,7 +120,6 @@ test('nightly cycle isolates failed work, reports counts without personal data, 
     if (!i) assert.match(message, /持ち越し/);
   }
   assert.deepEqual(sources, [1,1,0]);
-  assert.deepEqual(issues, [1,0,0]);
   assert.doesNotMatch(progress(env), /private|sensitive/);
   assert.match(progress(env), /失敗1件/);
 });

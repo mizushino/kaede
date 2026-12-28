@@ -6,11 +6,10 @@ import { diagnosis } from '../growth/health.js';
 import { isPaused, setPaused } from '../growth/stop.js';
 import { initWorkspace, connectWorkspace, publishWorkspace } from '../growth/workspace.js';
 import { evolveSource, inspectWorkspace } from '../growth/source.js';
-import { issueTopics, previewIssue, submitIssue } from '../growth/issues.js';
 import { withControl } from '../growth/control.js';
 import { history } from '../growth/strategy.js';
 
-const [action, mode, flag, ...rest] = process.argv.slice(2);
+const [action, mode] = process.argv.slice(2);
 const env = process.env;
 if (action === 'pause' || action === 'resume') {
   setPaused(env, action === 'pause');
@@ -48,13 +47,6 @@ if (action === 'pause' || action === 'resume') {
   if (move && !mode) throw new Error('Specify a workspace-relative file');
   console.log(await withControl(env, () => evolveSource(env, { requests: 0, corrections: 0, failures: 0, down: 0 },
     { revert: action === 'revert', move })));
-} else if (action === 'issue' && !rest.length && (!flag || flag === '--send')) {
-  if (!mode) console.log(issueTopics.join('\n'));
-  else if (flag) console.log(await submitIssue(env, mode));
-  else {
-    const { title, body } = previewIssue(mode);
-    console.log(title + '\n\n' + body);
-  }
 } else {
-  throw new Error('Use monthly, dashboard, backup, recover-db, train, progress, pause, resume, doctor, init, connect, push, run, revert, maintenance, archive, restore, history, home or issue');
+  throw new Error('Use monthly, dashboard, backup, recover-db, train, progress, pause, resume, doctor, init, connect, push, run, revert, maintenance, archive, restore, history or home');
 }

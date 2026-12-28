@@ -39,8 +39,8 @@ export type Experience = {
   signalAt?: number;
   // One outcome per executed workspace function, keyed by the same digest as usage.
   functions?: Record<string, 'passed' | 'failed'>;
-  pendingDelivery?: { source?: Evidence; issues?: Evidence };
-  counted?: { failure?: true; correction?: true; down?: true; suspendedDown?: ('source' | 'issues')[] };
+  pendingDelivery?: { source?: Evidence };
+  counted?: { failure?: true; correction?: true; down?: true; suspendedDown?: ['source'] };
 };
 
 // Do not turn a repeated false arithmetic assertion into a personal fact.

@@ -8,9 +8,7 @@ import { GrowthPaused } from './stop.js';
 import { practice, practiceReport } from './practice.js';
 import { roadmap, weeklyGoal } from './strategy.js';
 import { runWorkspaceCycle } from './source.js';
-import { issueTopics, previewIssue, suggestIssue } from './issues.js';
 import { curiosityEnabled, type GrowthConfig } from './runner.js';
-import type { Consumer } from './outcomes.js';
 import type { GrowthChannels } from './store.js';
 
 type Entry = { date: string; text: string };
@@ -21,11 +19,8 @@ function diary(run: Control): Entry[] {
 export function progress(env: NodeJS.ProcessEnv, count: number | 'all' = 3) {
   const run = new Control(env);
   try {
-    const item = issueTopics.find(k => k === run.get('issueCandidate'));
     const latest = run.get('lastCycle') || '';
-    const candidate = item && !latest.includes('Kaedeへの依頼候補')
-      ? '直近の依頼候補 (' + item + ') ' + previewIssue(item).title : '';
-    const report = [run.get('roadmap'), projectReport(run), run.get('workspaceReview'), costs(env,run), candidate,
+    const report = [run.get('roadmap'), projectReport(run), run.get('workspaceReview'), costs(env,run),
       curiosityEnabled(env) && run.get('explorationReview'),
       curiosityEnabled(env) && run.get('openQuestions'),
       !latest.includes('会話の確認テスト') && practiceReport(env, run), latest,
@@ -36,12 +31,9 @@ export function progress(env: NodeJS.ProcessEnv, count: number | 'all' = 3) {
 }
 
 export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, channels: GrowthChannels,
-  actions = { source: runWorkspaceCycle, issues: suggestIssue, practice }) {
+  actions = { source: runWorkspaceCycle, practice }) {
   return withControl(env, async run => {
-    const enabled: Consumer[] = [];
-    if (config.source) enabled.push('source');
-    if (config.issues) enabled.push('issues');
-    const { deliveries, report, impact, metrics, failed } = await channels.nightly(enabled);
+    const { deliveries, report, impact, metrics, failed } = await channels.nightly(config.source);
     run.remaining();
     const now = Date.now();
     const date = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone }).format(now);
@@ -69,18 +61,16 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
       lines.push(label + 'は' + reason + 'のため次回に持ち越します。');
       deferred++;
     }
-    for (const kind of enabled) {
+    if (config.source) {
       try {
-        const evidence = deliveries.prepare(kind);
+        const evidence = deliveries.prepare();
         let consumed = true;
-        const result = kind === 'source'
-          ? await actions.source(env, evidence, now, impact, () => { consumed = false; })
-          : await actions.issues(env, evidence);
+        const result = await actions.source(env, evidence, now, impact, () => { consumed = false; });
         run.remaining();
         lines.push(result);
-        if (consumed) deliveries.acknowledge(kind);
+        if (consumed) deliveries.acknowledge();
         else deferred++;
-      } catch (error) { postpone(error, kind === 'source' ? 'ワークスペース' : 'Kaede依頼'); }
+      } catch (error) { postpone(error, 'ワークスペース'); }
     }
     try {
       const result = await actions.practice(env, run, now);

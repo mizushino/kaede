@@ -115,7 +115,7 @@ test('worker is restricted even inside the bot Landlock policy, including during
     import fs from 'node:fs';
     import { execFileSync } from 'node:child_process';
     function verify() {
-      for (const key of ['DISCORD_BOT_TOKEN', 'CONFIG_DIR', 'GROWTH_ISSUE_TOKEN', 'HOME', 'OTHER_BOT_TOKEN']) {
+      for (const key of ['DISCORD_BOT_TOKEN', 'CONFIG_DIR', 'GROWTH_API_KEY', 'HOME', 'OTHER_BOT_TOKEN']) {
         assert.equal(process.env[key], undefined);
       }
       for (const file of ${JSON.stringify(targets)}) {
@@ -145,7 +145,7 @@ test('worker is restricted even inside the bot Landlock policy, including during
   `);
   execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
     "import { launchRestricted } from './src/core/isolation.ts'; launchRestricted(process.env.TEST_ENTRY);"], {
-    env: { PATH: process.env.PATH, HOME: dir, DISCORD_BOT_TOKEN: 'test', GROWTH_ISSUE_TOKEN: 'secret',
+    env: { PATH: process.env.PATH, HOME: dir, DISCORD_BOT_TOKEN: 'test', GROWTH_API_KEY: 'secret',
       OTHER_BOT_TOKEN: 'other', CONFIG_DIR: config, TEMPORARY_DIR: path.join(dir, 'tmp'), WORKSPACE_DIR: workspace,
       AGENT: 'function-test-' + process.pid, TEST_ENTRY: entry },
     timeout: 20_000,

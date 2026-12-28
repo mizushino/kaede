@@ -128,7 +128,7 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
   const { root, p } = fixture(t);
   const detailed = [
     ...basic.slice(0, 12), 'y', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'local', apiKey, 'n',
-    'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n', 'y', '11', '12',
+    'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n', '11', '12',
     'y', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '3', '2', '15', '3', 'y',
   ];
   await saveWizard(input(detailed), root, p.id, false);
@@ -149,7 +149,6 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
   assert.equal(env.GROWTH_SOURCE_ENABLED, '1');
   assert.equal(env.GROWTH_AUTO_APPLY, '1');
   assert.equal(env.GROWTH_PUSH, '0');
-  assert.equal(env.GROWTH_ISSUES_ENABLED, '1');
   assert.equal(env.GROWTH_CRON, 'off');
   assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /private-test-key|GROWTH_MAX_AI_CALLS/);
 });

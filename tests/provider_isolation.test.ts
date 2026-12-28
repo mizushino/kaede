@@ -63,7 +63,7 @@ if (process.argv[2] === 'provider-runtime') {
       import { execFileSync } from 'node:child_process';
       const { config, workspace, secrets, mcp } = JSON.parse(process.argv[2]);
       const provider = process.env.AGENT_PROVIDER;
-      for (const key of ['DISCORD_BOT_TOKEN', 'CONFIG_DIR', 'KAEDE_PROVIDER_SPEC', 'GROWTH_ISSUE_TOKEN', 'GROWTH_API_KEY',
+      for (const key of ['DISCORD_BOT_TOKEN', 'CONFIG_DIR', 'KAEDE_PROVIDER_SPEC', 'GROWTH_API_KEY',
                          'GH_CONFIG_DIR', 'BOT_ADMIN_IDS', 'GROWTH_ADMIN_IDS', 'PERMISSION_AUTO_APPROVE', 'GH_TOKEN']) {
         assert.equal(process.env[key], undefined);
       }
@@ -103,7 +103,7 @@ if (process.argv[2] === 'provider-runtime') {
         PATH: process.env.PATH, AGENT: 'provider-isolation-test-' + process.pid, AGENT_PROVIDER: 'acp',
         WORKSPACE_DIR: path.join(dir, 'workspace'), CONFIG_DIR: path.join(dir, 'config'), TEMPORARY_DIR: path.join(dir, 'tmp'),
         DISCORD_BOT_TOKEN: 'private', GH_TOKEN: 'private', GROWTH_PUSH: '1', GROWTH_API_KEY: 'private',
-        GROWTH_ISSUE_TOKEN: 'private', BOT_ADMIN_IDS: '99999', GROWTH_ADMIN_IDS: '11111', PERMISSION_AUTO_APPROVE: '*',
+        BOT_ADMIN_IDS: '99999', GROWTH_ADMIN_IDS: '11111', PERMISSION_AUTO_APPROVE: '*',
         ACP_ENV_SERVICE_KEY: 'test-acp', ACP_ENV_DISCORD_BOT_TOKEN: 'private',
         CODEX_PATH: path.resolve('tests/fixtures/growth-cli.mjs'), ACP_COMMAND: testCli,
         TEST_ENTRY: fileURLToPath(import.meta.url),

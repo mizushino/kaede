@@ -270,12 +270,11 @@ test('a withdrawal during another channel’s reflection also updates the rollba
       store.feedback('4', reply, i < 18 ? 'up' : 'down');
     }
   }
-  const { impact, metrics, deliveries } = await channels.nightly(['source', 'issues']);
-  assert.equal(deliveries.prepare('source').down, 3);
+  const { impact, metrics, deliveries } = await channels.nightly(true);
+  assert.equal(deliveries.prepare().down, 3);
   assert.equal(impact.regression('old', 'new', 20, 0.2), false);
   assert.equal(impact.recent.down, 3);
   assert.equal(metrics.down, 3);
-  assert.equal(deliveries.prepare('issues').down, 3);
 });
 
 test('nightly excludes forgotten accounts but keeps evidence from failed planners', async t => {
@@ -289,60 +288,66 @@ test('nightly excludes forgotten accounts but keeps evidence from failed planner
   const store = channels.forChannel('2');
   store.record('3', '1', '削除する質問')!.failure('provider');
   store.record('4', '2', '再試行する質問')!.failure('tool');
-  const result = await channels.nightly(['source']);
+  const result = await channels.nightly(true);
   assert.equal(result.failed, 1);
   assert.match(result.report, /学習データ 1 件/);
   assert.equal(result.impact.recent.completed, 1);
-  assert.deepEqual(result.deliveries.prepare('source'), { requests: 1, failures: 1, corrections: 0, down: 0 });
+  assert.deepEqual(result.deliveries.prepare(), { requests: 1, failures: 1, corrections: 0, down: 0 });
   assert.equal(fs.existsSync(file), false);
 });
 
-test('durable delivery retains only failed consumers and respects late ratings and forget', async t => {
+test('reflection alone counts events without queuing any workspace review', async t => {
+  const { store, file } = setup(t);
+  const channels = new GrowthChannels(path.resolve(path.dirname(file), '../../..'), '1', async () => null);
+  store.record('3', '1', '質問')!.failure('tool');
+  assert.equal((await channels.nightly()).metrics.failures, 1);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].pendingDelivery, undefined);
+  assert.equal((await channels.nightly(true)).deliveries.prepare().failures, 0);
+});
+
+test('workspace review retries failed work and respects late ratings and forget', async t => {
   const { store, file } = setup(t);
   const dir = path.resolve(path.dirname(file), '../../..');
-  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(['source', 'issues']);
+  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(true);
   store.record('3', '1', 'リクエスト')!.failure('tool');
   store.reply('3', '1', '10', '結果');
   const first = await cycle();
-  first.deliveries.acknowledge('issues');
+  assert.equal(first.deliveries.prepare().failures, 1);
   const retry = await cycle();
   assert.equal(retry.metrics.failures, 0);
-  assert.equal(retry.deliveries.totals.source.failures, 1);
-  assert.equal(retry.deliveries.totals.issues.failures, 0);
+  assert.equal(retry.deliveries.prepare().failures, 1);
   store.feedback('3', '10', 'down');
-  retry.deliveries.acknowledge('source');
+  retry.deliveries.acknowledge();
   const late = await cycle();
-  assert.deepEqual(late.deliveries.totals.source, { requests: 0, failures: 0, down: 1, corrections: 0 });
+  assert.deepEqual(late.deliveries.prepare(), { requests: 0, failures: 0, down: 1, corrections: 0 });
   store.forget('3');
-  late.deliveries.acknowledge('issues');
-  assert.equal((await cycle()).deliveries.totals.source.down, 0);
+  assert.equal(late.deliveries.prepare().down, 0);
+  late.deliveries.acknowledge();
+  assert.equal((await cycle()).deliveries.prepare().down, 0);
   assert.equal(fs.existsSync(file), false);
 });
 
 test('retries persist while idle profiles and old requests stay untouched', async t => {
   const { store, file } = setup(t);
   const dir = path.resolve(path.dirname(file), '../../..');
-  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(['source', 'issues']);
+  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(true);
   store.record('3', '1', '今後は天気を箇条書きで');
   await store.reflect('3');
   assert.ok(fs.existsSync(file + '.memory'));
   const renamed = t.mock.method(fs, 'renameSync');
   const writes = () => renamed.mock.calls.map(call => call.arguments[1]);
-  const first = await cycle();
-  first.deliveries.acknowledge('issues');
-  assert.deepEqual(writes(), [file, file]);
+  await cycle();
+  assert.deepEqual(writes(), [file]);
   renamed.mock.resetCalls();
   const retry = await cycle();
-  retry.deliveries.acknowledge('issues');
   assert.deepEqual(writes(), []);
-  retry.deliveries.acknowledge('source');
-  retry.deliveries.acknowledge('source');
+  retry.deliveries.acknowledge();
+  retry.deliveries.acknowledge();
   assert.deepEqual(writes(), [file]);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].pendingDelivery, undefined);
   renamed.mock.resetCalls();
   const idle = await cycle();
-  idle.deliveries.acknowledge('issues');
-  idle.deliveries.acknowledge('source');
+  idle.deliveries.acknowledge();
   assert.deepEqual(writes(), []);
   const old = JSON.parse(fs.readFileSync(file, 'utf8'));
   old.events[0].at = 1;
@@ -482,52 +487,44 @@ test('a repeated false calculation cannot become a reusable lesson',async t=>{
   }
 });
 
-test('withdrawn ratings do not survive as active retries and re-adding resumes only the failed consumer', async t => {
+test('withdrawn ratings stay suspended until re-added and reviewed', async t => {
   const { store, file } = setup(t, async () => null);
   const dir = path.resolve(path.dirname(file), '../../..');
-  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(['source', 'issues']);
+  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(true);
   store.record('3', '1', '質問')!.failure('tool');
   store.reply('3', '1', '10', '回答');
   store.feedback('3', '10', 'down');
   const first = await cycle();
-  assert.equal(first.deliveries.prepare('issues').down, 1);
-  first.deliveries.acknowledge('issues');
+  assert.equal(first.deliveries.prepare().down, 1);
   store.feedback('3', '10', 'up');
   const retry = await cycle();
-  assert.deepEqual(retry.deliveries.prepare('source'), { requests: 1, failures: 1, down: 0, corrections: 0 });
-  assert.equal(retry.deliveries.prepare('issues').down, 0);
-  retry.deliveries.acknowledge('source');
+  assert.deepEqual(retry.deliveries.prepare(), { requests: 1, failures: 1, down: 0, corrections: 0 });
+  retry.deliveries.acknowledge();
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].pendingDelivery, undefined);
   store.feedback('3', '10', 'down');
   const restored = await cycle();
   assert.equal(restored.metrics.down, 0);
-  assert.deepEqual(restored.deliveries.prepare('source'), { requests: 0, failures: 0, down: 1, corrections: 0 });
-  assert.equal(restored.deliveries.prepare('issues').down, 0);
-  restored.deliveries.acknowledge('source');
+  assert.deepEqual(restored.deliveries.prepare(), { requests: 0, failures: 0, down: 1, corrections: 0 });
+  restored.deliveries.acknowledge();
   store.feedback('3', '10', 'down', true);
   store.feedback('3', '10', 'down');
-  assert.equal((await cycle()).deliveries.prepare('source').down, 0);
+  assert.equal((await cycle()).deliveries.prepare().down, 0);
 });
 
-test('a changed rating between consumers and a late re-addition cannot be lost to an old acknowledgement', async t => {
+test('a rating withdrawn during a successful review is not counted twice', async t => {
   const { store, file } = setup(t, async () => null);
   const dir = path.resolve(path.dirname(file), '../../..');
-  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(['source', 'issues']);
+  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(true);
   store.record('3', '1', '質問');
   store.reply('3', '1', '10', '回答');
   store.feedback('3', '10', 'down');
   const { deliveries } = await cycle();
-  assert.equal(deliveries.prepare('source').down, 1);
+  assert.equal(deliveries.prepare().down, 1);
   store.feedback('3', '10', 'down', true);
-  deliveries.acknowledge('source');
-  assert.deepEqual(deliveries.prepare('issues'), { requests: 1, failures: 0, down: 0, corrections: 0 });
+  deliveries.acknowledge();
   store.feedback('3', '10', 'down');
-  deliveries.acknowledge('issues');
   const next = await cycle();
-  assert.equal(next.deliveries.prepare('source').down, 0);
-  assert.equal(next.deliveries.prepare('issues').down, 1);
-  store.forget('3');
-  assert.equal(next.deliveries.prepare('issues').down, 0);
+  assert.equal(next.deliveries.prepare().down, 0);
 });
 
 test('nightly waits for replies without blocking other events, and revisits a late answer exactly once', async t => {

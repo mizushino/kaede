@@ -2,7 +2,7 @@ import { control } from './control.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { addEvidence, counters, Deliveries, type Consumer, skillImpact, syncPendingRating, WorkspaceImpact } from './outcomes.js';
+import { addEvidence, counters, Deliveries, skillImpact, syncPendingRating, WorkspaceImpact } from './outcomes.js';
 import { InputTooLarge } from './model.js';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
@@ -419,7 +419,7 @@ export class GrowthStore {
     return summary(p);
   }
 
-  nightly(impact?: WorkspaceImpact, deliveries = new Deliveries([])) {
+  nightly(impact?: WorkspaceImpact, deliveries = new Deliveries()) {
     return GrowthStore.reviewAll([this], impact, deliveries);
   }
 
@@ -501,8 +501,8 @@ export class GrowthChannels {
     return store;
   }
 
-  async nightly(consumers: Consumer[] = []) {
-    const deliveries = new Deliveries(consumers);
+  async nightly(sourceEnabled = false) {
+    const deliveries = new Deliveries(sourceEnabled);
     const impact = new WorkspaceImpact(control()?.zone);
     // Discover existing channels on disk, including those silent since the last restart.
     const stores = fs.readdirSync(this.root, { withFileTypes: true })
