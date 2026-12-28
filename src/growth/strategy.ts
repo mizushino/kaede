@@ -59,6 +59,23 @@ export function history(run = control(), count = 8) {
   }));
 }
 
+export function recentLessons() {
+  return [...new Set(history().filter(row => row.lesson !== lessons.passed)
+    .map(({ action, lesson }) => action + '：' + lesson))];
+}
+
+export function goalInstructions(env: NodeJS.ProcessEnv, owner: string, exploration?: string) {
+  const run = control();
+  const curious = curiosityEnabled(env);
+  const roadmap = curious ? run?.get('roadmap') : undefined;
+  const weekly = exploration || (curious && run?.get('objective'));
+  return [
+    owner && 'Highest priority owner objective: ' + owner,
+    roadmap,
+    weekly && weekly !== owner && !roadmap?.includes(weekly) && 'Weekly goal: ' + weekly,
+  ].filter(Boolean).join('\n');
+}
+
 function rates(o: Outcomes) {
   return {
     reliability: o.completed ? (o.completed - o.success) / o.completed : null,

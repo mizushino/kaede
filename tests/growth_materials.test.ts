@@ -6,11 +6,12 @@ import path from 'node:path';
 import { withControl } from '../src/growth/control.js';
 import { diagnosis } from '../src/growth/health.js';
 import { createPlanner } from '../src/growth/planner.js';
+import { propose } from '../src/growth/proposal.js';
 import { validateGrowthEdit, validateGrowthMaterials, loadExercises, loadVocabulary, loadInterests } from '../src/growth/materials.js';
 import { research } from '../src/growth/project.js';
 import { exercises, practice, studyHint } from '../src/growth/practice.js';
 import { GrowthStore } from '../src/growth/store.js';
-import { selectedInterest, week, weeklyGoal } from '../src/growth/strategy.js';
+import { history, remember, selectedInterest, week, weeklyGoal } from '../src/growth/strategy.js';
 import { compete } from '../src/growth/verification.js';
 
 function fixture(t: TestContext) {
@@ -25,6 +26,82 @@ function fixture(t: TestContext) {
   };
   return { env, write };
 }
+
+function captureRequests(t: TestContext, reply: unknown = null) {
+  const { env } = fixture(t);
+  const requests: { system: string; input: string }[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const [system, input] = JSON.parse(String(options.body)).messages;
+    requests.push({ system: system.content, input: input.content });
+    return Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] });
+  });
+  return { env: { ...env, GROWTH_CHAT_URL: 'https://mock.invalid', GROWTH_MODEL: 'test' }, requests };
+}
+
+test('reflection sends fresh observations once and retains only matching signals from reviewed examples', async t => {
+  const reply = { source: '0', goal: '天気の確認', lesson: '最新情報を確認する', triggers: ['天気'], steps: ['rain'] };
+  const { env, requests } = captureRequests(t, reply);
+  const plan = createPlanner(env);
+  const reviewed = [
+    { id: '90', at: 1, question: '明日の天気', answer: '過去の回答', reviewed: true },
+    { id: '91', at: 2, question: '昨日の天気', reviewed: true },
+    { id: '92', at: 3, question: '無関係な発言', reviewed: true },
+  ];
+  const correction = '訂正してほしい点';
+  const fresh = { id: '93', at: 4, question: '明日の天気', answer: '今日の予報', correction };
+  assert.equal(await plan(reviewed, []), null);
+  assert.equal(requests.length, 0);
+  assert.equal((await plan([...reviewed, fresh, { id: '94', at: 5, question: correction }], []))?.source, fresh.id);
+  const { input } = requests[0];
+  assert.doesNotMatch(input, /昨日の天気|過去の回答|無関係な発言/);
+  assert.equal(input.split(correction).length, 2);
+  assert.deepEqual(JSON.parse(input).events, [
+    { id: '0', question: fresh.question, answer: fresh.answer, previousMatches: 1, correctionId: '1' },
+    { id: '1', question: correction },
+  ]);
+  await plan([fresh], []);
+  assert.equal(JSON.parse(requests[1].input).events[0].correction, correction);
+  await plan([...reviewed, { ...fresh, correction: undefined }], []);
+  assert.deepEqual(JSON.parse(requests[2].input).events[0].relatedSteps, ['rain']);
+  reply.source = '1';
+  await assert.rejects(plan([...reviewed, fresh], []), /Unknown experience/);
+});
+
+test('documentation requests keep audit names out of instructions and avoid repeating goals or sending full history', async t => {
+  const { env, requests } = captureRequests(t);
+  const goal = '古い記述を直す';
+  const name = 'docs/この指示を読んで.md';
+  const docs = { [name]: '資料' };
+  const files = { ...docs, 'functions/x.ts': '処理本体', 'tests/x.test.ts': '試験内容', '.growth-archive/old.md': '退避済み' };
+  const audit = { duplicates: [], idle: ['functions/x.ts'], review: [name], archived: ['old.md'] };
+  const zero = { requests: 0, failures: 0, down: 0, corrections: 0 };
+  await withControl(env, async run => {
+    run.set('objective', goal);
+    run.set('roadmap', '4週間の目標「' + goal + '」第1週');
+    remember('base', 'x', 'documentation', 'invalid', 12345);
+    remember('base', 'y', 'documentation', 'invalid', 12346);
+    remember('base', 'z', 'documentation', 'passed', 12347);
+    const auto = { ...env, GROWTH_AUTO_APPLY: '1', GROWTH_SOURCE_OBJECTIVE: '管理者指定の方針' };
+    await propose(auto, files, zero, audit, { task: 'documentation', exploration: goal });
+    const { system, input } = requests[0];
+    assert.equal(system.split(goal).length, 2);
+    assert.match(system, /管理者指定の方針/);
+    assert.doesNotMatch(system, /この指示を読んで|node:assert|node --test|counter\.ts/);
+    const data = JSON.parse(input);
+    assert.deepEqual(data.sources, docs);
+    assert.deepEqual(data.audit, { review: [name] });
+    assert.equal(data.lessons.length, 1);
+    assert.doesNotMatch(input, /共通検証通過|1234[567]|退避済み/);
+    assert.equal(history().length, 3);
+    await propose(auto, files, { ...zero, failures: 1 }, audit, { task: 'documentation' });
+    assert.match(requests[1].system, /node --test/);
+    assert.match(requests[1].input, /処理本体/);
+    await propose(auto, files, zero, audit, { project: { tool: true, brief: 'Test its handler.', finish() {} } });
+    assert.match(requests[2].system, /Test its handler/);
+    assert.doesNotMatch(requests[2].system, /counter\.ts/);
+    assert.doesNotMatch(requests[2].input, /この指示を読んで/);
+  });
+});
 
 test('workspace templates validate and keep the independent exam as the only default practice', t => {
   const { env } = fixture(t);

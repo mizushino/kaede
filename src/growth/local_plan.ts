@@ -23,6 +23,23 @@ function match(question: string, words: string[]) {
   return matched;
 }
 
+function positive(e: Experience) {
+  return !e.failure && !e.correction && e.feedback !== 'down';
+}
+
+// Preserve evidence of repetition without sending reviewed conversations again.
+export function reviewedPatterns(event: Experience, reviewed: Experience[], curious: boolean, vocabulary: typeof defaultVocabulary) {
+  if (!reviewed.length) return;
+  const question = normalize(event.question);
+  const repeated = reviewed.filter(e => normalize(e.question) === question).length;
+  const others = curious && positive(event)
+    ? reviewed.filter(e => positive(e) && normalize(e.question) !== question) : [];
+  const related = others.length ? Object.entries(vocabulary.keywords)
+    .filter(([, words]) => match(question, words) && others.some(e => match(e.question, words)))
+    .map(([key]) => key) : [];
+  return { previousMatches: repeated || undefined, relatedSteps: related.length ? related : undefined };
+}
+
 export function localPlan(events: Experience[], skills: Skill[] = [], curious = true, vocabulary = defaultVocabulary): Proposal | null {
   const patterns = Object.entries(vocabulary.keywords) as [Step, string[]][];
   const operations = vocabulary.procedures;
@@ -52,7 +69,7 @@ export function localPlan(events: Experience[], skills: Skill[] = [], curious = 
   // even when every reply was well received.
   for (const [step, words] of patterns) {
     if (skills.some(s => s.steps.includes(step))) continue;
-    const matches = events.filter(e => match(e.question, words) && !e.failure && !e.correction && e.feedback !== 'down');
+    const matches = events.filter(e => match(e.question, words) && positive(e));
     const fresh = matches.findLast(e => !e.reviewed);
     if (!fresh || new Set(matches.map(e => normalize(e.question))).size < 2) continue;
     const triggers = [...new Set(matches.map(e => match(e.question, words)!))];
