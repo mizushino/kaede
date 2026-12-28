@@ -173,6 +173,7 @@ test('all enrolled channels are discovered after restart and reflected independe
   a.record('3', '101', '明日の天気は？');
   a.reply('3', '101', '111', '晴れです');
   a.record('3', '102', '違う、降水確率も教えて', '111');
+  a.reply('3', '102', '112', '降水確率は30%です');
   assert.equal(b.record('3', '201', '参加前の発言'), undefined);
   assert.equal(fs.existsSync(path.join(dir, 'growth/1/20')), false);
   b.join('3');
@@ -540,4 +541,54 @@ test('older profiles with withdrawn downvotes are repaired even when the affecte
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].pendingDelivery, undefined);
   const next = await new GrowthChannels(dir, '1', async () => null).nightly(['issues']);
   assert.equal(next.deliveries.totals.issues.down, 0);
+});
+
+test('nightly waits for replies without blocking other events, and revisits a late answer exactly once', async t => {
+  const calls: string[][] = [];
+  const { store, open } = setup(t, async events => {
+    calls.push(events.filter(e => !e.reviewed).map(e => e.id + '/' + (e.answer ?? e.failure ?? 'missing')));
+    return null;
+  });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  store.record('3', '1', 'まだ返信待ち');
+  assert.equal((await store.nightly()).metrics.requests, 1);
+  assert.deepEqual(calls, []);
+  store.record('3', '2', '処理失敗')!.failure('provider');
+  store.record('3', '3', '別の質問');
+  store.reply('3', '3', '30', '回答済み');
+  await open().nightly();
+  assert.deepEqual(calls, [['2/provider', '3/回答済み']]);
+  now += 5 * 60_000;
+  assert.equal((await open().nightly()).metrics.requests, 0);
+  assert.deepEqual(calls[1], ['1/missing']);
+  store.reply('3', '1', '10', '遅れた回答');
+  await open().nightly();
+  assert.deepEqual(calls[2], ['1/遅れた回答']);
+  store.reply('3', '1', '10', '遅れた回答');
+  await open().nightly();
+  assert.equal(calls.length, 3);
+});
+
+test('an explicit early review is invalidated when the reply arrives during or after planning', async t => {
+  const plan = { source: '1', goal: '資料整理', lesson: '要点を示す', triggers: ['資料'], steps: [] };
+  const pending = Promise.withResolvers<Proposal>();
+  const seen: (string | undefined)[] = [];
+  const { store, open } = setup(t, async events => {
+    seen.push(events[0].answer);
+    return events[0].answer ? null : pending.promise;
+  });
+  store.record('3', '1', '資料をまとめて');
+  const early = store.reflect('3');
+  store.reply('3', '1', '10', '要約');
+  pending.resolve(plan);
+  assert.match(await early, /次回再検証/);
+  await open().nightly();
+  assert.deepEqual(seen, [undefined, '要約']);
+  const other = setup(t, async events => events[0].answer ? null : plan).store;
+  other.record('3', '1', '資料をまとめて');
+  assert.match(await other.reflect('3'), /採用するには/);
+  other.reply('3', '1', '10', '要約');
+  assert.match(other.review('3', 'approve'), /確認待ちの提案はありません/);
+  assert.match(await other.reflect('3'), /変更なし/);
 });

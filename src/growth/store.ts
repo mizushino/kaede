@@ -16,6 +16,7 @@ function memoryRoot(configDir: string) {
 const DAY = 86_400_000;
 const MAX_SKILLS = 24;
 const REFLECTION_BATCH_SIZE = 30;
+const REPLY_GRACE_MS = 5 * 60_000;
 type Evaluation = ReturnType<typeof replay>;
 type Report = {
   at: number;
@@ -43,8 +44,12 @@ function report(profile: Profile, status: Report['status'], goal: string, score?
 
 // Late feedback can reopen any retained event. Give unresolved problems first
 // place, then work through the backlog oldest first and fill with recent context.
-function reflectionBatch(events: Experience[]) {
+function reflectionBatch(events: Experience[], automatic: boolean) {
+  // Discord replies arrive independently of the request. Do not delay an
+  // explicit /growth run, a known failure or a request with a missing reply.
+  const cutoff = Date.now() - REPLY_GRACE_MS;
   const eligible = events.filter(e =>
+    (!automatic || e.replyId || e.failure || e.at <= cutoff) &&
     excerpt(e.question) && (!e.answer || excerpt(e.answer)) && (!e.correction || excerpt(e.correction)));
   const urgent = (e: Experience) => !!(e.failure || e.correction || e.feedback === 'down');
   const pending = eligible.filter(e => !e.reviewed);
@@ -305,8 +310,12 @@ export class GrowthStore {
     const p = this.read(user);
     const e = p?.events.find(event => event.id === questionId);
     if (!p || !e) return;
+    const answer = excerpt(content);
+    if (e.replyId === replyId && e.answer === answer) return;
     e.replyId = replyId;
-    e.answer = excerpt(content);
+    e.answer = answer;
+    if (p.pending?.source === e.id) delete p.pending;
+    e.reviewed = false;
     this.save(user, p, false);
   }
 
@@ -333,7 +342,7 @@ export class GrowthStore {
     this.save(user, p);
   }
 
-  async reflect(user: string): Promise<string> {
+  async reflect(user: string, automatic = false): Promise<string> {
     if (this.busy.has(user)) return '振り返り中です。';
     const snapshot = this.read(user);
     if (!snapshot) return this.status(user);
@@ -341,7 +350,7 @@ export class GrowthStore {
     if (snapshot.pending || !snapshot.events.some(e => !e.reviewed)) return summary(snapshot);
     this.busy.add(user);
     try {
-      const events = reflectionBatch(snapshot.events);
+      const events = reflectionBatch(snapshot.events, automatic);
       if (!events.some(e => !e.reviewed)) return summary(snapshot);
       const proposal = previewSchema.nullable().parse(await this.planner(events, usable(snapshot.skills)));
       control()?.remaining();
@@ -446,7 +455,7 @@ export class GrowthStore {
         metrics.corrections += fresh.corrections;
         metrics.down += fresh.down;
         try {
-          await this.reflect(user);
+          await this.reflect(user, true);
         } finally {
           const current = this.read(user);
           if (current?.pending) pending++;
