@@ -7,6 +7,7 @@ import { chatSettings } from '../core/customization.js';
 import { areScheduleManagementToolsEnabled } from '../core/tool_features.js';
 import { curiosityEnabled, loadGrowthConfig } from '../growth/runner.js';
 import { git, initWorkspace } from '../growth/workspace.js';
+import { workspaceSummary } from '../growth/health.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
 import {
   copyAndHash, encodeSecrets, json, mkdir, read, readSettings, safePath, transaction, tree, write, type Paths, type Values,
@@ -98,6 +99,14 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
     for (const f of ['.env', 'policy.json']) move(path.join(stage, f), path.join(p.state, f), setup);
   });
   io.print('設定を保存しました。CLI ログイン先を確認するには AGENT=' + p.id + ' npm run growth -- home');
+  if (loadGrowthConfig(policy).source) {
+    try {
+      const { summary } = await workspaceSummary({ ...policy, AGENT_NAME: p.id, WORKSPACE_DIR: p.work });
+      io.print(summary);
+    } catch {
+      io.print('⚠️ 自己改修の対象を確認できません。npm run doctor -- ' + p.id + ' で Git 履歴を確認してください。');
+    }
+  }
   io.print('起動するには AGENT=' + p.id + ' npm start');
   if (policy.GROWTH_REPOSITORY) io.print('接続先と全履歴を確認し、管理者が growth connect で接続してください。');
 }

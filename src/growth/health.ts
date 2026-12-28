@@ -9,10 +9,32 @@ import { validate } from 'node-cron';
 import { Control, control, operationSignal } from './control.js';
 import { isPaused } from './stop.js';
 import { loadGrowthConfig } from './runner.js';
-import { workspace } from './workspace.js';
+import { archiveDir } from './maintenance.js';
+import { snapshot } from './snapshot.js';
+import { git, workspace } from './workspace.js';
 import { storageRoot } from '../core/workspace_paths.js';
 
 const execute = promisify(execFile);
+
+// Match the proposal base and filtering. Only counts may reach Discord or the CLI.
+export async function workspaceSummary(env: NodeJS.ProcessEnv, detailed = true) {
+  const { dir, head, main, read } = await workspace(env);
+  const common = await read('merge-base', main, head);
+  if (common !== main && common !== head) throw new Error('Divergent workspace history');
+  // The automatic daily check only uses errors. Avoid reading every blob twice.
+  if (!detailed) return { dir, summary: '' };
+  const { sources } = await snapshot(dir, common === head ? main : head);
+  const count = Object.keys(sources).filter(name => !name.startsWith(archiveDir)).length;
+  const status = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all']);
+  const changes = status.split('\0').filter(Boolean);
+  const untracked = changes.filter(item => item.startsWith('?? ')).length;
+  const modified = changes.length - untracked;
+  const summary = '自己改修の対象 ' + count + '件・未追跡 ' + untracked + '件・追跡中の未コミット ' + modified + '件';
+  const advice = !count || changes.length
+    ? '\nワークスペースで git status --short を確認し、個人情報や認証情報を含まないファイルだけを選んで main にコミットしてください。'
+    : '';
+  return { dir, summary: summary + advice };
+}
 
 export async function diagnosis(env: NodeJS.ProcessEnv) {
   const rows: string[] = [];
@@ -61,10 +83,9 @@ export async function diagnosis(env: NodeJS.ProcessEnv) {
       if (!Object.keys(acceptanceRules(env)).length) throw new Error();
     });
     await inspect('ワークスペースとGit履歴', async () => {
-      const { dir, head, main, read } = await workspace(env);
-      if (![main, head].includes(await read('merge-base', main, head))) throw new Error();
+      const { dir, summary } = await workspaceSummary(env, !control());
       await writable(path.join(dir, '.git'));
-      return await read('status', '--porcelain', '--untracked-files=no') ? '未コミットの作業あり' : '正常';
+      return summary;
     });
     await inspect('Dockerと検証用イメージ', async () => {
       await execute('docker', ['image', 'inspect', 'node:24-bookworm', '--format', '{{.Id}}'], { timeout: 5000, signal: operationSignal(5000) });

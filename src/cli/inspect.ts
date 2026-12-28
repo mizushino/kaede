@@ -7,7 +7,7 @@ import { assertAvailableWorkspace, botPaths, listBots, providers, resolveBotEnv 
 import { chatSettings } from '../core/customization.js';
 import { validateGrowthMaterials } from '../growth/materials.js';
 import { loadGrowthConfig } from '../growth/runner.js';
-import { workspace } from '../growth/workspace.js';
+import { workspaceSummary } from '../growth/health.js';
 import { type ConsoleIO, OperatorError } from './dialog.js';
 import { read, safePath } from './files.js';
 import { featureSummary } from './wizard.js';
@@ -48,9 +48,13 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
   const paths = botPaths(env, root);
   const growth = loadGrowthConfig(env);
   let ok = true;
-  async function check(label: string, run: () => boolean | Promise<boolean>) {
+  async function check(label: string, run: () => boolean | Promise<boolean | string>) {
     let passed = false;
-    try { passed = await run(); } catch { /* Never print raw diagnostics. */ }
+    try {
+      const result = await run();
+      passed = !!result;
+      if (typeof result === 'string') label += '　' + result;
+    } catch { /* Never print raw diagnostics. */ }
     if (!passed) ok = false;
     io.print((passed ? '✅ ' : '⚠️ ') + label);
   }
@@ -89,8 +93,7 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
     return !growth.cron || validCron(growth.cron);
   });
   if (growth.source) await check('自己改修用 Git 履歴', async () => {
-    await workspace({ ...env, WORKSPACE_DIR: paths.workspace });
-    return true;
+    return (await workspaceSummary({ ...env, WORKSPACE_DIR: paths.workspace })).summary;
   });
   io.print('ネットワーク接続や認証の有効性は確認していません。');
   return ok;

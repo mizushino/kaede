@@ -8,7 +8,10 @@ import { test, type TestContext } from 'node:test';
 import { resolveBotEnv } from '../src/core/config.js';
 import { terminal, type ConsoleIO } from '../src/cli/dialog.js';
 import { locations, read, tree, transaction } from '../src/cli/files.js';
+import { doctor } from '../src/cli/inspect.js';
 import { backup, migrate, restore, saveWizard } from '../src/cli/manage.js';
+import { git } from '../src/growth/workspace.js';
+import { workspaceSummary } from '../src/growth/health.js';
 
 const script = path.resolve('src/cli/index.ts');
 const token = 'SAMPLE-token#with=META';
@@ -271,7 +274,7 @@ test('credential rotation and choice of provider cover BYOK, Claude, ACP and Ant
 
 // Enter accepts every suggested value except for the named choices. In
 // particular, secrets from another destination must never be suggested.
-function choose(overrides: Record<string, string>): ConsoleIO {
+function choose(overrides: Record<string, string | undefined>): ConsoleIO {
   return {
     ...input(),
     read: async label => {
@@ -281,6 +284,29 @@ function choose(overrides: Record<string, string>): ConsoleIO {
     },
   };
 }
+
+test('setup and doctor count eligible sources separately from local changes without disclosing or adding them', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  const out: string[] = [];
+  const io = { ...choose({ '参加者の会話': 'y', '自己改修': 'y' }), print: (line: string) => out.push(line) };
+  fs.writeFileSync(path.join(p.work, 'private-notes.md'), 'private@example.org');
+  await saveWizard(io, root, p.id, true);
+  const all = tree(p.template).files.length + 1;
+  assert.ok(out.join('\n').includes('自己改修の対象 0件・未追跡 ' + all + '件・追跡中の未コミット 0件'));
+  assert.match(out.join('\n'), /git status --short/);
+  assert.equal(await git(p.work, ['ls-files']), '');
+  await git(p.work, ['add', '--', 'AGENTS.md', 'config.json', 'private-notes.md']);
+  await git(p.work, ['commit', '-qm', 'Record synthetic files']);
+  fs.appendFileSync(path.join(p.work, 'AGENTS.md'), '\nPrivate edit\n');
+  await doctor(io, root, p.id);
+  const summary = '自己改修の対象 2件・未追跡 ' + (all - 3) + '件・追跡中の未コミット 1件';
+  assert.ok(out.join('\n').includes(summary));
+  const env = { AGENT_NAME: p.id, WORKSPACE_DIR: p.work };
+  const report = await workspaceSummary(env);
+  assert.ok(report.summary.startsWith(summary));
+  assert.doesNotMatch(out.join('\n'), /private-notes|private@example.org|Private edit|SAMPLE-token/);
+});
 
 test('setup adds only newly enabled templates and preserves user edits and deletions', async t => {
   const { root, p } = fixture(t);
