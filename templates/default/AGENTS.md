@@ -11,8 +11,7 @@
 - 基本方針はこの `AGENTS.md`、性格や口調は `personality.md`、言語と回答形式は `config.json` に記載します。通常の会話への追加指示は `prompts/chat.md` に書きます。変更は次の会話から反映されます。
 - Discord のコマンドは `prompts/commands/` に `*.prompt.md` として保存します。登録にはボットの再起動が必要です。
 - 定期タスクの本文は `prompts/schedules/` に置きます。`@template:daily` を指定したタスクは実行時に `daily.md` を読み込みます。
-- スキルは `skills/`、関数は `functions/`、資料は `knowledge/`、テストは `tests/` に置きます。
-- 説明書が必要になったときに `docs/` を作成し、そこに保存します。
+- スキルは `skills/`、関数は `functions/`、資料は `knowledge/`、テストは `tests/`、説明書は `docs/` に置きます。各フォルダは最初のファイルを保存するときに作成します。
 
 ## 学習用の資料
 

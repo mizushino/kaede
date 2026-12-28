@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { link, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -31,6 +31,19 @@ async function fixture(t: TestContext) {
   const file = await functions.write(filename, source);
   return { dir, functions, filename, file };
 }
+
+test('function discovery leaves an empty workspace untouched until the first write', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'kaede-empty-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'functions');
+  const functions = new FunctionService(dir);
+  assert.deepEqual(await new FunctionLoader(dir).loadTools({}), []);
+  assert.deepEqual(await functions.list(), []);
+  assert.equal(await functions.resolve('text'), null);
+  assert.deepEqual(await readdir(root), []);
+  await functions.write('text.ts', source);
+  assert.equal(await functions.resolve('text'), 'text.ts');
+});
 
 test('function adapters use the same source, metadata, file checks, and feature switch', async t => {
   const { dir, functions, filename, file } = await fixture(t);

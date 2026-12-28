@@ -457,7 +457,7 @@ git -C workspace/sakura status --short
 既存のワークスペースで後から Git を有効にした場合は、空のコミットから始まります。**AI に渡せるファイルだけ**を選び、ステージした内容を確認してからコミットしてください。個人情報、認証情報、会話記録、添付ファイルは含めないでください。ファイル名や本文の検査だけでは完全には検出できません。
 
 ```sh
-git -C workspace/sakura add -- AGENTS.md functions
+git -C workspace/sakura add -- AGENTS.md config.json personality.md
 git -C workspace/sakura diff --cached
 git -C workspace/sakura commit -m "ワークスペースの初期登録"
 ```

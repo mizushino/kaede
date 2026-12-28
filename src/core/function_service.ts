@@ -41,10 +41,12 @@ export class FunctionService {
   }
 
   async list(): Promise<FunctionInfo[]> {
-    const dir = this.checkDirectory();
-    await mkdir(dir, { recursive: true });
+    const files = await readdir(this.checkDirectory()).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
     const functions: FunctionInfo[] = [];
-    for (const file of (await readdir(dir)).sort()) {
+    for (const file of files.sort()) {
       if (!extension.test(file)) continue;
       try {
         const source = await this.read(file);
