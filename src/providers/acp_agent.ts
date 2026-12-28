@@ -26,7 +26,7 @@ export abstract class AcpAgent extends McpAgent {
     workspaceDir: string,
     model: string,
     counter: RequestCounter,
-    scheduler: Scheduler,
+    scheduler: Scheduler | undefined,
     sessionKey?: string,
     botUserId?: string,
   ) {

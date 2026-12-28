@@ -25,6 +25,10 @@ export const command = new SlashCommandBuilder()
 
 export async function run(ctx: Commands, interaction: ChatInputCommandInteraction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (!ctx.scheduler) {
+    await interaction.editReply('定期タスクの管理を利用できません。');
+    return;
+  }
   const sub = interaction.options.getSubcommand();
 
   if (sub === 'add') {

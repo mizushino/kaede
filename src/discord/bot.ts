@@ -2,7 +2,8 @@ import { serveTools } from '../mcp/bridge.js';
 import { createTools } from '../mcp/tools.js';
 import { FunctionService } from '../core/function_service.js';
 import { Client, GatewayIntentBits, MessageFlags, REST, Routes } from 'discord.js';
-import { handleGrowthCommand, setupGrowth } from './growth.js';
+import type { startGrowth } from './growth.js';
+import { growthEnabled } from '../core/config.js';
 import { Bot } from '../core/bot.js';
 import type { Messenger } from '../core/messenger.js';
 import { DiscordMessenger } from './messenger.js';
@@ -18,6 +19,7 @@ export class DiscordBot extends Bot {
   readonly discord: Client;
   private closeBridge?: () => void;
   private readonly attachmentSweep: NodeJS.Timeout;
+  private growth?: ReturnType<typeof startGrowth>;
   private readonly functions = new FunctionService(this.functionsDir);
   private promptLoader: PromptLoader;
   private responseFilter: ResponseFilter;
@@ -41,7 +43,6 @@ export class DiscordBot extends Bot {
     const sweep = () => void pruneAttachments(this.temporaryDir).catch(() => logger.warn('[BOT] Could not clean up expired attachments'));
     sweep();
     this.attachmentSweep = setInterval(sweep, 60 * 60 * 1000).unref();
-    this.setupEventHandlers();
   }
 
   protected createMessenger(channelId: string): Messenger {
@@ -56,8 +57,8 @@ export class DiscordBot extends Bot {
     return {
       responseFilter: this.responseFilter, promptLoader: this.promptLoader, functions: this.functions,
       scheduler: this.scheduler, counter: this.counter, providerType: this.providerType, model: this.model,
-      sessionScope: i => !i.guildId || this.growth?.forChannel(i.channelId).session(i.user.id) ? 'personal' : this.sessionScope,
-      learning: !!this.growth, growth: i => handleGrowthCommand(i, this.growth, this.resetGrowthSession),
+      sessionScope: i => !i.guildId || this.growth?.channels.forChannel(i.channelId).session(i.user.id) ? 'personal' : this.sessionScope,
+      learning: !!this.growth, growth: async i => this.growth?.handle(i),
       agent: i => this.getOrCreateAgent(i.channelId, i.guildId ?? undefined, i.user.id),
       current: i => this.sessions.get(this.resolveSessionKey(i.channelId, i.guildId ?? undefined, i.user.id)),
       clear: i => this.clearAgent(i.channelId, i.guildId ?? undefined, i.user.id),
@@ -93,24 +94,23 @@ export class DiscordBot extends Bot {
 
   protected override resolveSessionKey(channelId: string, guildId?: string, userId?: string) {
     if (guildId && userId && this.growth) {
-      const session = this.growth.forChannel(channelId).session(userId);
+      const session = this.growth.channels.forChannel(channelId).session(userId);
       if (session) return this.agentName + '_growth_' + session;
     }
     return super.resolveSessionKey(channelId, guildId, userId);
   }
 
-  private setupEventHandlers(): void {
+  private setupEventHandlers(start?: typeof startGrowth): void {
     this.discord.once('clientReady', async () => {
       logger.log(`[BOT] Ready as ${this.discord.user?.tag}`);
       this.discord.user?.setPresence({ status: 'idle', activities: [] });
-      if (this.growthRunner.config.learning) {
+      if (start) {
         try {
-          this.growth = setupGrowth(this.discord, this.configDir, this.resetGrowthSession);
+          this.growth = start(this.discord, this.configDir, this.resetGrowthSession);
         } catch {
           logger.error('[Growth] Check GROWTH_CHAT_URL and CONFIG_DIR. Learning disabled.');
         }
       }
-      if (this.growth) this.growthRunner.start();
       await this.registerSlashCommands();
     });
 
@@ -131,7 +131,7 @@ export class DiscordBot extends Bot {
 
     this.discord.on('messageCreate', message => {
       void receive({
-        filter: this.responseFilter, growth: this.growth, temp: this.temporaryDir, model: this.model,
+        filter: this.responseFilter, growth: this.growth?.channels, temp: this.temporaryDir, model: this.model,
         duplicate: id => this.isDuplicate(id),
         agent: (channel, guild, user) => this.getOrCreateAgent(channel, guild, user),
       }, message).catch(() => logger.warn('[BOT] Could not process incoming message'));
@@ -146,6 +146,8 @@ export class DiscordBot extends Bot {
     }
 
     try {
+      this.setupEventHandlers(growthEnabled() ? (await import('./growth.js')).startGrowth : undefined);
+      await this.prepareScheduler();
       // Surfaces missing-SDK errors early and warms shared resources
       // (e.g. the Copilot client) before the bot accepts traffic.
       if (this.providerType !== 'copilot') {
@@ -153,7 +155,7 @@ export class DiscordBot extends Bot {
       }
       await this.warmupProvider();
       await this.discord.login(token);
-      this.scheduler.restore();
+      this.scheduler?.restore();
       logger.log('[BOT] Connected to Discord');
     } catch (error) {
       logger.error('[BOT] Failed to connect:', error);
@@ -163,6 +165,7 @@ export class DiscordBot extends Bot {
 
   async shutdown(): Promise<void> {
     clearInterval(this.attachmentSweep);
+    this.growth?.stop();
     this.closeBridge?.();
     const token = process.env.DISCORD_BOT_TOKEN;
     if (token && this.discord.user) {

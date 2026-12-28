@@ -2,7 +2,6 @@ import { MessageFlags, PermissionFlagsBits, SlashCommandBuilder, type Autocomple
 import { logger } from '../../core/logger.js';
 import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } from '../../core/tool_features.js';
 import { canManageChannel, isAdmin } from '../../security/admin.js';
-import { growthCommand } from '../growth.js';
 import type { Commands } from './types.js';
 import { canChangeSession } from './session.js';
 import * as clear from './clear.js';
@@ -11,13 +10,18 @@ import * as stats from './stats.js';
 import * as context from './context.js';
 import * as model from './model.js';
 import * as restart from './restart.js';
-import * as schedule from './schedule.js';
-import * as functions from './functions.js';
 import * as custom from './custom.js';
 
-const modules = [clear, watch, stats, context, model, restart, schedule, functions,
-  { command: growthCommand, run: (ctx: Commands, i: ChatInputCommandInteraction) => ctx.growth(i) }];
-const reserved = new Map(modules.map(m => [m.command.name, m]));
+const modules = [clear, watch, stats, context, model, restart];
+const builtins = new Map(modules.map(m => [m.command.name, m]));
+const optional = {
+  schedule: () => import('./schedule.js'),
+  function: () => import('./functions.js'),
+  growth: async () => ({
+    command: (await import('../growth.js')).growthCommand,
+    run: (ctx: Commands, i: ChatInputCommandInteraction) => ctx.growth(i),
+  }),
+};
 
 function enabled(name: string, ctx: Commands) {
   if (name === 'function') return areFunctionManagementToolsEnabled();
@@ -27,10 +31,13 @@ function enabled(name: string, ctx: Commands) {
 }
 
 export async function definitions(ctx: Commands) {
-  const commands = modules.filter(m => enabled(m.command.name, ctx)).map(m => m.command.toJSON());
+  const commands = modules.map(m => m.command.toJSON());
+  for (const [name, load] of Object.entries(optional)) {
+    if (enabled(name, ctx)) commands.push((await load()).command.toJSON());
+  }
   await ctx.promptLoader.loadPrompts();
   for (const prompt of ctx.promptLoader.getAllPrompts()) {
-    if (reserved.has(prompt.name) || commands.length >= 100) continue;
+    if (builtins.has(prompt.name) || Object.hasOwn(optional, prompt.name) || commands.length >= 100) continue;
     try {
       const item = new SlashCommandBuilder()
         .setName(prompt.name)
@@ -67,7 +74,7 @@ export async function complete(ctx: Commands, i: AutocompleteInteraction) {
       for (const f of await ctx.functions.list()) choices.push({ name: f.name ? f.file + ' (' + f.name + ')' : f.file, value: f.file });
       break;
     case 'schedule':
-      for (const s of ctx.scheduler.list()) choices.push({ name: s.description ? s.id + ' — ' + s.description : s.id, value: s.id });
+      for (const s of ctx.scheduler?.list() ?? []) choices.push({ name: s.description ? s.id + ' — ' + s.description : s.id, value: s.id });
       break;
   }
   await i.respond(choices.filter(c => c.value.length <= 100 &&
@@ -80,6 +87,8 @@ export async function dispatch(ctx: Commands, i: ChatInputCommandInteraction) {
     await i.reply({ content: 'この操作は無効か、管理者の権限が必要です。', flags: MessageFlags.Ephemeral });
     return;
   }
-  const handler = reserved.get(i.commandName)?.run ?? custom.run;
+  const handler = Object.hasOwn(optional, i.commandName)
+    ? (await optional[i.commandName as keyof typeof optional]()).run
+    : builtins.get(i.commandName)?.run ?? custom.run;
   await handler(ctx, i);
 }

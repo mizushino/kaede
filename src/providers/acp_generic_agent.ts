@@ -19,7 +19,7 @@ export class GenericAcpAgent extends AcpAgent {
     workspaceDir: string,
     model: string,
     counter: RequestCounter,
-    scheduler: Scheduler,
+    scheduler: Scheduler | undefined,
     sessionKey?: string,
     botUserId?: string,
   ) {

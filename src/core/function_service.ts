@@ -4,7 +4,7 @@ import { mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promise
 import path from 'node:path';
 import { z } from 'zod';
 import { describeFunction, MAX_FUNCTION_BYTES, runIsolatedFunction } from '../security/function_runner.js';
-import { usedFunction } from '../growth/maintenance.js';
+import { growthEnabled } from './config.js';
 import { areFunctionManagementToolsEnabled } from './tool_features.js';
 import { storageRoot, workspacePath } from './workspace_paths.js';
 
@@ -102,7 +102,10 @@ export class FunctionService {
 
   async run(filename: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> {
     const source = await this.read(filename);
-    usedFunction(this.file(filename));
+    if (growthEnabled()) {
+      const { usedFunction } = await import('../growth/maintenance.js');
+      usedFunction(this.file(filename));
+    }
     return runIsolatedFunction({ source, typescript: filename.endsWith('.ts'), tool, args });
   }
 

@@ -7,6 +7,10 @@ import { workspacePath, storageRoot } from './workspace_paths.js';
 export const botId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/;
 export const providers = ['copilot', 'claude', 'codex', 'antigravity', 'acp'] as const;
 
+export function growthEnabled(env = process.env) {
+  return /^(1|true|yes|on|enabled)$/i.test(env.GROWTH_ENABLED?.trim() ?? '');
+}
+
 const secrets = new Set([
   'DISCORD_BOT_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'GROWTH_ISSUE_TOKEN', 'GROWTH_API_KEY',
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'COPILOT_PROVIDER_API_KEY',

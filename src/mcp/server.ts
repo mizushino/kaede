@@ -2,6 +2,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { getDiscordToolContracts } from '../core/tool_contract.js';
+import { areScheduleManagementToolsEnabled } from '../core/tool_features.js';
 import { invokeBridge, type Invoke } from './bridge.js';
 
 // Standalone use only. An SDK-launched proxy must never select or read a bot env file.
@@ -14,7 +15,6 @@ async function standalone(): Promise<Invoke> {
   const { createTools } = await import('./tools.js');
   const { FunctionService } = await import('../core/function_service.js');
   const { functionsPath } = await import('../core/workspace_paths.js');
-  const { Scheduler } = await import('../core/scheduler.js');
   const { join } = await import('node:path');
   const { workspace, config } = runtimeConfig();
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages,
@@ -23,7 +23,9 @@ async function standalone(): Promise<Invoke> {
   await client.login(token);
   await ready;
   process.stdin.once('end', () => void client.destroy());
-  return createTools(client, Scheduler.forManagement(join(config, 'schedules.json')), new FunctionService(functionsPath(workspace)));
+  const scheduler = areScheduleManagementToolsEnabled()
+    ? (await import('../core/scheduler.js')).Scheduler.forManagement(join(config, 'schedules.json')) : undefined;
+  return createTools(client, scheduler, new FunctionService(functionsPath(workspace)));
 }
 
 async function run() {

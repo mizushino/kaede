@@ -1,6 +1,7 @@
 import * as cron from 'node-cron';
 import { GrowthPaused } from './stop.js';
 import { logger } from '../core/logger.js';
+import { growthEnabled } from '../core/config.js';
 
 const enabled = (value?: string) => ['1', 'true', 'yes', 'on', 'enabled'].includes(value?.trim().toLowerCase() ?? '');
 
@@ -13,7 +14,7 @@ export function growthObjectives(env: NodeJS.ProcessEnv) {
 }
 
 export function loadGrowthConfig(env: NodeJS.ProcessEnv = process.env) {
-  const learning = enabled(env.GROWTH_ENABLED);
+  const learning = growthEnabled(env);
   const schedule = env.GROWTH_CRON?.trim() || '0 3 * * *';
   return {
     learning,

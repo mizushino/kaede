@@ -1,12 +1,9 @@
-import { growthCycle } from '../growth/cycle.js';
-import { isPaused } from '../growth/stop.js';
-import { functionsPath } from './workspace_paths.js';
+import { functionsPath, storageRoot } from './workspace_paths.js';
+import { areScheduleManagementToolsEnabled } from './tool_features.js';
 import type { ModelListing } from '../providers/base_agent.js';
 import type { ContextUsageInfo, ReasoningEffort } from '../providers/provider.js';
 import { RequestCounter } from './counter.js';
-import { Scheduler } from './scheduler.js';
-import { GrowthRunner, loadGrowthConfig } from '../growth/runner.js';
-import type { GrowthChannels } from '../growth/store.js';
+import type { Scheduler } from './scheduler.js';
 import type { IncomingMessage, QueuedMessage } from './messages.js';
 import type { Messenger } from './messenger.js';
 import fs from 'fs';
@@ -43,7 +40,7 @@ type AgentClass = {
     workspaceDir: string,
     model: string,
     counter: RequestCounter,
-    scheduler: Scheduler,
+    scheduler: Scheduler | undefined,
     sessionKey?: string,
     botUserId?: string,
   ): Agent;
@@ -62,9 +59,7 @@ export abstract class Bot {
   protected readonly model: string;
   protected readonly sessionScope: SessionScope;
   protected readonly counter: RequestCounter;
-  protected readonly scheduler: Scheduler;
-  protected readonly growthRunner: GrowthRunner;
-  protected growth?: GrowthChannels;
+  protected scheduler?: Scheduler;
   protected sessions = new Map<string, Agent>();
   private processedMessages = new Set<string>();
 
@@ -79,13 +74,6 @@ export abstract class Bot {
     this.model = config.model;
     this.sessionScope = config.scope;
     this.counter = new RequestCounter(this.configDir);
-    this.scheduler = new Scheduler(
-      path.join(this.configDir, 'schedules.json'),
-      (entry) => this.onScheduleFire(entry),
-    );
-    this.growthRunner = new GrowthRunner(loadGrowthConfig(), {
-      reflect: () => this.reflectOnGrowth(),
-    });
     fs.mkdirSync(this.workspaceDir, { recursive: true });
     fs.mkdirSync(this.temporaryDir, { recursive: true });
     fs.mkdirSync(this.configDir, { recursive: true });
@@ -236,6 +224,23 @@ export abstract class Bot {
     );
   }
 
+  protected async prepareScheduler() {
+    const file = path.join(this.configDir, 'schedules.json');
+    if (!areScheduleManagementToolsEnabled()) {
+      // Disabling management leaves existing active tasks running.
+      try {
+        if (!fs.existsSync(storageRoot(file, true))) return;
+        const saved: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (Array.isArray(saved) && !saved.some(entry => entry?.enabled === true)) return;
+      } catch {
+        logger.warn('[Scheduler] Cannot read existing schedules. Check the schedule file.');
+        return;
+      }
+    }
+    const { Scheduler } = await import('./scheduler.js');
+    this.scheduler = new Scheduler(file, entry => this.onScheduleFire(entry));
+  }
+
   /** Called by Scheduler when a cron job fires. */
   private async onScheduleFire(entry: import('./scheduler.js').ScheduleEntry): Promise<void> {
     logger.log(`[BOT] Schedule fired: "${entry.id}" → ch:${entry.channelId}`);
@@ -254,17 +259,9 @@ export abstract class Bot {
     }
   }
 
-  private async reflectOnGrowth(): Promise<void> {
-    if (!this.growth) throw new Error('Growth not ready');
-    if (isPaused(process.env)) return;
-    // Scheduled work has no messenger. Reports are read through explicit commands.
-    await growthCycle(process.env, this.growthRunner.config, this.growth);
-  }
-
   async shutdown(): Promise<void> {
     logger.log('[BOT] Shutting down...');
-    this.scheduler.dispose();
-    this.growthRunner.stop();
+    this.scheduler?.dispose();
     await Promise.all(
       [...this.sessions.values()].map(agent => agent.dispose())
     );

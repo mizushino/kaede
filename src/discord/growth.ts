@@ -1,7 +1,8 @@
 import { isAdmin } from '../security/admin.js';
 import { monthly } from '../growth/report.js';
-import { progress } from '../growth/cycle.js';
-import { GrowthPaused, setPaused } from '../growth/stop.js';
+import { growthCycle, progress } from '../growth/cycle.js';
+import { GrowthPaused, isPaused, setPaused } from '../growth/stop.js';
+import { GrowthRunner, loadGrowthConfig } from '../growth/runner.js';
 import { diagnosis } from '../growth/health.js';
 import { withControl, BudgetExceeded } from '../growth/control.js';
 import { activeRevision } from '../growth/workspace.js';
@@ -42,6 +43,22 @@ export const growthCommand = new SlashCommandBuilder()
   .addSubcommand(s => s.setName('resume').setDescription('管理者用　このボットの学習処理を再開'))
   .addSubcommand(s => s.setName('doctor').setDescription('管理者用　保存先、実行予算、検証環境を診断'))
   .addSubcommand(s => s.setName('forget').setDescription('自分の学習データを削除して参加を終了'));
+
+export function startGrowth(client: Client, dir: string, reset: (session: string) => void) {
+  const channels = setupGrowth(client, dir, reset);
+  const config = loadGrowthConfig();
+  const runner = new GrowthRunner(config, {
+    async reflect() {
+      if (!isPaused(process.env)) await growthCycle(process.env, config, channels);
+    },
+  });
+  runner.start();
+  return {
+    channels,
+    handle: (interaction: ChatInputCommandInteraction) => handleGrowthCommand(interaction, channels, reset),
+    stop: () => runner.stop(),
+  };
+}
 
 export function setupGrowth(client: Client, dir: string, reset: (session: string) => void) {
   const aiOrigin = growthAiOrigin(process.env);
