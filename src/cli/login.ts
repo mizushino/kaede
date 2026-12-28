@@ -47,7 +47,10 @@ export function login(root: string, id?: string) {
   safePath(path.join(home, plan.marker));
   const child: NodeJS.ProcessEnv = { ...systemEnvironment(process.env), HOME: home };
   if (plan.command === 'claude') child.CLAUDE_CONFIG_DIR = path.join(home, '.claude');
-  if (plan.command === 'codex') child.CODEX_HOME = path.join(home, '.codex');
+  if (plan.command === 'codex') {
+    child.CODEX_HOME = path.join(home, '.codex');
+    mkdir(child.CODEX_HOME);
+  }
   if (process.env.SSH_CONNECTION || process.env.SSH_TTY) {
     if (plan.command === 'codex') plan.args.push('--device-auth');
     if (plan.command === 'agy') plan.args.push('--no-browser');

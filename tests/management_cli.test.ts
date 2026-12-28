@@ -126,7 +126,7 @@ test('login routes SSH sessions, skips keys and refuses redirected authenticatio
   assert.match(cli(['login'], [], 1, env), /リンク/);
   fs.unlinkSync(home);
   for (const [provider, command, args, target] of [
-    ['codex', 'codex', 'login --device-auth', '/bin/mkdir "$CODEX_HOME" && echo "{}" > "$CODEX_HOME/auth.json"'],
+    ['codex', 'codex', 'login --device-auth', 'test "$CODEX_HOME" = "$HOME/.codex"\ntest -d "$CODEX_HOME"\necho "{}" > "$CODEX_HOME/auth.json"'],
     ['antigravity', 'agy', 'login --no-browser', '/bin/mkdir "$HOME/.gemini"'],
     ['copilot', 'copilot', 'login', '/bin/mkdir "$HOME/.copilot"'],
   ]) {
@@ -135,6 +135,7 @@ test('login routes SSH sessions, skips keys and refuses redirected authenticatio
     assert.match(cli(['login'], [], 0, env), /ログイン先を確認/);
   }
   assert.equal(fs.statSync(home).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(home, '.codex')).mode & 0o777, 0o700);
 });
 
 test('wizard supports retries, cancellation, EOF and safe name handling before writes', t => {
