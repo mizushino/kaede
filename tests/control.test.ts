@@ -5,13 +5,35 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { BudgetExceeded, withControl } from '../src/growth/control.js';
 import { askModel } from '../src/growth/model.js';
-import { week, weeklyGoal } from '../src/growth/strategy.js';
+import { previouslyFailed, remember, week, weeklyGoal } from '../src/growth/strategy.js';
 
 function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-budget-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return { CONFIG_DIR: dir, GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'mock' };
 }
+
+test('rollback blocks outlive the 200 entry history and import retained pre-upgrade reversions', async t => {
+  const env = fixture(t);
+  await withControl(env, async run => {
+    run.db.exec('DROP TRIGGER remember_reverted; DROP TABLE reverted');
+    remember('old', 'prior', 'owner', 'reverted');
+  });
+  await withControl(env, async run => {
+    assert.equal(previouslyFailed('new', 'prior', 'corrected-test'), true);
+    remember('next', 'recent', 'owner', 'reverted');
+    remember('next', 'retry', 'owner', 'invalid');
+    run.db.exec('BEGIN');
+    for (let i = 0; i < 200; i++) remember('base', 'trial-' + i, 'owner', 'passed');
+    run.db.exec('COMMIT');
+    assert.equal(run.db.prepare('SELECT count(*) AS n FROM attempts').get()?.n, 200);
+  });
+  await withControl(env, async () => {
+    assert.equal(previouslyFailed('other', 'prior', 'new-test'), true);
+    assert.equal(previouslyFailed('other', 'recent', 'new-test'), true);
+    assert.equal(previouslyFailed('next', 'retry'), false);
+  });
+});
 
 test('retry 503 once, persist all calls and shared daily limits across sessions', async t => {
   const env = { ...fixture(t), GROWTH_MAX_AI_CALLS: '2', GROWTH_MAX_EXPERIMENTS: '1' };

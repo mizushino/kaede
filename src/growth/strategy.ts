@@ -46,10 +46,10 @@ export function remember(base: string, fingerprint: string, task: Task, outcome:
   db.exec('DELETE FROM attempts WHERE id <= (SELECT MAX(id)-200 FROM attempts)');
 }
 export function previouslyFailed(base: string, fingerprint: string, trial = fingerprint) {
-  // A corrected test can justify a fresh trial, never re-adoption of a rollback.
-  return !!control()?.db.prepare(`SELECT 1 FROM attempts WHERE
-    (fingerprint=? AND base=? AND outcome IN ('invalid','reproduce','regression'))
-    OR (fingerprint=? AND outcome='reverted') LIMIT 1`).get(trial, base, fingerprint);
+  // The bounded trial history may expire. Deployment rollbacks never do.
+  return !!control()?.db.prepare(`SELECT 1 FROM reverted WHERE fingerprint=?
+    UNION ALL SELECT 1 FROM attempts WHERE fingerprint=? AND base=?
+      AND outcome IN ('invalid','reproduce','regression') LIMIT 1`).get(fingerprint, trial, base);
 }
 export function history(run = control(), count = 8) {
   if (!run) return [];

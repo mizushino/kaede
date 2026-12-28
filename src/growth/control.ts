@@ -69,6 +69,11 @@ export class Control {
       CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT);
       CREATE TABLE IF NOT EXISTS attempts(id INTEGER PRIMARY KEY, time INTEGER, base TEXT, fingerprint TEXT, task TEXT, outcome TEXT, ms INTEGER);
       CREATE TABLE IF NOT EXISTS changes(sha TEXT PRIMARY KEY, parent TEXT, fingerprint TEXT, task TEXT);
+      CREATE TABLE IF NOT EXISTS reverted(fingerprint TEXT PRIMARY KEY) WITHOUT ROWID;
+      INSERT OR IGNORE INTO reverted SELECT fingerprint FROM attempts WHERE outcome='reverted' AND fingerprint<>'';
+      CREATE TRIGGER IF NOT EXISTS remember_reverted AFTER INSERT ON attempts
+        WHEN NEW.outcome='reverted' AND NEW.fingerprint<>''
+        BEGIN INSERT OR IGNORE INTO reverted VALUES (NEW.fingerprint); END;
       DELETE FROM state WHERE key LIKE 'action/%' AND substr(key,8) NOT IN (SELECT fingerprint FROM attempts)
         AND substr(key,8) NOT IN (SELECT fingerprint FROM changes);
     `);

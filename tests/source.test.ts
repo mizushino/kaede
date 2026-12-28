@@ -333,6 +333,15 @@ test('automatic rollback requires deployed provenance, sample size, deterioratio
   assert.equal(await evaluate(), undefined);
 });
 
+test('an operator revert blocks resubmission of that change after a restart', async t => {
+  const { env } = await fixture(t);
+  const plan = async () => ({ file: 'manual.md', find: '', replace: 'example' });
+  const attempt = () => withControl(env, () => evolveSource(env, metrics, { plan }));
+  await attempt();
+  await withControl(env, () => evolveSource(env, metrics, { revert: true }));
+  await assert.rejects(attempt(), /No new candidate/);
+});
+
 test('maintenance reports duplicates and stale files and archives reversibly on the review branch', async t => {
   const { env, dir, head } = await fixture(t);
   git(dir, 'restore', '--staged', '--worktree', file);

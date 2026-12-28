@@ -78,6 +78,11 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
   const sha = await read('commit-tree', tree, '-p', base, '-m', title);
   if (fingerprint) run?.db.prepare('INSERT OR REPLACE INTO changes VALUES (?,?,?,?)').run(sha, base, fingerprint, task);
   await git(dir, ['update-ref', '--no-deref', ref, sha, head]);
+  if (options.revert) {
+    // Operator reversions are permanent too, without attributing them to a
+    // measured regression or copying the patch into the control database.
+    run?.db.prepare('INSERT OR IGNORE INTO reverted SELECT fingerprint FROM changes WHERE sha=?').run(base);
+  }
   options.project?.finish(sha);
   let status = options.revert ? '' : await applyCandidate(env, sha, base, smoke);
   if (status === false) return await recoverAdoption(env) ?? '採用後の確認に失敗しました。';
