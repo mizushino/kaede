@@ -1,6 +1,6 @@
 import { botPaths } from '../core/config.js';
 import fs from 'node:fs';
-import { readText } from '../core/customization.js';
+import { chatSettings, readText } from '../core/customization.js';
 import { z } from 'zod';
 import { storageRoot, workspacePath } from '../core/workspace_paths.js';
 import { sensitive, unsafeLesson } from './review.js';
@@ -52,6 +52,10 @@ function parse<T>(schema: z.ZodType<T>, content: string) {
 }
 
 export function validateGrowthEdit(file: string, content: string) {
+  if (file === 'config.json') parse(chatSettings, content);
+  if (['AGENTS.md', 'personality.md', 'prompts/chat.md'].includes(file) && Buffer.byteLength(content) > limit) {
+    throw new Error('Conversation instructions too large');
+  }
   if (file === 'growth/keywords.json') parse(dictionary, content);
   if (file === 'growth/procedures.json') parse(descriptions, content);
   if (file === 'growth/interests.json') parse(priorities, content);

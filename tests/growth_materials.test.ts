@@ -6,7 +6,7 @@ import path from 'node:path';
 import { withControl } from '../src/growth/control.js';
 import { diagnosis } from '../src/growth/health.js';
 import { createPlanner } from '../src/growth/planner.js';
-import { validateGrowthMaterials, loadExercises, loadVocabulary, loadInterests } from '../src/growth/materials.js';
+import { validateGrowthEdit, validateGrowthMaterials, loadExercises, loadVocabulary, loadInterests } from '../src/growth/materials.js';
 import { research } from '../src/growth/project.js';
 import { exercises, practice, studyHint } from '../src/growth/practice.js';
 import { GrowthStore } from '../src/growth/store.js';
@@ -165,4 +165,15 @@ test('research uses the committed conversation guide and filters unsafe lines', 
     return { approach: 'guide', reference: 0 };
   });
   assert.equal(result.excerpt, guide);
+});
+
+test('Growth accepts only chat settings that the runtime and setup wizard can use', () => {
+  const valid = {language:'ja',replyStyle:'短く'};
+  validateGrowthEdit('config.json', JSON.stringify(valid));
+  for (const invalid of [{language:'ja'}, {...valid,replyStyle:''}, {...valid,BOT_ADMIN_IDS:'123'}]) {
+    assert.throws(() => validateGrowthEdit('config.json',JSON.stringify(invalid)), /Invalid growth material/);
+  }
+  for (const file of ['AGENTS.md','personality.md','prompts/chat.md']) {
+    assert.throws(() => validateGrowthEdit(file,'例'.repeat(6000)), /too large/);
+  }
 });
