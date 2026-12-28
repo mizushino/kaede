@@ -12,8 +12,7 @@ export const command = new SlashCommandBuilder()
       .setAutocomplete(true));
 
 export function choices(): string[] {
-  const bots: string[] = JSON.parse(process.env.KAEDE_BOT_LIST || '[]');
-  return bots.map(name => name || '.env');
+  return JSON.parse(process.env.KAEDE_BOT_LIST || '[]');
 }
 
 export async function run(ctx: Commands, interaction: ChatInputCommandInteraction) {
@@ -25,7 +24,7 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
       return;
     }
   }
-  if (process.env.pm_id) requestSwitch(name === '.env' ? '' : name || process.env.AGENT || '', interaction.user.id);
+  if (process.env.pm_id) requestSwitch(name || process.env.AGENT!, interaction.user.id);
   ctx.counter.flush();
   await interaction.editReply('再起動します。');
   setTimeout(() => process.exit(process.env.pm_id ? SWITCH_EXIT : 0), 1000);

@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { storageRoot } from './workspace_paths.js';
 
 // Hold SQLite's OS lock on a stable, empty file. Never unlink it, steal a
-// lock by age or reuse a directory left by an older process. Closing the
+// lock by age or reuse a non-file path. Closing the
 // connection or terminating the process releases the lock.
 export function acquireFileLock(file: string) {
   const target = storageRoot(file, true);

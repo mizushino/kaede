@@ -24,7 +24,7 @@ export function locations(root: string, id: string) {
 export type Paths = ReturnType<typeof locations>;
 
 // Operator commands run outside Landlock. Never follow a workspace link or
-// silently skip an unreadable file during a backup or migration.
+// silently skip an unreadable file during a backup.
 export function safePath(file: string) {
   const full = path.resolve(file);
   let current = path.parse(full).root;
@@ -156,10 +156,6 @@ export function tree(source: string, destination?: string) {
 }
 
 export function managementWarning(root: string, id: string) {
-  const legacy = safePath(path.join(root, '.kaede', '.manage.lock'));
-  if (lstatSync(legacy, { throwIfNoEntry: false })?.isDirectory()) {
-    return '旧形式の .kaede/.manage.lock があります。管理処理の停止と workspace-staging-* の原本を確認後、ロックディレクトリを退避してください。';
-  }
   const stage = pendingManagement(root, id);
   if (stage) {
     return '管理処理が実行中または中断されています。停止を確認し、' + stage +

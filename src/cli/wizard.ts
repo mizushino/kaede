@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { validate as validCron } from 'node-cron';
-import { listBots, providers, validatePolicy } from '../core/config.js';
+import { providers, validatePolicy } from '../core/config.js';
 import { chatSettings, readConversation } from '../core/customization.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
@@ -47,8 +47,8 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       else checkSettings = watchSettings(p);
     }
     const exists = existsSync(safePath(path.join(p.state, 'policy.json')));
-    if (setup && !exists) throw new OperatorError('対象の設定がありません。旧構成なら migrate を実行してください。');
-    if (!setup && (exists || existsSync(safePath(p.work)) || existsSync(safePath(p.state)) || listBots(root).includes(id))) {
+    if (setup && !exists) throw new OperatorError('対象の設定がありません。npm run init で作成してください。');
+    if (!setup && (exists || existsSync(safePath(p.work)) || existsSync(safePath(p.state)))) {
       throw new OperatorError('同名の Bot または保存先が既にあります。別の名前を指定してください。');
     }
     const base = setup ? p.work : p.template;
@@ -59,7 +59,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       if (keys.some(key => secrets[key])) io.print('接続先を変更したため、以前の認証情報は引き継ぎません。');
       for (const key of keys) delete secrets[key];
     };
-    const chat = readConversation(base, { KAEDE_MANAGED: '1' });
+    const chat = readConversation(base);
     const repairs: string[] = [];
     for (const { file, kind, detail } of chat.issues) {
       const message = file + '　' + detail;
@@ -72,7 +72,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
         repairs.push(file);
       }
     }
-    const fallback = repairs.length ? readConversation(p.template, { KAEDE_MANAGED: '1' }) : chat;
+    const fallback = repairs.length ? readConversation(p.template) : chat;
     if (!fallback.config || fallback.personality === undefined) throw new OperatorError('会話設定のテンプレートを確認してください。');
     const values = chat.decoded && typeof chat.decoded === 'object' ? chat.decoded as Record<string, unknown> : {};
     const config = chat.config ?? {

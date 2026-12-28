@@ -1,4 +1,3 @@
-import { parseEnv } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,10 +22,6 @@ export function launchRestricted(entry: string, args: string[] = []): never {
   const home = privateHome(env);
   const roots = [workspace, state, temp];
   for (const dir of [...roots, home]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // Configuration has already been resolved. No legacy env file needs to be mounted.
-  const agent = env.AGENT?.trim();
-  if (agent && !/^[\w-]+$/.test(agent)) throw new Error('Invalid AGENT');
-  const selected = agent ? '.env.' + agent : '.env';
   const reads = [entry, process.execPath, 'src', 'dist', 'node_modules', 'tsconfig.json', 'package.json',
     guardScript, providerRunner, 'templates/default', path.resolve(process.execPath, '../../lib/node_modules/npm')];
   if (env.AGENT_PROVIDER === 'antigravity') reads.push('.kaede/bin/agy');
@@ -42,10 +37,9 @@ export function launchRestricted(entry: string, args: string[] = []): never {
   });
   const launch = entry.endsWith('.ts') ? ['--import', 'tsx', entry] : [entry];
   const python = '/usr/bin/python3';
-  const configured = env.KAEDE_MANAGED !== '1' && fs.existsSync(selected) ? parseEnv(fs.readFileSync(selected, 'utf8')) : {};
   const scoped: NodeJS.ProcessEnv = {};
   const platform = /^(PATH|USER|SHELL|LANG|LC_.*|TZ|NODE_ENV|TERM|pm_id|pm_err_log_path|NO_COLOR|FORCE_COLOR)$/;
-  const app = /^(BOT_ADMIN_IDS|KAEDE_MANAGED|KAEDE_BOT_LIST|AGENT|AGENT_.*|AGENTS_MD_PATH|CONFIG_DIR|FUNCTIONS_DIR|PROMPTS_DIR|WORKSPACE_DIR|TEMPORARY_DIR|DISCORD_BOT_TOKEN|MAX_RETRIES|AUTO_COMPACT_THRESHOLD|SESSION_SCOPE|PERMISSION_AUTO_APPROVE|USER_RESPONSE_TIMEOUT_MS|RESPONSE_.*|ENABLE_.*|GROWTH_.*)$/;
+  const app = /^(BOT_ADMIN_IDS|KAEDE_BOT_LIST|AGENT|AGENT_.*|CONFIG_DIR|WORKSPACE_DIR|TEMPORARY_DIR|DISCORD_BOT_TOKEN|MAX_RETRIES|AUTO_COMPACT_THRESHOLD|SESSION_SCOPE|PERMISSION_AUTO_APPROVE|USER_RESPONSE_TIMEOUT_MS|RESPONSE_.*|ENABLE_.*|GROWTH_.*)$/;
   const provider = env.AGENT_PROVIDER?.trim().toLowerCase() || 'copilot';
   const providers: Record<string, RegExp> = {
     codex: /^(CODEX_|OPENAI_)/, copilot: /^(COPILOT_|GITHUB_TOKEN$)/,
@@ -53,7 +47,7 @@ export function launchRestricted(entry: string, args: string[] = []): never {
   };
   for (const [name, value] of Object.entries(env)) {
     if (platform.test(name) || app.test(name) || providers[provider]?.test(name) ||
-        Object.hasOwn(configured, name) || (env.GROWTH_PUSH === '1' && name === 'GH_TOKEN')) scoped[name] = value;
+        (env.GROWTH_PUSH === '1' && name === 'GH_TOKEN')) scoped[name] = value;
   }
   process.execve(python, [python, '-I', '-S', guardScript, JSON.stringify({ roots, read }), process.execPath, ...launch, ...args],
     { ...scoped, KAEDE_RESTRICTED: '1', HOME: home, CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),

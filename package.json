@@ -13,7 +13,6 @@
     "setup": "node --import tsx src/cli/index.ts setup",
     "list": "node --import tsx src/cli/index.ts list",
     "doctor": "node --import tsx src/cli/index.ts doctor",
-    "migrate": "node --import tsx src/cli/index.ts migrate",
     "backup": "node --import tsx src/cli/index.ts backup",
     "restore": "node --import tsx src/cli/index.ts restore"
   },

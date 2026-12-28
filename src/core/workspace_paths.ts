@@ -26,7 +26,7 @@ export function workspacePath(root: string, target: string) {
 }
 
 export function functionsPath(root: string) {
-  return workspacePath(root, path.resolve(process.env.FUNCTIONS_DIR || path.join(root, 'functions')));
+  return workspacePath(root, 'functions');
 }
 
 export function storageRoot(dir: string, state = false) {

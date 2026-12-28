@@ -10,7 +10,7 @@ import { chatInstructions, readConversation } from '../src/core/customization.js
 import { terminal, type ConsoleIO } from '../src/cli/dialog.js';
 import { locations, read, tree, transaction } from '../src/cli/files.js';
 import { doctor } from '../src/cli/inspect.js';
-import { backup, migrate, restore, saveWizard } from '../src/cli/manage.js';
+import { backup, restore, saveWizard } from '../src/cli/manage.js';
 import { git } from '../src/growth/workspace.js';
 import { workspaceSummary } from '../src/growth/health.js';
 
@@ -154,66 +154,6 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
   assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /private-test-key|GROWTH_MAX_AI_CALLS/);
 });
 
-test('setup opens old policies without AI limits and omits them on save', async t => {
-  const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token, 'GROWTH を有効化': 'y' }), root, p.id, false);
-  const file = path.join(p.state, 'policy.json');
-  const retired = { GROWTH_MAX_AI_CALLS: '2', GROWTH_MAX_TOKENS: '10', GROWTH_MAX_INPUT_BYTES: '3',
-    GROWTH_MAX_COST_USD: '0.1', GROWTH_OUTPUT_RESERVE: '8' };
-  const policy = { ...JSON.parse(read(file)), GROWTH_MAX_EXPERIMENTS: '2', GROWTH_INPUT_USD_PER_MILLION: '1' };
-  const original = JSON.stringify({ ...policy, ...retired });
-  fs.writeFileSync(file, original);
-  const runtime = resolveBotEnv(p.id, {}, root);
-  for (const key of Object.keys(retired)) assert.equal(runtime[key], undefined);
-  assert.equal(read(file), original);
-  await saveWizard(choose({}), root, p.id, true);
-  assert.deepEqual(JSON.parse(read(file)), policy);
-});
-
-test('legacy migration copies the workspace and preserves user files, secrets and state', async t => {
-  const { p, root, cli } = fixture(t);
-  const old = path.join(root, 'workspace-sakura');
-  fs.mkdirSync(old);
-  fs.mkdirSync(path.join(old, 'docs'));
-  fs.writeFileSync(path.join(old, 'docs', 'guide.md'), 'custom guide');
-  fs.mkdirSync(path.join(old, 'tests'));
-  fs.writeFileSync(path.join(old, 'tests', 'example.test.ts'), 'custom test');
-  fs.writeFileSync(path.join(old, 'AGENTS.md'), 'custom');
-  fs.mkdirSync(p.state, { recursive: true });
-  fs.writeFileSync(path.join(p.state, 'watch.json'), '{}');
-  fs.writeFileSync(path.join(root, '.env.sakura'), 'AGENT_NAME=sakura\nWORKSPACE_DIR=./workspace-sakura\nDISCORD_BOT_TOKEN=example\nGROWTH_MAX_INPUT_BYTES=1\n');
-  assert.match(cli(['migrate', p.id], ['y']), /移行が完了/);
-  assert.equal(read(path.join(p.work, 'docs', 'guide.md')), 'custom guide');
-  assert.equal(read(path.join(p.work, 'tests', 'example.test.ts')), 'custom test');
-  assert.equal(fs.existsSync(path.join(p.work, 'growth')), false);
-  assert.equal(read(path.join(p.work, 'AGENTS.md')), 'custom');
-  assert.equal(read(path.join(old, 'AGENTS.md')), 'custom');
-  assert.equal(read(path.join(p.state, 'watch.json')), '{}');
-  const env = resolveBotEnv(p.id, {}, root);
-  assert.equal(env.DISCORD_BOT_TOKEN, 'example');
-  assert.equal(env.KAEDE_MANAGED, '1');
-  assert.equal(env.WORKSPACE_DIR, p.work);
-  assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /GROWTH_MAX_INPUT_BYTES/);
-  await assert.rejects(migrate(input(), p, false, false));
-});
-
-test('parent workspace is never silently inherited by a new Bot, relocation requires explicit confirmation', async t => {
-  const { p, root } = fixture(t);
-  const old = path.join(root, 'workspace');
-  fs.mkdirSync(old);
-  fs.writeFileSync(path.join(old, 'notes.txt'), 'test');
-  fs.writeFileSync(path.join(root, '.env'), 'AGENT_NAME=sakura\nWORKSPACE_DIR=./workspace\nDISCORD_BOT_TOKEN=example\n');
-  await assert.rejects(saveWizard(input(basic), root, 'another', false), /重複/);
-  await assert.rejects(migrate(input(), p, true, false), /relocate-root/);
-  await assert.rejects(migrate(input(['n']), p, true, true));
-  assert.deepEqual(fs.readdirSync(old), ['notes.txt']);
-  await migrate(input(), p, true, true);
-  assert.equal(read(path.join(p.work, 'notes.txt')), 'test');
-  assert.equal(read(path.join(root, 'workspace-before-sakura', 'notes.txt')), 'test');
-  assert.equal(fs.existsSync(path.join(root, '.env')), false);
-  assert.equal(fs.existsSync(path.join(p.backups, 'legacy.env')), true);
-});
-
 test('authenticated backup scope, restore preview, integrity failure and prior-version rollback', async t => {
   const { root, p, cli } = fixture(t);
   await saveWizard(input(basic), root, p.id, false);
@@ -318,22 +258,6 @@ test('a partially published credential change stops only the target bot', async 
   assert.equal(updated.GROWTH_API_KEY, 'new');
 });
 
-test('legacy lock directories are reported without guessing whether their owners are alive', async t => {
-  const { root, p } = fixture(t);
-  const old = path.join(root, '.kaede', '.manage.lock');
-  fs.mkdirSync(old, { recursive: true });
-  await assert.rejects(transaction(p, async () => {}), /旧形式/);
-  assert.ok(fs.statSync(old).isDirectory());
-  fs.rmdirSync(old);
-  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
-  const schedules = path.join(p.state, 'schedules.json.lock');
-  fs.mkdirSync(schedules);
-  const messages: string[] = [];
-  assert.equal(await doctor({ ...input(), print: line => messages.push(line) }, root, p.id), false);
-  assert.ok(messages.some(line => line.includes('schedules.json.lock')));
-  assert.ok(fs.statSync(schedules).isDirectory());
-});
-
 test('incomplete state survives recovery and backup preserves large binary files', async t => {
   const { root, p } = fixture(t);
   await saveWizard(input(basic), root, p.id, false);
@@ -432,7 +356,7 @@ test('doctor reports the same oversized conversation files that runtime skips, w
     assert.ok(lines.some(line => line.includes(name) && line.includes('16 KiB')), name);
   }
   assert.doesNotMatch(lines.join('\n'), /SAMPLE-token|old-style/);
-  assert.doesNotMatch(chatInstructions(p.work, {}), /SAMPLE-token|old-style/);
+  assert.doesNotMatch(chatInstructions(p.work), /SAMPLE-token|old-style/);
   await saveWizard(choose({ '性格と話し方': '新しい口調' }), root, p.id, true);
   assert.equal(read(path.join(p.work, 'personality.md')), '新しい口調\n');
   assert.equal(read(path.join(p.work, 'AGENTS.md')), oversized);
@@ -461,7 +385,7 @@ test('setup repairs invalid chat settings on save, preserves valid fields and st
   const [recovery] = fs.readdirSync(p.backups);
   assert.match(recovery, /^repair-/);
   assert.equal(read(path.join(p.backups, recovery, 'config.json')), original);
-  assert.deepEqual(readConversation(p.work, { KAEDE_MANAGED: '1' }).issues, []);
+  assert.deepEqual(readConversation(p.work).issues, []);
   fs.writeFileSync(file, '{bad JSON');
   await saveWizard(choose({ '回答の言語': 'ja' }), root, p.id, true);
   assert.equal(JSON.parse(read(file)).language, 'ja');

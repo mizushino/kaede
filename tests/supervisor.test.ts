@@ -12,8 +12,13 @@ const isolationURL = new URL('../src/core/isolation.ts', import.meta.url).href;
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-supervisor-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(root, '.env.first'), 'BOT_ADMIN_IDS=123\nAGENT_NAME=first\nWORKSPACE_DIR=./one\n');
-  fs.writeFileSync(path.join(root, '.env'), 'BOT_ADMIN_IDS=456\nAGENT_NAME=second\nWORKSPACE_DIR=./two\n');
+  for (const [id, admin] of [['first', '123'], ['second', '456']]) {
+    const state = path.join(root, '.kaede', id);
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(state, 'policy.json'), JSON.stringify({BOT_ADMIN_IDS: admin}));
+    fs.writeFileSync(path.join(state, '.env'), id === 'first'
+      ? 'DISCORD_BOT_TOKEN=first-only\nCODEX_API_KEY=first-provider\nGROWTH_API_KEY=first-growth' : '');
+  }
   fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}');
   const entry = path.join(root, 'worker.ts');
   const env = {
@@ -35,10 +40,10 @@ test('a one-shot switch survives Linux execve and reloads the selected bot witho
     import { requestSwitch, SWITCH_EXIT } from '${moduleURL}';
     assert.equal(process.env.KAEDE_RESTRICTED, '1');
     assert.equal(process.env.pm_id, '0');
-    assert.throws(() => requestSwitch('', '456'));
+    assert.throws(() => requestSwitch('second', '456'));
     assert.throws(() => requestSwitch('missing', '123'));
-    requestSwitch('', '123');
-    assert.throws(() => requestSwitch('', '123'));
+    requestSwitch('second', '123');
+    assert.throws(() => requestSwitch('second', '123'));
     process.exit(SWITCH_EXIT);
   `);
   fs.writeFileSync(entry, `
@@ -52,11 +57,10 @@ test('a one-shot switch survives Linux execve and reloads the selected bot witho
       process.env.WORKSPACE_DIR = '${root}/one';
       process.env.CONFIG_DIR = '${root}/state';
       process.env.TEMPORARY_DIR = '${root}/temp';
-      process.env.KAEDE_MANAGED = '1';
       process.chdir(${JSON.stringify(process.cwd())});
       launchRestricted('${probe}');
     }
-    assert.equal(process.env.AGENT, '');
+    assert.equal(process.env.AGENT, 'second');
     assert.equal(process.env.BOT_ADMIN_IDS, '456');
     assert.equal(process.env.DISCORD_BOT_TOKEN, undefined);
     assert.equal(process.env.CODEX_API_KEY, undefined);
@@ -70,7 +74,7 @@ test('an ordinary exit, an invalid request or a forged administrator never start
   const { root, entry, env } = fixture(t);
   const logs: string[] = [];
   t.mock.method(console, 'error', (s: string) => logs.push(s));
-  for (const [status, target, userId] of [[0, '', '123'], [SWITCH_EXIT, 'missing', '123'], [SWITCH_EXIT, '', '456']] as const) {
+  for (const [status, target, userId] of [[0, '', '123'], [SWITCH_EXIT, 'missing', '123'], [SWITCH_EXIT, 'second', '456']] as const) {
     fs.writeFileSync(entry, `
       import fs from 'node:fs';
       if (process.env.AGENT !== 'first') process.exit(42);
@@ -120,7 +124,7 @@ test('shutdown forwards the signal and ignores pending switch requests', {
   while (!fs.existsSync(path.join(root, 'ready')) && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
-  stop('SIGTERM', 15);
+  stop('SIGTERM');
   assert.equal(await result, 0);
   assert.equal(fs.readFileSync(path.join(root, 'stopped'), 'utf8'), 'ok');
   assert.deepEqual(process.listeners('SIGTERM'), before);

@@ -20,11 +20,10 @@ export function list(io: ConsoleIO, root: string) {
   const names = listBots(root);
   if (!names.length) io.print('登録済みの Bot はありません。npm run init で作成できます。');
   for (const id of names) {
-    const label = id || '.env';
     try {
       const env = resolveBotEnv(id, {}, root);
-      io.print([label, env.KAEDE_MANAGED ? '管理対象' : '旧構成', providerName(env), featureSummary(env)].join(' / '));
-    } catch { io.print(label + ' / 設定を確認してください'); }
+      io.print([id, providerName(env), featureSummary(env)].join(' / '));
+    } catch { io.print(id + ' / 設定を確認してください'); }
   }
 }
 
@@ -63,17 +62,13 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
     if (!passed) ok = false;
     io.print((passed ? '✅ ' : '⚠️ ') + label);
   }
-  io.print((id || '.env') + ' / ' + provider + ' / ' + featureSummary(env));
+  io.print(id + ' / ' + provider + ' / ' + featureSummary(env));
   await check('Node.js 24 以上', () => Number(process.versions.node.split('.')[0]) >= 24);
   if (process.platform === 'linux' || growth.learning) await check('Python と Landlock ABI 3 以上', isolationWorks);
   await check('保存先と他の Bot との分離', () => {
     for (const dir of Object.values(paths)) assertAvailableWorkspace(dir, id, root, dir !== paths.workspace);
     return statSync(paths.workspace).isDirectory();
   });
-  if (statSync(safePath(path.join(paths.config, 'schedules.json.lock')), { throwIfNoEntry: false })?.isDirectory()) {
-    io.print('⚠️ 旧形式の schedules.json.lock があります。Bot と関連する CLI の停止を確認後、ロックディレクトリを退避してください。');
-    ok = false;
-  }
   await check('Discord トークンの設定', () => !!env.DISCORD_BOT_TOKEN && env.DISCORD_BOT_TOKEN !== 'your_bot_token_here');
   await check('プロバイダーの SDK', () => provider !== 'unknown' && !!import.meta.resolve(sdk[provider]));
   const home = path.join(paths.config, 'home');
@@ -88,15 +83,13 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
       default: return false;
     }
   });
-  if (env.KAEDE_MANAGED) {
-    await check('管理設定と認証ファイルのアクセス権', () => ['policy.json', '.env'].every(f =>
-      (statSync(safePath(path.join(paths.config, f))).mode & 0o077) === 0));
-  }
-  const { issues } = readConversation(paths.workspace, env);
+  await check('管理設定と認証ファイルのアクセス権', () => ['policy.json', '.env'].every(f =>
+    (statSync(safePath(path.join(paths.config, f))).mode & 0o077) === 0));
+  const { issues } = readConversation(paths.workspace);
   if (!issues.length) io.print('✅ 会話設定と指示ファイル');
   for (const { file, kind, detail } of issues) {
     ok = false;
-    const repairable = env.KAEDE_MANAGED && kind !== 'unsafe' && (file === 'config.json' || file === 'personality.md');
+    const repairable = kind !== 'unsafe' && (file === 'config.json' || file === 'personality.md');
     io.print('⚠️ 会話設定 ' + file + '　' + detail + (repairable ? '。npm run setup -- ' + id + ' で修復できます。' : ''));
   }
   await check('GROWTH の教材と定期設定', () => {

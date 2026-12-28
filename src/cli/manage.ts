@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import {
-  assertAvailableWorkspace, botPaths, isSecretKey, listBots, overlaps, resolveBotEnv, validatePolicy,
+  assertAvailableWorkspace, validatePolicy,
 } from '../core/config.js';
 import { chatSettings } from '../core/customization.js';
 import { areScheduleManagementToolsEnabled } from '../core/tool_features.js';
@@ -20,7 +20,7 @@ export function checkPaths(p: Paths, exclude?: string) {
     assertAvailableWorkspace(p.state, exclude, p.root, true);
     assertAvailableWorkspace(path.dirname(p.backups), exclude, p.root, true);
   } catch {
-    throw new OperatorError('保存先が他の Bot と重複するか、安全に確認できません。旧 workspace/ は先に migrate --relocate-root で移行してください。');
+    throw new OperatorError('保存先が他の Bot と重複するか、安全に確認できません。');
   }
 }
 
@@ -69,7 +69,7 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
   let savedOriginal = false;
   await transaction(p, async (stage, move) => {
     checkPaths(p, setup ? p.id : undefined);
-    if (!setup && (existsSync(p.state) || listBots(root).includes(p.id))) {
+    if (!setup && existsSync(p.state)) {
       throw new OperatorError('同名の Bot または保存先が既にあります。');
     }
     const draft = path.join(stage, 'workspace');
@@ -119,70 +119,6 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
   }
   io.print('起動するには AGENT=' + p.id + ' npm start');
   if (policy.GROWTH_REPOSITORY) io.print('接続先と全履歴を確認し、管理者が growth connect で接続してください。');
-}
-
-function legacySettings(p: Paths, agent: string) {
-  const env = resolveBotEnv(agent, {}, p.root);
-  const paths = botPaths(env, p.root);
-  if ((env.AGENT_NAME || 'agent') !== p.id || paths.config !== p.state || paths.temp !== path.join(p.state, 'tmp')) {
-    throw new OperatorError('旧構成の AGENT_NAME、CONFIG_DIR、TEMPORARY_DIR が新構成と一致しません。保存先を確認してください。');
-  }
-  const localPaths = {
-    FUNCTIONS_DIR: 'functions', PROMPTS_DIR: 'prompts', AGENTS_MD_PATH: 'AGENTS.md',
-  };
-  for (const [key, file] of Object.entries(localPaths)) {
-    if (env[key] && path.resolve(p.root, env[key]) !== path.join(paths.workspace, file)) {
-      throw new OperatorError('旧構成に独自の参照パスがあります。標準の配置に整理してから移行してください。');
-    }
-  }
-  const skip = new Set(['AGENT', 'AGENT_NAME', 'KAEDE_MANAGED', 'WORKSPACE_DIR', 'CONFIG_DIR', 'TEMPORARY_DIR',
-    ...Object.keys(localPaths)]);
-  const policy: Values = {}, secrets: Values = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (skip.has(key) || value === undefined) continue;
-    if (isSecretKey(key)) secrets[key] = value;
-    else policy[key] = value;
-  }
-  try { validatePolicy(policy); }
-  catch { throw new OperatorError('旧設定に未対応の項目または不正な値があります。設定を確認してください。'); }
-  return { source: paths.workspace, policy, secrets };
-}
-
-export async function migrate(io: ConsoleIO, p: Paths, useDefault: boolean, relocate: boolean) {
-  const agent = useDefault ? '' : p.id;
-  const names = listBots(p.root);
-  if (!names.includes(agent) || (useDefault && names.includes(p.id)) ||
-      existsSync(safePath(path.join(p.state, 'policy.json')))) {
-    throw new OperatorError('対象の旧構成がないか、同名の Bot が既に移行済みです。');
-  }
-  const { source, policy, secrets } = legacySettings(p, agent);
-  const sharedRoot = source === path.dirname(p.work);
-  const archive = path.join(p.root, 'workspace-before-' + p.id);
-  if (sharedRoot && !relocate) throw new OperatorError('旧 workspace/ が親です。Bot を停止後、--relocate-root を追加してください。');
-  if (relocate && !sharedRoot) throw new OperatorError('--relocate-root は旧 workspace/ 専用です。');
-  if (overlaps(source, p.state) || (!sharedRoot && source !== p.work && overlaps(source, p.work))) {
-    throw new OperatorError('コピー元と保存先の配置を確認してください。');
-  }
-  checkPaths(p, agent);
-  assertAvailableWorkspace(source, agent, p.root);
-  if (sharedRoot) assertAvailableWorkspace(archive, agent, p.root);
-  io.print('旧設定とファイルを workspace/' + p.id + ' に移行します。Git 履歴と既存の状態を維持します。');
-  if (sharedRoot) io.print('旧 workspace/ は workspace-before-' + p.id + '/ に退避します。');
-  if (useDefault) io.print('旧 .env は .kaede/.backups/' + p.id + '/legacy.env に退避します。');
-  await confirmStopped(io);
-  await transaction(p, async (stage, move) => {
-    checkPaths(p, agent);
-    const draft = path.join(stage, 'workspace');
-    tree(source, draft);
-    installTemplates(p, draft, policy);
-    chatSettings.parse(JSON.parse(read(path.join(draft, 'config.json'))));
-    writeSettings(stage, policy, secrets);
-    if (sharedRoot) move(source, archive);
-    if (useDefault) move(path.join(p.root, '.env'), path.join(p.backups, 'legacy.env'));
-    move(draft, p.work, source === p.work);
-    for (const f of ['.env', 'policy.json']) move(path.join(stage, f), path.join(p.state, f));
-  });
-  io.print('移行が完了しました。AGENT=' + p.id + ' npm start で起動できます。');
 }
 
 // Snapshots include private operator settings and the workspace, but never

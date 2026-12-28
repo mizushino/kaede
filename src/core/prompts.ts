@@ -18,19 +18,11 @@ export interface PromptFile {
 export class PromptLoader {
   private prompts = new Map<string, PromptFile>();
   private readonly root: string;
-  private promptDirs: string[];
+  private readonly promptDirs: string[];
 
-  constructor(promptsDir?: string, workspaceDir = process.env.WORKSPACE_DIR || './workspace') {
-    // Default to {WORKSPACE}/.github/prompts plus {WORKSPACE}/prompts.
+  constructor(workspaceDir: string) {
     this.root = path.resolve(workspaceDir);
-    const defaultDirs = [
-      path.join(workspaceDir, '.github/prompts'),
-      path.join(workspaceDir, 'prompts'),
-      path.join(workspaceDir, 'prompts', 'commands'),
-    ];
-    this.promptDirs = promptsDir
-      ? [path.resolve(promptsDir)]
-      : defaultDirs.map(dir => path.resolve(dir));
+    this.promptDirs = ['.github/prompts', 'prompts', 'prompts/commands'].map(dir => path.join(this.root, dir));
   }
 
   /**

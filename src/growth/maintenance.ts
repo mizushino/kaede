@@ -31,7 +31,7 @@ function staleBefore(env: NodeJS.ProcessEnv, now: number) {
 // deployed version. Missing usage is only grounds for a manual review.
 function functionActivity(env: NodeJS.ProcessEnv, dir: string, file: string, modified: number, stale: number) {
   if (!/\.[cm]?[jt]s$/i.test(file) ||
-      path.dirname(path.join(dir, file)) !== path.resolve(env.FUNCTIONS_DIR || path.join(dir, 'functions'))) return;
+      path.dirname(path.join(dir, file)) !== path.join(dir, 'functions')) return;
   const used = fs.statSync(usageFile(env, file), { throwIfNoEntry: false })?.mtimeMs ?? 0;
   if (Math.max(modified, used) < stale) return 'idle';
   return used >= modified ? 'used' : 'unseen';

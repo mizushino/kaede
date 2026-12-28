@@ -330,8 +330,8 @@ export class CopilotCodeProvider extends BaseProvider {
 
 }
 
-function readPositiveIntegerEnv(primary: string, legacy?: string): number | undefined {
-	const raw = process.env[primary] ?? (legacy ? process.env[legacy] : undefined);
+function readPositiveIntegerEnv(primary: string): number | undefined {
+	const raw = process.env[primary];
 	if (!raw) return undefined;
 
 	const value = Number(raw);
@@ -343,8 +343,8 @@ function readPositiveIntegerEnv(primary: string, legacy?: string): number | unde
 	return value;
 }
 
-function readThresholdEnv(primary: string, legacy?: string): number | undefined {
-	const raw = process.env[primary] ?? (legacy ? process.env[legacy] : undefined);
+function readThresholdEnv(primary: string): number | undefined {
+	const raw = process.env[primary];
 	if (!raw) return undefined;
 
 	const value = Number(raw);

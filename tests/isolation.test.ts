@@ -73,16 +73,24 @@ test('Linux launch policy is inherited by subprocesses and protects files outsid
 test('restricted CLI trains through the local provider and shares the daily experiment limit with a new process', {
   skip: process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch),
 }, t => {
-  const { dir, workspace } = fixture(t);
-  const env = {
-    PATH: process.env.PATH, HOME: dir, AGENT: 'growth-cli-test-' + process.pid, KAEDE_SESSION_KEY: 'fixture',
-    WORKSPACE_DIR: workspace, CONFIG_DIR: path.join(dir, 'state'), TEMPORARY_DIR: path.join(dir, 'temp'),
-    AGENT_PROVIDER: 'codex', AGENT_MODEL: 'growth-model', CODEX_API_KEY: 'test-codex',
+  const { dir } = fixture(t);
+  const env = { PATH: process.env.PATH, HOME: dir, AGENT: 'train' };
+  const state = path.join(dir, '.kaede', env.AGENT);
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, '.env'), 'CODEX_API_KEY=test-codex');
+  fs.writeFileSync(path.join(state, 'policy.json'), JSON.stringify({
+    AGENT_PROVIDER: 'codex', AGENT_MODEL: 'growth-model',
     CODEX_BASE_URL: 'https://codex.invalid', CODEX_PATH: path.resolve('tests/fixtures/growth-cli.mjs'),
     GROWTH_MAX_RETRIES: '0', GROWTH_MAX_EXPERIMENTS: '1',
-  };
-  const cli = (command: string) => execFileSync(process.execPath, ['--import', 'tsx', 'src/growth-cli.ts', command],
-    { env, encoding: 'utf8', timeout: 25000 });
+  }));
+  // Load the temporary bot's settings, then enter the application directory
+  // so Landlock can mount the real runtime and its dependencies.
+  const before = path.join(dir, 'load.mjs');
+  fs.writeFileSync(before, "import '" + new URL('../src/load-env.ts', import.meta.url).href +
+    "';process.chdir(" + JSON.stringify(process.cwd()) + ")");
+  const cli = (command: string) => execFileSync(process.execPath, ['--import', import.meta.resolve('tsx'),
+    '--import', before, path.resolve('src/growth-cli.ts'), command],
+    { cwd: dir, env, encoding: 'utf8', timeout: 25000 });
   assert.match(cli('train'), /採用見送り/);
   assert.match(cli('train'), /本日は実施済み/);
   assert.match(cli('progress'), /会話の確認テスト/);

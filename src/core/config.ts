@@ -39,19 +39,11 @@ GROWTH_OUTPUT_USD_PER_MILLION GROWTH_PROJECTS_ENABLED GROWTH_PUSH GROWTH_REFLECT
 GROWTH_REPOSITORY GROWTH_RESEARCH_URL GROWTH_ROLLBACK_DROP_PERCENT GROWTH_ROLLBACK_MIN_SAMPLES
 GROWTH_SOURCE_ENABLED GROWTH_SOURCE_OBJECTIVE GROWTH_STALE_DAYS GROWTH_TIMEZONE GROWTH_TRAINING_ENABLED`.split(/\s+/));
 
-// Existing policies and migrated .env files may still name these limits.
-// Omit them from the runtime environment and the next save.
-const retiredAiLimits = new Set([
-  'GROWTH_MAX_AI_CALLS', 'GROWTH_MAX_INPUT_BYTES', 'GROWTH_MAX_TOKENS', 'GROWTH_MAX_COST_USD', 'GROWTH_OUTPUT_RESERVE',
-]);
-
 export function validatePolicy(input: unknown): Record<string, string> {
-  const data: Record<string, string> = {};
-  for (const [key, value] of Object.entries(z.record(z.string(), z.unknown()).parse(input))) {
-    if (retiredAiLimits.has(key)) continue;
+  const data = z.record(z.string(), z.string()).parse(input);
+  for (const [key, value] of Object.entries(data)) {
     if (!policyKeys.has(key)) throw new Error('Unsupported policy key: ' + key);
-    if (typeof value !== 'string' || value.includes('\0')) throw new Error('Invalid policy value: ' + key);
-    data[key] = value;
+    if (value.includes('\0')) throw new Error('Invalid policy value: ' + key);
   }
   if (data.AGENT_PROVIDER) z.enum(providers).parse(data.AGENT_PROVIDER);
   if (data.RESPONSE_MODE) z.enum(['mention', 'keyword', 'all', 'off']).parse(data.RESPONSE_MODE);
@@ -71,27 +63,12 @@ export function validatePolicy(input: unknown): Record<string, string> {
   return data;
 }
 
-function read(root: string, file: string) {
-  const target = workspacePath(root, file);
-  if (!fs.existsSync(target)) return;
-  if (!fs.statSync(target).isFile()) throw new Error('Expected a configuration file');
-  return fs.readFileSync(target, 'utf8');
-}
-
 export function listBots(root = process.cwd()): string[] {
-  const names = new Set<string>();
-  for (const f of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!f.isFile()) continue;
-    if (f.name === '.env') names.add('');
-    if (/^\.env\.[\w-]+$/.test(f.name) && !['.env.defaults', '.env.example'].includes(f.name)) names.add(f.name.slice(5));
-  }
   const dir = workspacePath(root, '.kaede');
-  if (fs.existsSync(dir)) {
-    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (f.isDirectory() && botId.test(f.name) && fs.existsSync(path.join(dir, f.name, 'policy.json'))) names.add(f.name);
-    }
-  }
-  return [...names].sort();
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter(f => f.isDirectory() && botId.test(f.name) && fs.existsSync(path.join(dir, f.name, 'policy.json')))
+    .map(f => f.name).sort();
 }
 
 export function systemEnvironment(base: NodeJS.ProcessEnv) {
@@ -113,60 +90,46 @@ export function pendingManagement(root: string, id: string) {
 
 // Pin both files across the journal check. Even a transaction that finishes
 // during startup cannot swap a new key into a descriptor for the old policy.
-// No reader lock needs to be created on a read-only or unmanaged install.
-function managedSettings(root: string, agent: string) {
-  const opened = new Map<string, number | undefined>();
+function botSettings(root: string, agent: string) {
+  const opened = new Map<string, number>();
   function open(name: string) {
     const file = workspacePath(root, path.join('.kaede', agent, name));
-    let fd: number | undefined;
-    try { fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     opened.set(file, fd);
     return fd;
   }
   try {
     const policy = open('policy.json');
-    const credentials = policy === undefined ? undefined : open('.env');
+    const credentials = open('.env');
     if (pendingManagement(root, agent)) throw new Error('Bot management pending. Run doctor before starting.');
     for (const [file, fd] of opened) {
-      const held = fd === undefined ? undefined : fs.fstatSync(fd, { bigint: true });
+      const held = fs.fstatSync(fd, { bigint: true });
       const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-      if ((held && (!held.isFile() || held.nlink !== 1n)) || held?.dev !== current?.dev || held?.ino !== current?.ino) {
+      if (!held.isFile() || held.nlink !== 1n || held.dev !== current?.dev || held.ino !== current?.ino) {
         throw new Error('Bot settings changed during startup. Retry after management finishes.');
       }
     }
-    if (policy !== undefined) return {
+    return {
       policy: fs.readFileSync(policy, 'utf8'),
-      credentials: credentials === undefined ? '' : fs.readFileSync(credentials, 'utf8'),
+      credentials: fs.readFileSync(credentials, 'utf8'),
     };
   } finally {
-    for (const fd of opened.values()) if (fd !== undefined) fs.closeSync(fd);
+    for (const fd of opened.values()) fs.closeSync(fd);
   }
 }
 
-export function resolveBotEnv(agent = '', base: NodeJS.ProcessEnv = process.env, root = process.cwd()): NodeJS.ProcessEnv {
-  if (agent && !/^[\w-]+$/.test(agent)) throw new Error('Invalid AGENT');
-  const settings = agent ? managedSettings(root, agent) : undefined;
-  if (settings) {
-    if (!botId.test(agent)) throw new Error('Invalid managed bot name');
-    const state = path.join('.kaede', agent);
-    const credentials = parseEnv(settings.credentials);
-    if (Object.keys(credentials).some(k => !isSecretKey(k))) throw new Error('Invalid key in bot credentials');
-    // A supervised restart must not inherit another bot's credentials or settings.
-    return {
-      ...systemEnvironment(base), ...validatePolicy(JSON.parse(settings.policy)), ...credentials,
-      AGENT: agent, AGENT_NAME: agent, KAEDE_MANAGED: '1',
-      WORKSPACE_DIR: path.resolve(root, 'workspace', agent), CONFIG_DIR: path.resolve(root, state),
-      TEMPORARY_DIR: path.resolve(root, state, 'tmp'),
-    };
-  }
-  return legacyEnv(agent, base, root);
-}
-
-function legacyEnv(agent: string, base: NodeJS.ProcessEnv, root: string) {
-  const defaults = parseEnv(read(root, '.env.defaults') ?? '');
-  const selected = parseEnv(read(root, agent ? '.env.' + agent : '.env') ?? '');
-  return { ...base, ...defaults, ...selected, AGENT: agent, KAEDE_MANAGED: '' };
+export function resolveBotEnv(agent: string, base: NodeJS.ProcessEnv = process.env, root = process.cwd()): NodeJS.ProcessEnv {
+  if (!botId.test(agent)) throw new Error('Invalid AGENT');
+  const settings = botSettings(root, agent);
+  const credentials = parseEnv(settings.credentials);
+  if (Object.keys(credentials).some(k => !isSecretKey(k))) throw new Error('Invalid key in bot credentials');
+  const state = path.resolve(root, '.kaede', agent);
+  return {
+    ...systemEnvironment(base), ...validatePolicy(JSON.parse(settings.policy)), ...credentials,
+    AGENT: agent, AGENT_NAME: agent,
+    WORKSPACE_DIR: path.resolve(root, 'workspace', agent), CONFIG_DIR: state,
+    TEMPORARY_DIR: path.join(state, 'tmp'),
+  };
 }
 
 export function overlaps(a: string, b: string) {
@@ -188,10 +151,7 @@ export function botPaths(env: NodeJS.ProcessEnv, root = process.cwd()) {
 // Managed storage locations are fixed. Do not open another bot's credentials
 // or parse its policy just to check for overlapping paths.
 function registeredPaths(id: string, root = process.cwd()) {
-  if (id && fs.existsSync(path.join(root, '.kaede', id, 'policy.json'))) {
-    return botPaths({ AGENT_NAME: id, WORKSPACE_DIR: path.join('workspace', id) }, root);
-  }
-  return botPaths(legacyEnv(id, {}, root), root);
+  return botPaths({ AGENT_NAME: id, WORKSPACE_DIR: path.join('workspace', id) }, root);
 }
 
 export function assertAvailableWorkspace(dir: string, excludeAgent?: string, root = process.cwd(), state = false) {
@@ -200,7 +160,7 @@ export function assertAvailableWorkspace(dir: string, excludeAgent?: string, roo
     if (id === excludeAgent) continue;
     const paths = registeredPaths(id, root);
     if (Object.values(paths).some(other => overlaps(target, other))) {
-      throw new Error('Bot directory overlaps ' + (id || '.env') + '. Choose separate directories before continuing.');
+      throw new Error('Bot directory overlaps ' + id + '. Choose separate directories before continuing.');
     }
   }
 }
@@ -224,24 +184,13 @@ export function runtimeConfig(env = process.env) {
 
 /** Resolve once in the launcher. SDKs and embedded MCP tools use the same selection. */
 export function loadBotEnvironment() {
-  const id = process.env.AGENT?.trim() || '';
+  const id = process.env.AGENT?.trim();
+  if (!id) throw new Error('Set AGENT to a bot name from npm run list.');
   let env: NodeJS.ProcessEnv;
   try { env = resolveBotEnv(id); }
   catch { throw new Error('Invalid or incomplete bot settings. Check the bot name and run doctor before starting.'); }
-  const paths = runtimeConfig(env);
+  runtimeConfig(env);
   const names = listBots();
-  if (names.length) {
-    for (const other of names) {
-      if (other === id) continue;
-      const peer = registeredPaths(other);
-      if ([paths.workspace, paths.temp, paths.config].some(dir =>
-        Object.values(peer).some(p => overlaps(dir, p)))) {
-        throw new Error('Bot directories overlap. Check WORKSPACE_DIR, CONFIG_DIR and TEMPORARY_DIR for ' + (other || '.env'));
-      }
-    }
-  }
-  if (env.KAEDE_MANAGED === '1') {
-    for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
-  }
+  for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
   Object.assign(process.env, env, { KAEDE_BOT_LIST: JSON.stringify(names) });
 }

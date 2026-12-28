@@ -18,7 +18,7 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'discord-commands-'));
   const old = process.env;
   process.env = {...old, ENABLE_FUNCTION_TOOLS: '1', ENABLE_SCHEDULE_TOOLS: '1',
-    BOT_ADMIN_IDS: '123, 456', RESPONSE_MODE: 'all', KAEDE_BOT_LIST: '["","default","bot"]' };
+    BOT_ADMIN_IDS: '123, 456', RESPONSE_MODE: 'all', KAEDE_BOT_LIST: '["default","bot"]' };
   t.after(() => {
     process.env = old;
     fs.rmSync(dir, {recursive:true, force:true});
@@ -33,7 +33,7 @@ test('Discord command catalog keeps built-ins, provider options and automatic GR
   for (const name of ['summary','growth','function','restart','schedule','Bad Name']) {
     fs.writeFileSync(path.join(commands, name + '.prompt.md'), 'test');
   }
-  const ctx = { promptLoader: new PromptLoader(undefined,dir), learning:true } as Commands;
+  const ctx = { promptLoader: new PromptLoader(dir), learning:true } as Commands;
   const items = await definitions(ctx);
   assert.deepEqual(items.map(x => x.name), ['clear','watch','stats','context','model','restart','schedule','function','growth','summary']);
   const subcommands = (name:string) => items.find(x => x.name === name)?.options?.map(o => o.name);
@@ -62,7 +62,7 @@ test('admin authorization is enforced before execution and autocomplete even wit
   function interaction(commandName: string, id: string) {
     return {commandName, user:{id}, memberPermissions:{has:()=>true}} as unknown as ChatInputCommandInteraction;
   }
-  assert.deepEqual(choices(),['.env','default','bot']);
+  assert.deepEqual(choices(),['default','bot']);
   for (const name of ['restart','schedule','function','watch']) {
     assert.equal(allowed(interaction(name,'100')),false);
     assert.equal(allowed(interaction(name,'456')),true);

@@ -37,8 +37,7 @@ export class DiscordBot extends Bot {
     });
 
     // Initialize prompt loader
-    const promptsDir = process.env.PROMPTS_DIR;
-    this.promptLoader = new PromptLoader(promptsDir);
+    this.promptLoader = new PromptLoader(this.workspaceDir);
 
     const sweep = () => void pruneAttachments(this.temporaryDir).catch(() => logger.warn('[BOT] Could not clean up expired attachments'));
     sweep();

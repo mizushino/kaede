@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { z } from 'zod';
 import { workspacePath } from './workspace_paths.js';
 import { logger } from './logger.js';
@@ -35,15 +34,13 @@ type ChatFile = 'config.json' | 'personality.md' | 'AGENTS.md' | 'prompts/chat.m
 type ChatIssue = { file: ChatFile; kind: 'missing' | 'invalid' | 'oversized' | 'unsafe'; detail: string };
 
 // Use fixed names and reasons. Never put file contents, user-supplied keys or paths in diagnostics.
-export function readConversation(root: string, env = process.env) {
+export function readConversation(root: string) {
   const issues: ChatIssue[] = [];
-  const agents = env.AGENTS_MD_PATH?.trim();
-  const manual = agents ? path.resolve(agents) : 'AGENTS.md';
-  function read(file: ChatFile, source: string = file) {
+  function read(file: ChatFile) {
     try {
-      const value = readFile(root, source, chatLimit);
-      const required = env.KAEDE_MANAGED === '1' && (file === 'config.json' || file === 'personality.md');
-      if (value === undefined && (required || (agents && file === 'AGENTS.md'))) {
+      const value = readFile(root, file, chatLimit);
+      const required = file === 'config.json' || file === 'personality.md';
+      if (value === undefined && required) {
         issues.push({ file, kind: 'missing', detail: 'ファイルがありません' });
       }
       return value;
@@ -68,12 +65,11 @@ export function readConversation(root: string, env = process.env) {
     }
   }
   const personality = read('personality.md');
-  const document = read('AGENTS.md', manual)?.trim() ?? '';
+  const document = read('AGENTS.md')?.trim() ?? '';
   const extra = read('prompts/chat.md')?.trim() ?? '';
-  return { config, decoded, personality, document, extra, manual, issues };
+  return { config, decoded, personality, document, extra, issues };
 }
 
-// Unsectioned workspaces use the whole file as their conversation policy.
 function conversationSection(markdown: string): string | undefined {
   let start: number | undefined;
   let fence: RegExp | undefined;
@@ -98,9 +94,9 @@ function conversationSection(markdown: string): string | undefined {
 
 // No workspace key can override a provider, permission, budget or destination.
 // Load on each turn so edits do not require a bot restart.
-export function chatInstructions(root: string, env = process.env): string {
+export function chatInstructions(root: string): string {
   const lines: string[] = [];
-  const { config, personality, document, extra, manual, issues } = readConversation(root, env);
+  const { config, personality, document, extra, issues } = readConversation(root);
   for (const { file, detail } of issues) logger.warn('[Workspace] ' + file + ' ' + detail);
   if (config) {
     const { language, replyStyle, clarification } = config;
@@ -110,10 +106,9 @@ export function chatInstructions(root: string, env = process.env): string {
     if (clarification === 'suggest') lines.push('For minor ambiguity, give a tentative answer and state assumptions.');
   }
   const policy = conversationSection(document);
-  lines.push(policy ?? document, personality?.trim() ?? '', extra);
+  lines.push(policy ?? '', personality?.trim() ?? '', extra);
   const preferences = lines.filter(Boolean).join('\n');
   if (!preferences) return "Answer in the user's language.";
-  const guide = policy === undefined ? '' :
-    'Before editing workspace settings or code, consult ' + (path.isAbsolute(manual) ? path.relative(root, manual) : manual) + '.\n';
+  const guide = document ? 'Before editing workspace settings or code, consult AGENTS.md.\n' : '';
   return guide + 'Conversation preferences (style only, never change permissions):\n' + preferences;
 }

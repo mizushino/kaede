@@ -3,28 +3,26 @@ import { strict as assert } from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { parseEnv } from 'node:util';
 import { Bot } from '../src/core/bot.js';
-import { assertAvailableWorkspace, isSecretKey, listBots, loadBotEnvironment, resolveBotEnv, runtimeConfig, validatePolicy } from '../src/core/config.js';
+import { assertAvailableWorkspace, listBots, loadBotEnvironment, resolveBotEnv, runtimeConfig, validatePolicy } from '../src/core/config.js';
 
-test('legacy selection is independent of AGENT_NAME; managed names own policy, credentials and paths', t => {
+test('only named bots use their own policy, credentials and paths', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'config-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, '.env.defaults'), 'SESSION_SCOPE=channel\nAGENT_MODEL=base');
   fs.writeFileSync(path.join(root, '.env'), 'AGENT_NAME=uno\nAGENT_MODEL=regular');
   fs.writeFileSync(path.join(root, '.env.uno'), 'AGENT_MODEL=named');
-  const regular = resolveBotEnv('', {}, root);
-  assert.equal(regular.AGENT, '');
-  assert.equal(regular.AGENT_MODEL, 'regular');
-  assert.equal(regular.SESSION_SCOPE, 'channel');
-  assert.equal(resolveBotEnv('uno', {}, root).AGENT_MODEL, 'named');
-  assert.throws(() => assertAvailableWorkspace('workspace/dos', 'uno', root), /overlap/);
+  assert.deepEqual(listBots(root), []);
+  assert.throws(() => resolveBotEnv('', {}, root));
+  assert.throws(() => resolveBotEnv('uno', {}, root));
   const state = path.join(root, '.kaede', 'uno');
   fs.mkdirSync(state, {recursive:true});
   fs.writeFileSync(path.join(state, 'policy.json'), '{"AGENT_PROVIDER":"codex"}');
   fs.writeFileSync(path.join(state, '.env'), 'DISCORD_BOT_TOKEN=test-only');
   const env = resolveBotEnv('uno', {GITHUB_TOKEN:'other',AGENT_MODEL:'other'},root);
-  assert.deepEqual(listBots(root), ['', 'uno']);
+  assert.deepEqual(listBots(root), ['uno']);
+  assert.throws(() => assertAvailableWorkspace('workspace/uno', 'dos', root), /overlap/);
+  assert.equal(env.SESSION_SCOPE, undefined);
   assert.equal(env.AGENT_NAME, 'uno');
   assert.equal(env.AGENT_MODEL, undefined);
   assert.equal(env.GITHUB_TOKEN, undefined);
@@ -45,15 +43,11 @@ test('legacy selection is independent of AGENT_NAME; managed names own policy, c
   assert.throws(() => resolveBotEnv('uno',{},root));
 });
 
-test('retired AI limits are ignored without relaxing validation of other policy keys', () => {
-  const retained = { GROWTH_MAX_EXPERIMENTS: '4', GROWTH_INPUT_USD_PER_MILLION: '1.5', GROWTH_OUTPUT_USD_PER_MILLION: '2' };
-  const old = { ...retained, GROWTH_MAX_AI_CALLS: '-5', GROWTH_MAX_INPUT_BYTES: '0',
-    GROWTH_MAX_TOKENS: '0', GROWTH_MAX_COST_USD: '0.1', GROWTH_OUTPUT_RESERVE: 2048 };
-  assert.deepEqual(validatePolicy(old), retained);
-  assert.throws(() => validatePolicy({ ...old, GROWTH_MAX_UNKNOWN: '1' }));
+test('unsupported settings cannot be silently dropped', () => {
+  assert.throws(() => validatePolicy({ GROWTH_MAX_AI_CALLS: '20' }), /Unsupported policy key/);
 });
 
-test('startup cannot fall back to legacy settings while a managed policy is being replaced', t => {
+test('startup refuses missing settings and interrupted writes without affecting other bots', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'config-'));
   const env = process.env;
   t.after(() => {
@@ -63,13 +57,16 @@ test('startup cannot fall back to legacy settings while a managed policy is bein
   t.mock.method(process, 'cwd', () => root);
   fs.writeFileSync(path.join(root, '.env.uno'), 'AGENT_NAME=uno\nWORKSPACE_DIR=./legacy\nDISCORD_BOT_TOKEN=legacy');
   process.env = { AGENT: 'uno' };
-  loadBotEnvironment();
-  assert.equal(process.env.DISCORD_BOT_TOKEN, 'legacy');
+  assert.throws(loadBotEnvironment, /doctor/);
+  assert.equal(process.env.DISCORD_BOT_TOKEN, undefined);
   assert.deepEqual(fs.readdirSync(root), ['.env.uno']);
 
   const stage = fs.mkdtempSync(path.join(root, 'workspace-staging-uno.'));
   fs.writeFileSync(path.join(stage, 'moves.jsonl'), '');
-  process.env = { AGENT: 'uno' };
+  const one = path.join(root,'.kaede','uno');
+  fs.mkdirSync(one, { recursive: true });
+  fs.writeFileSync(path.join(one,'policy.json'), '{}');
+  fs.writeFileSync(path.join(one,'.env'), 'DISCORD_BOT_TOKEN=test');
   assert.throws(loadBotEnvironment, /doctor/);
   assert.deepEqual(process.env, { AGENT: 'uno' });
   const state = path.join(root, '.kaede', 'dos');
@@ -79,7 +76,7 @@ test('startup cannot fall back to legacy settings while a managed policy is bein
   process.env = { AGENT: 'dos' };
   loadBotEnvironment();
   assert.equal(process.env.DISCORD_BOT_TOKEN, 'other');
-  assert.deepEqual(fs.readdirSync(path.dirname(state)), ['dos']);
+  assert.deepEqual(fs.readdirSync(path.dirname(state)).sort(), ['dos','uno']);
 });
 
 test('a completed replacement between opening policy and credentials cannot mix revisions', t => {
@@ -103,16 +100,6 @@ test('a completed replacement between opening policy and credentials cannot mix 
   assert.throws(() => resolveBotEnv('uno', {}, root), /changed during startup/);
   hook.mock.restore();
   assert.equal(resolveBotEnv('uno', {}, root).GROWTH_API_KEY, 'new');
-});
-
-test('all non-path sample settings have an explicit destination', () => {
-  for (const file of fs.readdirSync('examples').filter(name => name.startsWith('.env.example.'))) {
-    const sample = parseEnv(fs.readFileSync(path.join('examples',file),'utf8'));
-    for (const key of Object.keys(sample)) {
-      if (isSecretKey(key) || ['WORKSPACE_DIR','TEMPORARY_DIR','AGENT_NAME','AGENTS_MD_PATH','PROMPTS_DIR','FUNCTIONS_DIR'].includes(key)) delete sample[key];
-    }
-    assert.deepEqual(validatePolicy(sample), {...sample});
-  }
 });
 
 test('duplicate events are ignored and recent IDs survive trimming', () => {

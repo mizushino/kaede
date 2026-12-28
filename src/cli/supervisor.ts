@@ -10,7 +10,7 @@ import { isAdmin } from '../security/admin.js';
 export const SWITCH_EXIT = 75;
 export const workerArgument = '--kaede-worker';
 const request = z.strictObject({
-  target: z.union([z.literal(''), z.string().regex(botId)]),
+  target: z.string().regex(botId),
   userId: z.string().regex(/^\d{1,20}$/),
 });
 
