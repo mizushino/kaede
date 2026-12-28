@@ -38,6 +38,8 @@ test('zero time, bytes or commit allowance stops work before spending', async t 
 });
 
 import { isPaused, setPaused, GrowthPaused } from '../src/core/growth/stop.js';
+import { diagnosis } from '../src/core/growth/health.js';
+import { reviewProposal } from '../src/core/growth/review.js';
 
 test('a durable emergency stop aborts active requests and invalidates old work after resume', async t => {
   const env = fixture(t);
@@ -57,4 +59,23 @@ test('a durable emergency stop aborts active requests and invalidates old work a
   setPaused(env, false);
   await assert.rejects(running, GrowthPaused);
   assert.equal(isPaused(env), false);
+});
+
+test('health checks work while paused and do not disclose local paths or credentials', async t => {
+  const env = { ...fixture(t), GROWTH_ENABLED: '1', GROWTH_API_KEY: 'private-key' };
+  setPaused(env, true);
+  const text = await diagnosis(env);
+  assert.match(text, /停止中/);
+  assert.match(text, /本日残り/);
+  assert.doesNotMatch(text, /private-key|kaede-budget/);
+});
+
+test('the static screen rejects dangerous proposals and tests before any execution', () => {
+  for (const code of ['fetch(url)', 'process.env.TEST', 'require("os")', 'import("node:net")', 'eval(input)']) {
+    assert.throws(() => reviewProposal('functions/example.ts', code), /Invalid/);
+    assert.throws(() => reviewProposal('guide.md', 'guide', code), /Invalid/);
+  }
+  for (const file of ['package.json', '.claude/settings.json', '.github/workflows/check.yml', 'tests/known.ts', 'safety.md']) {
+    assert.throws(() => reviewProposal(file, '{}'));
+  }
 });
