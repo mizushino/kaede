@@ -1,3 +1,4 @@
+import { providerLaunch } from '../security/provider.js';
 import { discordMcp } from '../mcp/bridge.js';
 import { existsSync, readFileSync } from 'fs';
 import fs from 'fs/promises';
@@ -25,9 +26,11 @@ import { getConfiguredTemporaryDir } from '../core/temporary_dir.js';
 const DEFAULT_TEMPORARY_DIR = path.resolve(getConfiguredTemporaryDir());
 const THREAD_STATE_DIRNAME = 'codex-threads';
 
-export function codexAuthOptions(env = process.env): CodexOptions {
+export function codexAuthOptions(env = process.env, growthDir?: string): CodexOptions {
+  const launch = providerLaunch('codex', env.CODEX_PATH, env, growthDir);
   return {
     ...(env.CODEX_PATH ? { codexPathOverride: env.CODEX_PATH } : {}),
+    ...(launch ? { codexPathOverride: launch.command, env: launch.env } : {}),
     ...(env.CODEX_BASE_URL ? { baseUrl: env.CODEX_BASE_URL } : {}),
     ...(env.CODEX_API_KEY ? { apiKey: env.CODEX_API_KEY } : {}),
   };

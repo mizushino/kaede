@@ -105,7 +105,7 @@ async function requestProvider(
     case 'copilot': {
       const { copilotProviderConfig } = await import('../../providers/copilot.js');
       if (model) env.COPILOT_MODEL = model;
-      const manager = new CopilotClientManager(env);
+      const manager = new CopilotClientManager(env, cwd);
       try {
         const client = await manager.getClient();
         const session = await client.createSession({
@@ -131,7 +131,7 @@ async function requestProvider(
       }
     }
     case 'claude': {
-      const { resolveClaudeBinary } = await import('../../providers/claude.js');
+      const { claudeLaunchOptions } = await import('../../providers/claude.js');
       const { query } = await import('@anthropic-ai/claude-agent-sdk');
       const abortController = new AbortController();
       const abort = () => abortController.abort();
@@ -139,8 +139,8 @@ async function requestProvider(
       signal.addEventListener('abort', abort, { once: true });
       try {
         const stream = query({ prompt: input, options: {
-          cwd, env, model, systemPrompt: system, abortController, maxTurns: 1,
-          pathToClaudeCodeExecutable: resolveClaudeBinary(env), persistSession: false,
+          cwd, model, systemPrompt: system, abortController, maxTurns: 1,
+          ...claudeLaunchOptions(env, undefined, cwd), persistSession: false,
           permissionMode: 'dontAsk', tools: [], mcpServers: {}, strictMcpConfig: true,
         } });
         for await (const message of stream) {
@@ -159,7 +159,7 @@ async function requestProvider(
       const { Codex } = await import('@openai/codex-sdk');
       const extra = JSON.parse(env.CODEX_CONFIG_JSON?.trim() || '{}') ?? {};
       const client = new Codex({
-        ...codexAuthOptions(env), env,
+        env, ...codexAuthOptions(env, cwd),
         config: {
           model_provider: extra.model_provider, model_providers: extra.model_providers,
           features: { shell_tool: false }, history: { persistence: 'none' },

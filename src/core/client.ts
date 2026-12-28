@@ -1,3 +1,4 @@
+import { providerLaunch } from '../security/provider.js';
 import type { CopilotClient } from '@github/copilot-sdk';
 import { loadOptionalSdk } from './optional_sdk.js';
 import { logger } from './logger.js';
@@ -5,7 +6,7 @@ import { logger } from './logger.js';
 type CopilotSdkModule = typeof import('@github/copilot-sdk');
 
 export class CopilotClientManager {
-  constructor(private readonly env = process.env) {}
+  constructor(private readonly env = process.env, private readonly growthDir?: string) {}
 
   private client: CopilotClient | null = null;
   private clientPromise: Promise<CopilotClient> | null = null;
@@ -38,6 +39,11 @@ export class CopilotClientManager {
         // sees the model we configured.
         if (!env.COPILOT_MODEL && env.AGENT_MODEL) {
           env.COPILOT_MODEL = env.AGENT_MODEL;
+        }
+        const launch = providerLaunch('copilot', env.COPILOT_CLI_PATH, env, this.growthDir);
+        if (launch) {
+          opts.connection = sdk.RuntimeConnection.forStdio({ path: launch.command });
+          opts.env = launch.env;
         }
         const client = new sdk.CopilotClient(opts);
         await client.start();

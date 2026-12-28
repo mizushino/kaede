@@ -1,3 +1,4 @@
+import { providerLaunch } from '../security/provider.js';
 import { discordMcp } from '../mcp/bridge.js';
 import { trackAcpChild, untrackAcpChild, killProcessGroup } from './acp_children.js';
 export { killAllAcpChildren } from './acp_children.js';
@@ -129,6 +130,7 @@ function getSessionStateFilePath(subdir: string, sessionKey: string): string {
 export interface AcpSpawnConfig {
   command: string;
   args: string[];
+  growthDir?: string;
   env: Record<string, string>;
   cwd: string;
   /** Tag used in log lines. Defaults to the basename of `command`. */
@@ -201,9 +203,11 @@ export async function spawnAcpConnection(client: AcpClient, config: AcpSpawnConf
   if (write) app.onRequest(fileMethods.writeTextFile, ({ params }) => write(params));
 
   const tag = config.logTag || path.basename(config.command);
-  const child = spawn(config.command, config.args, {
+  const provider = process.env.AGENT_PROVIDER?.toLowerCase() === 'antigravity' ? 'antigravity' : 'acp';
+  const launch = providerLaunch(provider, config.command, config.env, config.growthDir);
+  const child = spawn(launch?.command ?? config.command, config.args, {
     cwd: config.cwd,
-    env: config.env,
+    env: launch?.env ?? config.env,
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: true,
   });
@@ -771,7 +775,7 @@ export async function requestAcpText(config: AcpSpawnConfig, prompt: string, mod
         result += update.content.text;
       }
     },
-  }, config);
+  }, { ...config, growthDir: config.cwd });
   try {
     const agent = active.connection.agent;
     const timeout = { cancellationSignal: signal ?? AbortSignal.timeout(90_000), stopWaitingOnCancel: true };

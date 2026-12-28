@@ -1,3 +1,4 @@
+import { providerLaunch } from '../security/provider.js';
 import { discordMcp } from '../mcp/bridge.js';
 import { workspacePath } from '../core/workspace_paths.js';
 import { createHash } from 'crypto';
@@ -44,6 +45,12 @@ export function resolveClaudeBinary(env = process.env): string | undefined {
   return undefined;
 }
 
+export function claudeLaunchOptions(env: NodeJS.ProcessEnv, override?: string, growthDir?: string) {
+  const binary = override || resolveClaudeBinary(env);
+  const launch = providerLaunch('claude', binary, env, growthDir);
+  return { env: launch?.env ?? env, pathToClaudeCodeExecutable: launch?.command ?? binary };
+}
+
 const USER_RESPONSE_TIMEOUT = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
 
 interface QueryState {
@@ -75,7 +82,6 @@ export class ClaudeCodeProvider extends BaseProvider {
 
   static async listModels(options: { workspaceDir?: string; claudeCommand?: string } = {}): Promise<ModelInfo[]> {
     const cwd = path.resolve(options.workspaceDir || process.cwd());
-    const claudeCommand = options.claudeCommand || resolveClaudeBinary();
     const abortController = new AbortController();
 
     // Streaming-input mode (empty async iterable) lets us use control requests
@@ -90,9 +96,8 @@ export class ClaudeCodeProvider extends BaseProvider {
       options: {
         abortController,
         cwd,
-        env: { ...process.env } as Record<string, string>,
+        ...claudeLaunchOptions({ ...process.env }, options.claudeCommand),
         permissionMode: 'dontAsk',
-        ...(claudeCommand ? { pathToClaudeCodeExecutable: claudeCommand } : {}),
       },
     });
 
@@ -505,15 +510,13 @@ export class ClaudeCodeProvider extends BaseProvider {
     const permissionMode = this.getPermissionMode();
     const env = this.getEnvironmentVariables();
     const sessionOptions = await this.resolveSessionOptions(workspaceDir);
-    const claudeCommand = resolveClaudeBinary();
 
     return {
       cwd: workspaceDir,
-      env,
+      ...claudeLaunchOptions(env),
       model: modelOverride,
       ...(effort ? { effort } : {}),
       permissionMode,
-      ...(claudeCommand ? { pathToClaudeCodeExecutable: claudeCommand } : {}),
       ...(process.env.CLAUDE_ARGS ? { extraArgs: this.parseExtraArgs(process.env.CLAUDE_ARGS) } : {}),
       tools: { type: 'preset', preset: 'claude_code' },
       allowedTools: this.getAllowedTools(),

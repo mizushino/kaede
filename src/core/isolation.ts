@@ -2,6 +2,7 @@ import { parseEnv } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { providerRunner } from '../security/provider.js';
 import { runtimeConfig } from './config.js';
 import { functionsPath, storageRoot } from './workspace_paths.js';
 
@@ -27,10 +28,11 @@ export function launchRestricted(entry: string, args: string[] = []): never {
   if (agent && !/^[\w-]+$/.test(agent)) throw new Error('Invalid AGENT');
   const selected = agent ? '.env.' + agent : '.env';
   const reads = [entry, process.execPath, 'src', 'dist', 'node_modules', 'tsconfig.json', 'package.json',
-    guardScript, 'templates/default', path.resolve(process.execPath, '../../lib/node_modules/npm')];
-  for (const key of ['CODEX_PATH', 'CLAUDE_COMMAND', 'ANTIGRAVITY_COMMAND', 'ACP_COMMAND']) {
+    guardScript, providerRunner, 'templates/default', path.resolve(process.execPath, '../../lib/node_modules/npm')];
+  if (env.AGENT_PROVIDER === 'antigravity') reads.push('.kaede/bin/agy');
+  for (const key of ['COPILOT_CLI_PATH', 'CODEX_PATH', 'CLAUDE_COMMAND', 'ANTIGRAVITY_COMMAND', 'ACP_COMMAND']) {
     const binary = env[key];
-    if (binary && path.isAbsolute(binary) && fs.statSync(binary, { throwIfNoEntry: false })?.isFile()) {
+    if (binary?.includes('/') && fs.statSync(binary, { throwIfNoEntry: false })?.isFile()) {
       reads.push(fs.realpathSync(binary));
     }
   }
@@ -47,14 +49,14 @@ export function launchRestricted(entry: string, args: string[] = []): never {
   const provider = env.AGENT_PROVIDER?.trim().toLowerCase() || 'copilot';
   const providers: Record<string, RegExp> = {
     codex: /^(CODEX_|OPENAI_)/, copilot: /^(COPILOT_|GITHUB_TOKEN$)/,
-    claude: /^(CLAUDE_|ANTHROPIC_)/, acp: /^ACP_/, antigravity: /^(ANTIGRAVITY_|GEMINI_)/,
+    claude: /^(CLAUDE_|ANTHROPIC_)/, acp: /^ACP_/, antigravity: /^(ANTIGRAVITY_|GEMINI_|GOOGLE_API_KEY$)/,
   };
   for (const [name, value] of Object.entries(env)) {
     if (platform.test(name) || app.test(name) || providers[provider]?.test(name) ||
         Object.hasOwn(configured, name) || (env.GROWTH_PUSH === '1' && name === 'GH_TOKEN')) scoped[name] = value;
   }
   process.execve(python, [python, '-I', '-S', guardScript, JSON.stringify({ roots, read }), process.execPath, ...launch, ...args],
-    { ...scoped, HOME: home, CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+    { ...scoped, KAEDE_RESTRICTED: '1', HOME: home, CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
       GH_CONFIG_DIR: path.join(home, '.config/gh'), TMPDIR: temp, TMP: temp, TEMP: temp });
   throw new Error('Could not apply workspace isolation');
 }
