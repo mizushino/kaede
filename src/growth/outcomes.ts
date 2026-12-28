@@ -37,6 +37,10 @@ function add(o: Outcomes, e: Experience) {
   if (!e.replyId && !e.failure) return;
   o.completed++;
   if (!e.failure) o.success++;
+  addFeedback(o, e);
+}
+
+function addFeedback(o: Outcomes, e: Experience) {
   if (e.feedback) o[e.feedback]++;
   if (e.correction) o.corrected++;
 }
@@ -88,7 +92,21 @@ export class WorkspaceImpact {
   readonly recent = empty();
   private readonly results = new Map<string, Outcomes>();
   // Deployment decisions must not count an outage or a different tool's failure.
-  private readonly related = new Map<string, Outcomes>();
+  private readonly related = new Map<string, Outcomes & { replies: number }>();
+
+  private recordOutcome(key: string, event: Experience, status: 'passed' | 'failed', includeReply: boolean) {
+    const outcome = this.related.get(key) ?? { ...empty(), replies: 0 };
+    outcome.last = Math.max(outcome.last, event.at);
+    outcome.completed++;
+    if (status === 'passed') outcome.success++;
+    // A completed function call remains observable even if Discord never
+    // delivers a reply reference. Only attributable answers can be corrected.
+    if (includeReply && event.replyId) {
+      outcome.replies++;
+      addFeedback(outcome, event);
+    }
+    this.related.set(key, outcome);
+  }
 
   observe(events: Experience[]) {
     const topics = new Set<string>();
@@ -121,17 +139,13 @@ export class WorkspaceImpact {
       add(result, event);
       this.results.set(event.revision, result);
       if (event.failure === 'provider') continue;
-      if (!event.failure) {
-        const conversation = this.related.get(event.revision) ?? empty();
-        add(conversation, event);
-        this.related.set(event.revision, conversation);
-      }
-      for (const [id, status] of Object.entries(event.functions ?? {})) {
-        if (event.failure && status !== 'failed') continue;
-        const key = event.revision + '/' + id;
-        const executed = this.related.get(key) ?? empty();
-        add(executed, status === 'failed' ? { ...event, failure: 'tool' } : event);
-        this.related.set(key, executed);
+      // Some providers return a tool error as a normal result. The function's
+      // own execution record still rules out attributing that reply elsewhere.
+      const functions = Object.entries(event.functions ?? {});
+      const toolFailed = event.failure === 'tool' || functions.some(([, status]) => status === 'failed');
+      if (!toolFailed && event.replyId) this.recordOutcome(event.revision, event, 'passed', true);
+      for (const [id, status] of functions) {
+        this.recordOutcome(event.revision + '/' + id, event, status, !toolFailed || status === 'failed');
       }
     }
   }
@@ -148,7 +162,7 @@ export class WorkspaceImpact {
     const worse = (a: number, b: number, n: number, m: number) =>
       Math.min(n, m) >= minimum && b / m - a / n >= drop - 1e-9 && b >= 4;
     return worse(old.completed - old.success, next.completed - next.success, old.completed, next.completed) ||
-      worse(old.corrected, next.corrected, old.completed, next.completed) ||
+      worse(old.corrected, next.corrected, old.replies, next.replies) ||
       worse(old.down, next.down, old.down + old.up, next.down + next.up);
   }
 

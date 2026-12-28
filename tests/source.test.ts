@@ -775,3 +775,62 @@ test('removing the owner objective releases an unfinished plan even without new 
   assert.equal(head(), prior);
   await withControl(ai, async run => assert.ok(!run.get('project')));
 });
+
+test('function failure rates count completed calls even without a linked Discord reply', () => {
+  const impact = new WorkspaceImpact();
+  const key = digest(file);
+  for (const revision of ['before', 'after']) {
+    impact.observe(Array.from({ length: 25 }, (_, i) => ({
+      revision, id: String(i), question: 'test', at: Date.now(),
+      replyId: revision === 'after' && i >= 20 ? undefined : String(i + 100),
+      functions: { [key]: revision === 'after' && i < 4 ? 'failed' as const : 'passed' as const },
+    })));
+  }
+  const { next } = impact.comparison('before', 'after', key);
+  assert.equal(next?.completed, 25);
+  assert.equal(next?.success, 21);
+  assert.equal(next?.replies, 20);
+  assert.equal(impact.regression('before', 'after', 20, .2, key), false, 'four of 25 calls failed');
+  impact.observe(['25', '26'].map(id => ({
+    revision: 'after', id, question: 'test', at: Date.now(), functions: { [key]: 'failed' as const },
+  })));
+  assert.equal(impact.regression('before', 'after', 20, .2, key), true, 'six of 27 calls failed');
+});
+
+test('a failed function cannot assign corrections or ratings to a successful function or a guide', () => {
+  const impact = new WorkspaceImpact();
+  const key = digest(file), other = digest('functions/other.ts');
+  for (const revision of ['before', 'after']) {
+    impact.observe(Array.from({ length: 20 }, (_, i) => {
+      const bad = revision === 'after' && i < 4;
+      return {
+        revision, id: String(i), question: 'test', at: Date.now(), replyId: String(i + 100),
+        // A management tool may return an error without raising a provider failure event.
+        functions: { [key]: 'passed' as const, [other]: bad ? 'failed' as const : 'passed' as const },
+        feedback: bad ? 'down' as const : 'up' as const, correction: bad ? '訂正' : undefined,
+      };
+    }));
+  }
+  const { next } = impact.comparison('before', 'after', key);
+  assert.equal(next?.success, 20);
+  assert.equal(next?.replies, 16);
+  assert.equal(next?.corrected, 0);
+  assert.equal(next?.down, 0);
+  assert.equal(impact.regression('before', 'after', 20, .2, key), false);
+  assert.equal(impact.regression('before', 'after', 20, .2), false);
+  assert.equal(impact.regression('before', 'after', 20, .2, other), true);
+});
+
+test('only attributable replies enter the denominator of the correction rate', () => {
+  const impact = new WorkspaceImpact();
+  const key = digest(file);
+  for (const revision of ['before', 'after']) {
+    impact.observe(Array.from({ length: 30 }, (_, i) => ({
+      revision, id: String(i), question: 'test', at: Date.now(), functions: { [key]: 'passed' as const },
+      replyId: i < 20 ? String(i + 100) : undefined,
+      correction: revision === 'after' && i < 4 ? '訂正' : undefined,
+    })));
+  }
+  assert.equal(impact.regression('before', 'after', 20, .2, key), true, 'four of 20 replies were corrected');
+  assert.equal(impact.regression('before', 'after', 21, .2, key), false, 'only 20 replies were observed');
+});
