@@ -7,6 +7,8 @@ import { withControl } from '../src/growth/control.js';
 import { diagnosis } from '../src/growth/health.js';
 import { createPlanner } from '../src/growth/planner.js';
 import { propose } from '../src/growth/proposal.js';
+import { priorities, reviewExploration, trackExploration, noteReversion } from '../src/growth/curiosity.js';
+import { WorkspaceImpact } from '../src/growth/outcomes.js';
 import { OpenQuestions } from '../src/growth/questions.js';
 import { defaultPolicy, growthPolicy, validateGrowthEdit, validateGrowthMaterials, loadExercises, loadVocabulary, loadInterests } from '../src/growth/materials.js';
 import { research } from '../src/growth/project.js';
@@ -370,4 +372,109 @@ test('workspace priorities and reuse preferences are bounded, editable and indep
     assert.throws(() => validateGrowthEdit('growth/interests.json', JSON.stringify(invalid)));
     assert.deepEqual(growthPolicy(env), defaultPolicy);
   }
+});
+
+test('only observed benefits change exploration order, with rotation, cooldown and rollback', async t => {
+  const { env, write } = fixture(t);
+  write('interests.json', { exploration: ['documentation', 'combine', 'coverage'], cooldownDays: 21,
+    review: { days: 2, metric: 'accuracy', minSamples: 5 } });
+  const now = Date.now(), day = 86_400_000;
+  const impact = new WorkspaceImpact();
+  for (const revision of ['before', 'after']) {
+    impact.observe(Array.from({ length: 5 }, (_, i) => ({
+      id: String(i), question: 'private' + i, at: now, replyId: 'reply' + i, revision,
+      correction: revision === 'before' && i < 3 ? 'correction' : undefined,
+    })));
+  }
+  const recent = { completed: 10, success: 10, up: 0, down: 0, corrected: 0, last: now };
+  await withControl(env, async run => {
+    trackExploration(run, env, now, 'coverage', undefined, 'after');
+    assert.equal(priorities(run, now).benefit('coverage'), 0);
+    reviewExploration(run, env, impact, 'before', 'after', now);
+    reviewExploration(run, env, impact, 'before', 'after', now + day);
+    assert.equal(priorities(run, now + day).benefit('coverage'), 0);
+  });
+  await withControl(env, async run => {
+    const when = now + 2 * day;
+    reviewExploration(run, env, impact, 'before', 'after', when);
+    reviewExploration(run, env, impact, 'before', 'after', when + day);
+    assert.equal(priorities(run, when).benefit('coverage'), 1, 'a deployment is credited once');
+    const tasks = [0, 1, 2].map(i => weeklyGoal(run, env, recent, when + i * week).task);
+    assert.deepEqual(tasks, ['coverage', 'documentation', 'combine']);
+    noteReversion(run, env, 'after', when + 2 * week);
+    assert.equal(priorities(run, when + 3 * week).benefit('coverage'), 0);
+    assert.equal(priorities(run, when + 3 * week).available('coverage'), false);
+    assert.equal(priorities(run, when + 5 * week).available('coverage'), true);
+    assert.doesNotMatch(run.get('explorations')!, /private|correction/);
+  });
+});
+
+test('paused interests and maintenance yield to new choices and never delay an owner goal', async t => {
+  const { env, write } = fixture(t);
+  const now = Date.now(), recent = { completed: 0, success: 0, up: 0, down: 0, corrected: 0, last: now };
+  write('interests.json', { interests: [{ topic: 'private interest', priority: 9 }], exploration: ['combine'], cooldownDays: 28 });
+  await withControl(env, async run => {
+    assert.equal(weeklyGoal(run, env, recent, now).task, 'interest');
+    trackExploration(run, env, now, 'interest');
+    assert.equal(weeklyGoal(run, env, recent, now + week).task, 'combine');
+    trackExploration(run, env, now + week, 'combine');
+    assert.equal(weeklyGoal(run, env, recent, now + 2 * week).task, 'rest');
+    assert.equal(weeklyGoal(run, { ...env, GROWTH_OBJECTIVES: 'owner' }, recent, now + 2 * week).task, 'owner');
+    assert.equal(weeklyGoal(run, env, recent, now + 4 * week).task, 'interest');
+    assert.doesNotMatch(run.get('explorations')!, /private interest/);
+  });
+});
+
+test('unsuccessful tools, residual provider failures and adverse review metrics cannot resolve issues', async t => {
+  const { env, write } = fixture(t);
+  const now = Date.now();
+  await withControl(env, async run => {
+    for (const topic of ['capability', 'recovery', 'evidence'] as const) {
+      const impact = new WorkspaceImpact();
+      const revision = 'after-' + topic;
+      const file = topic === 'capability' ? 'example-function' : undefined;
+      write('interests.json', { review: { metric: topic === 'evidence' ? 'usefulness' : 'balanced' } });
+      for (const current of [false, true]) {
+        impact.observe(Array.from({ length: 20 }, (_, i) => ({
+          revision: current ? revision : 'before', id: String(i), replyId: 'r' + i,
+          at: now + Number(current), question: String(i),
+          feedback: current && topic === 'evidence' ? 'down' as const : i < 3 ? undefined : 'up' as const,
+          answer: !current && i < 3 ? { capability: '未対応', recovery: '回答できません', evidence: '未確認' }[topic] : '完了',
+          functions: current && file ? { [file]: 'failed' as const } : undefined,
+        })));
+      }
+      if (topic === 'recovery') impact.observe([{
+        id: 'late', question: 'later', failure: 'provider', at: now + 5, revision,
+      }]);
+      trackExploration(run, env, now, 'accuracy', topic, revision);
+      reviewExploration(run, env, impact, 'before', revision, now, file);
+      reviewExploration(run, env, impact, 'before', revision, now + week, file);
+      assert.equal(priorities(run, now + week).benefit('issue/' + topic), 0);
+      assert.equal(run.get('resolvedQuestions'), undefined);
+    }
+  });
+});
+
+test('a previously effective issue moves up the ranking, and can cool down after no proposal', async t => {
+  const { env } = fixture(t);
+  const impact = new WorkspaceImpact(), now = Date.now();
+  for (const revision of ['before', 'after']) {
+    impact.observe(Array.from({ length: 10 }, (_, i) => ({
+      at: now, revision, id: String(i), question: 'case' + i, replyId: String(i),
+      answer: i < (revision === 'before' ? 2 : 1) ? '未確認' : '回答',
+      correction: i === 5 && revision === 'before' ? '訂正' : undefined,
+    })));
+  }
+  await withControl(env, async run => {
+    trackExploration(run, env, now, 'accuracy', 'evidence', 'after');
+    reviewExploration(run, env, impact, 'before', 'after', now);
+    const score = () => impact.questions.ranked(defaultPolicy, run, now + week).find(q => q.topic === 'evidence')!;
+    const initial = score().score;
+    reviewExploration(run, env, impact, 'before', 'after', now + week);
+    assert.equal(score().score, initial + 1);
+    assert.equal(run.get('resolvedQuestions'), undefined, 'less frequent is still unresolved');
+    trackExploration(run, env, now + week, 'accuracy', 'evidence');
+    assert.equal(score().paused, true);
+    assert.equal(score().score, initial);
+  });
 });

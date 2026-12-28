@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { control, type Control } from './control.js';
 import type { Evidence } from './model.js';
 import { explorationTasks, loadGrowthPreferences, loadInterests } from './materials.js';
+import { priorities } from './curiosity.js';
 import { curiosityEnabled } from './runner.js';
 import type { Outcomes } from './outcomes.js';
 
@@ -16,6 +17,7 @@ const targets = {
   combine: '既存の機能を組み合わせて手間を減らす',
   owner: '管理者の目標を優先する',
   interest: 'ワークスペースで選んだ関心事を調べる',
+  rest: '探索の休止期間を待つ',
 };
 export type Task = keyof typeof targets;
 export const actions = {
@@ -87,7 +89,7 @@ function rates(o: Outcomes) {
 }
 type Weekly = {
   start: number; task: Task; focus: keyof ReturnType<typeof rates>; baseline: number | null;
-  owner: string; interest?: string; round?: Task[];
+  owner: string; interest?: string; round?: Task[]; interestRound?: string[];
 };
 
 // A topic is workspace data. Persist only its hash and never interpolate
@@ -120,31 +122,36 @@ export function weeklyGoal(run: Control, env: NodeJS.ProcessEnv, o: Outcomes, no
     const priority = owner !== digest('') ? 'owner' : current[focus] ? focus : undefined;
     const settings = !priority && curiosityEnabled(env)
       ? loadGrowthPreferences(env) : undefined;
-    // Alternate personal interests and maintenance so neither can starve
-    // the other. Rotate the priority-sorted topics without storing any text.
-    const choices = previous?.task === 'interest' ? [] : settings?.interests ?? [];
+    const history = priorities(run, now);
+    const explore = (settings?.exploration ?? explorationTasks).filter(t => history.available(t));
+    // Reorder within a round, never at the expense of an unexplored topic.
+    const choices = (settings?.interests ?? []).map(item => ({ id: digest(item.topic), priority: item.priority }))
+      .filter(c => history.available(c.id));
+    let interests = previous?.interestRound ?? [];
+    if (choices.length && choices.every(c => interests.includes(c.id))) interests = [];
     const lastTopic = choices.length ? run.get('lastInterest') : undefined;
-    const index = choices.findIndex(item => digest(item.topic) === lastTopic);
-    const choice = choices[index + 1] ?? choices[0];
+    const rank = (c: typeof choices[number]) => c.priority + history.benefit(c.id) * 2;
+    const choice = previous?.task === 'interest' && explore.length ? undefined :
+      choices.filter(c => !interests.includes(c.id)).sort((a,b) => rank(b) - rank(a))[0];
+    if (choice) interests = [...interests.filter(id => choices.some(c => c.id === id)), choice.id];
     let task: Task | undefined = choice ? 'interest' : priority;
     let round = previous?.round ?? [];
-    if (!task) {
-      // Count a selection even if no trial runs. Give every enabled task
-      // one turn per round, using trial counts only to order those turns.
-      const explore = settings?.exploration ?? explorationTasks;
+    if (!task && explore.length) {
       const last = round.at(-1) ?? previous?.task;
       if (explore.every(t => round.includes(t))) round = [];
-      const remaining = explore.filter(t => !round.includes(t) && (explore.length === 1 || t !== last));
+      const remaining = explore.filter(t => !round.includes(t));
       if (remaining.length > 1) {
         const counts = run.db.prepare('SELECT task, count(*) AS n FROM attempts GROUP BY task').all();
         const count = (t: Task) => Number(counts.find(c => c.task === t)?.n || 0);
-        remaining.sort((a, b) => count(a) - count(b));
+        remaining.sort((a,b) => history.benefit(b) - history.benefit(a) ||
+          Number(a === last) - Number(b === last) || count(a) - count(b));
       }
       task = remaining[0];
       round = [...round, task];
     }
+    task ??= 'rest';
     goal = { start: now, task, focus, baseline: current[focus], owner, round,
-      interest: choice ? digest(choice.topic) : undefined };
+      interest: choice?.id, interestRound: interests };
     if (goal.interest && goal.interest !== lastTopic) run.set('lastInterest', goal.interest);
     run.set('goal', JSON.stringify(goal));
     if (run.get('objective') !== targets[task]) run.set('objective', targets[task]);

@@ -142,6 +142,7 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
       return header + '開発計画を継続中';
     }
     if (!curiosityEnabled(env)) return header + '新たな改善課題なし';
+    if (goal.task === 'rest') return header + '探索候補は休止期間中です。';
     const last = Number(run.get('explored'));
     if (now - last < week) return header + '次の自主探索まで待機中';
     const result = await evolveSource(env, evidence, {
