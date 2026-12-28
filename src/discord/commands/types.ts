@@ -1,5 +1,5 @@
-import type { ChatInputCommandInteraction } from 'discord.js';
-import type { Agent } from '../../core/bot.js';
+import type { AutocompleteInteraction, ChatInputCommandInteraction } from 'discord.js';
+import type { Agent, SessionScope } from '../../core/bot.js';
 import type { RequestCounter } from '../../core/counter.js';
 import type { Scheduler } from '../../core/scheduler.js';
 import type { FunctionService } from '../../core/function_service.js';
@@ -11,11 +11,12 @@ export interface Commands {
   responseFilter: ResponseFilter;
   promptLoader: PromptLoader;
   functions: FunctionService;
-  scheduler: Scheduler;
+  scheduler?: Scheduler;
   counter: RequestCounter;
   model: string;
   providerType: string;
   models(): Promise<ModelListing>;
+  sessionScope(interaction: AutocompleteInteraction | ChatInputCommandInteraction): SessionScope | 'personal';
   current(interaction: ChatInputCommandInteraction): Agent | undefined;
   agent(interaction: ChatInputCommandInteraction): Promise<Agent>;
   clear(interaction: ChatInputCommandInteraction): Promise<unknown>;

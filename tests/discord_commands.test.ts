@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { AutocompleteInteraction, ChatInputCommandInteraction, Message } from 'discord.js';
+import { MessageFlags } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
 import { allowed, complete, definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
@@ -68,6 +69,52 @@ test('admin authorization is enforced before execution and autocomplete even wit
   assert.equal(allowed(interaction('restart','100')),false);
 });
 
+test('session changes respect the actual scope and show it privately, including after membership changes', async t => {
+  fixture(t);
+  const exercise = async (scope: ReturnType<Commands['sessionScope']>, id: string, manage: boolean, expected: boolean) => {
+    let active: ReturnType<Commands['sessionScope']> = 'personal';
+    const seen: string[] = [];
+    const ctx = {
+      sessionScope: () => active,
+      clear: async () => { seen.push('clear'); },
+      agent: async () => ({ setModel: async (model: string) => { seen.push(model); } }),
+      models: async () => ({ models: [{ id: 'new', autocompleteLabel: 'new' }] }),
+    } as unknown as Commands;
+    const target = { personal: /個人セッション/, channel: /チャンネルの共有/, server: /サーバー全体の共有/ }[scope];
+    for (const commandName of ['clear', 'model']) {
+      active = 'personal';
+      let result = '';
+      const i = {
+        commandName, user: { id }, memberPermissions: { has: () => manage },
+        options: { getSubcommand: () => 'set', getString: (name: string) => name === 'model_id' ? 'new' : '', getFocused: () => '' },
+        async deferReply({ flags }: { flags: number }) {
+          assert.equal(flags, MessageFlags.Ephemeral);
+          active = scope;
+        },
+        async editReply(text: string) { result = text; },
+      };
+      await dispatch(ctx, i as unknown as ChatInputCommandInteraction);
+      assert.match(result, target);
+      assert.equal(result.includes('権限が必要'), !expected);
+      if (commandName === 'model') {
+        let options: unknown;
+        await complete(ctx, { ...i, respond: async (choices: unknown) => { options = choices; } } as unknown as AutocompleteInteraction);
+        assert.deepEqual(options, expected ? [{ name: 'new', value: 'new' }] : []);
+      }
+    }
+    assert.deepEqual(seen, expected ? ['clear', 'new'] : []);
+  };
+  await exercise('personal', '999', false, true);
+  for (const scope of ['channel', 'server'] as const) {
+    await exercise(scope, '123', false, true);
+    await exercise(scope, '999', true, false);
+  }
+  delete process.env.BOT_ADMIN_IDS;
+  await exercise('server', '999', true, false);
+  await exercise('channel', '999', true, true);
+  await exercise('channel', '999', false, false);
+});
+
 test('text watch is standalone, admin-only, and never accepts bots or webhooks', async t => {
   const filter = new ResponseFilter(fixture(t));
   const message = (content: string, id='123', bot=false, webhookId?:string) => ({
@@ -89,9 +136,10 @@ test('ignored messages never reach the agent, downloads or learning store', asyn
   let calls = 0;
   const seen = new Set<string>();
   const ctx = {
-    filter, duplicate(id:string) { if (seen.has(id)) return true; seen.add(id); return false; },
+    filter, model:'test', temp:'', download:async () => assert.fail('unexpected download'),
+    duplicate(id:string) { if (seen.has(id)) return true; seen.add(id); return false; },
     agent: async () => ({processMessage:async () => {calls++;}}),
-  } as MessageContext;
+  } as unknown as MessageContext;
   const message = {id:'1',author:{id:'123'},content:'hello', client:{user:{id:'1'}},
     channel:{id:'1'},channelId:'1', attachments:new Map()} as unknown as Message;
   for (const extra of [{author:{bot:true}},{webhookId:'7'},{system:true},{interactionMetadata:{}}]) {

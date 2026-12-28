@@ -51,6 +51,7 @@ export class DiscordBot extends Bot {
     return {
       responseFilter: this.responseFilter, promptLoader: this.promptLoader, functions: this.functions,
       scheduler: this.scheduler, counter: this.counter, providerType: this.providerType, model: this.model,
+      sessionScope: i => !i.guildId || this.growth?.forChannel(i.channelId).session(i.user.id) ? 'personal' : this.sessionScope,
       learning: !!this.growth, growth: i => handleGrowthCommand(i, this.growth, this.resetGrowthSession),
       agent: i => this.getOrCreateAgent(i.channelId, i.guildId ?? undefined, i.user.id),
       current: i => this.sessions.get(this.resolveSessionKey(i.channelId, i.guildId ?? undefined, i.user.id)),

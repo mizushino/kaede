@@ -4,6 +4,7 @@ import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } 
 import { canManageChannel, isAdmin } from '../../security/admin.js';
 import { growthCommand } from '../growth.js';
 import type { Commands } from './types.js';
+import { canChangeSession } from './session.js';
 import * as clear from './clear.js';
 import * as watch from './watch.js';
 import * as stats from './stats.js';
@@ -56,6 +57,7 @@ export async function complete(ctx: Commands, i: AutocompleteInteraction) {
   const choices: {name: string; value: string}[] = [];
   switch (i.commandName) {
     case 'model':
+      if (!canChangeSession(ctx.sessionScope(i), i)) return i.respond([]);
       for (const m of (await ctx.models()).models) choices.push({ name: m.autocompleteLabel, value: m.id });
       break;
     case 'restart':

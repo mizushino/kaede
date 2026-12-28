@@ -1,5 +1,6 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import type { Commands } from './types.js';
+import { changeSession } from './session.js';
 
 export const command = new SlashCommandBuilder()
   .setName('model')
@@ -10,7 +11,7 @@ export const command = new SlashCommandBuilder()
     sub.setName('list').setDescription('List available models'))
   .addSubcommand(sub =>
     sub.setName('set')
-      .setDescription('Switch to a different model')
+      .setDescription('個人または共有のモデルを変更します。共有分の操作には管理権限が必要です。')
       .addStringOption(opt =>
         opt.setName('model_id').setDescription('Model ID').setRequired(true).setAutocomplete(true))
       .addStringOption(opt =>
@@ -35,13 +36,14 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
     const current = agent.reasoningEffort ? ` (reasoning: ${agent.reasoningEffort})` : '';
     await interaction.editReply({ content: `Current model: \`${agent.model}\`${current}` });
   } else if (sub === 'set') {
-    await interaction.deferReply();
     const modelId = interaction.options.getString('model_id', true);
     const effort = (interaction.options.getString('effort') ?? '') as 'low' | 'medium' | 'high' | 'xhigh' | '';
-    const agent = await ctx.agent(interaction);
-    await agent.setModel(modelId, effort);
-    const effortNote = effort ? ` / reasoning: \`${effort}\`` : '';
-    await interaction.editReply(`✅ Switched model to \`${modelId}\`${effortNote}`);
+    await changeSession(ctx, interaction, async target => {
+      const agent = await ctx.agent(interaction);
+      await agent.setModel(modelId, effort);
+      const effortNote = effort ? '（推論レベル ' + effort + '）' : '';
+      return '✅ ' + target + 'のモデルを `' + modelId + '` に変更しました。' + effortNote;
+    });
   }
 }
 

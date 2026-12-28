@@ -1,0 +1,28 @@
+import { MessageFlags, PermissionFlagsBits, type ChatInputCommandInteraction, type AutocompleteInteraction } from 'discord.js';
+import { canManageChannel, isAdmin } from '../../security/admin.js';
+import type { Commands } from './types.js';
+
+const targets = {
+  personal: 'あなたの個人セッション',
+  channel: 'このチャンネルの共有セッション',
+  server: 'このサーバー全体の共有セッション',
+};
+
+export function canChangeSession(scope: keyof typeof targets, i: ChatInputCommandInteraction | AutocompleteInteraction) {
+  if (scope === 'personal') return true;
+  if (scope === 'channel') return canManageChannel(i.user.id, !!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels));
+  return isAdmin(i.user.id);
+}
+
+export async function changeSession(ctx: Commands, i: ChatInputCommandInteraction, change: (target: string) => Promise<string>) {
+  await i.deferReply({ flags: MessageFlags.Ephemeral });
+  // Resolve membership after the Discord round trip, just before accessing the session.
+  const scope = ctx.sessionScope(i);
+  const target = targets[scope];
+  if (!canChangeSession(scope, i)) {
+    const required = scope === 'server' || process.env.BOT_ADMIN_IDS?.trim() ? 'Bot 管理者' : 'チャンネル管理';
+    await i.editReply(target + 'の変更には' + required + 'の権限が必要です。');
+    return;
+  }
+  await i.editReply(await change(target));
+}
