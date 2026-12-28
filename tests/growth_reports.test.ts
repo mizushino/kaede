@@ -195,7 +195,7 @@ test('all retained days remain live for late ratings and deletion, and old diary
   const cycle = () => growthCycle(env, loadGrowthConfig(env), channels);
   store.record('3', '1', '古い質問');
   store.reply('3', '1', '10', '回答');
-  const file = path.join(env.CONFIG_DIR, 'growth/1/2/3.json');
+  const file = path.join(env.CONFIG_DIR, 'memory/1/2/3.json');
   const profile = JSON.parse(fs.readFileSync(file, 'utf8'));
   profile.events[0].at = Date.UTC(2020, 0, 1);
   fs.writeFileSync(file, JSON.stringify(profile));

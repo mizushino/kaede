@@ -14,7 +14,7 @@ function setup(t: TestContext, planner: Planner = createPlanner({ GROWTH_REFLECT
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const open = (bot = '1', channel = '2') => new GrowthStore(dir, bot, channel, planner);
   const store = open();
-  return { store, open, file: path.join(dir, 'growth/1/2/3.json') };
+  return { store, open, file: path.join(dir, 'memory/1/2/3.json') };
 }
 
 test('automatic enrollment, corrections, adoption and retrieval survive restart and stay scoped', async t => {
@@ -166,7 +166,7 @@ test('all recorded channels are discovered after restart and reflected independe
   a.record('3', '102', '違う、降水確率も教えて', '111');
   a.reply('3', '102', '112', '降水確率は30%です');
   assert.match(b.status('3'), /まだ学習データがありません/);
-  assert.equal(fs.existsSync(path.join(dir, 'growth/1/20')), false);
+  assert.equal(fs.existsSync(path.join(dir, 'memory/1/20')), false);
   b.record('3', '202', 'ニュース')!.failure('tool');
   assert.notEqual(a.session('3'), b.session('3'));
   b.reply('3', '202', '222', '未確認です');
@@ -482,25 +482,6 @@ test('a repeated false calculation cannot become a reusable lesson',async t=>{
   }
 });
 
-test('managed bots use memory while migrations preserve existing channel profiles', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-enrollment-'));
-  const old = process.env;
-  t.after(() => {
-    process.env = old;
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  const planner = createPlanner({GROWTH_REFLECT_WITH_AI:'0'});
-  const channel = () => new GrowthChannels(dir, '1', planner).forChannel('2');
-  process.env = {...old, KAEDE_MANAGED:'1'};
-  channel().record('3','1','依頼');
-  const session = channel().session('3');
-  assert.ok(session);
-  assert.ok(fs.existsSync(path.join(dir, 'memory/1/2/3.json')));
-  fs.renameSync(path.join(dir, 'memory'),path.join(dir, 'growth'));
-  assert.equal(channel().session('3'),session);
-  assert.ok(!fs.existsSync(path.join(dir, 'memory')));
-});
-
 test('withdrawn ratings do not survive as active retries and re-adding resumes only the failed consumer', async t => {
   const { store, file } = setup(t, async () => null);
   const dir = path.resolve(path.dirname(file), '../../..');
@@ -547,22 +528,6 @@ test('a changed rating between consumers and a late re-addition cannot be lost t
   assert.equal(next.deliveries.prepare('issues').down, 1);
   store.forget('3');
   assert.equal(next.deliveries.prepare('issues').down, 0);
-});
-
-test('older profiles with withdrawn downvotes are repaired even when the affected consumer is disabled', async t => {
-  const { store, file } = setup(t, async () => null);
-  const dir = path.resolve(path.dirname(file), '../../..');
-  store.record('3', '1', '質問');
-  store.reply('3', '1', '10', '回答');
-  await store.nightly();
-  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  saved.events[0].counted.down = true;
-  saved.events[0].pendingDelivery = { issues: { requests: 0, failures: 0, down: 1, corrections: 0 } };
-  fs.writeFileSync(file, JSON.stringify(saved));
-  await store.nightly();
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].pendingDelivery, undefined);
-  const next = await new GrowthChannels(dir, '1', async () => null).nightly(['issues']);
-  assert.equal(next.deliveries.totals.issues.down, 0);
 });
 
 test('nightly waits for replies without blocking other events, and revisits a late answer exactly once', async t => {
@@ -630,31 +595,10 @@ test('late failure invalidates an early adoption and reopens its source for refl
   assert.deepEqual(seen, [undefined, 'provider']);
 });
 
-test('an old approval queue is re-planned from current evidence once without requiring a new user action', async t => {
-  const { store, file, open } = setup(t);
-  store.record('3', '1', '今後は天気に傘の説明を');
-  store.reply('3', '1', '2', 'わかりました');
-  const profile = JSON.parse(fs.readFileSync(file, 'utf8'));
-  profile.aiOrigin = 'old-provider';
-  profile.events[0].reviewed = true;
-  profile.pending = { source: '1', lesson: '古い提案' };
-  profile.pinned = ['1'];
-  fs.writeFileSync(file, JSON.stringify(profile));
-  await open().nightly();
-  await open().nightly();
-  const migrated = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.equal(migrated.skills.length, 1);
-  assert.match(migrated.skills[0].lesson, /傘の説明/);
-  assert.doesNotMatch(JSON.stringify(migrated), /old-provider|古い提案|pinned|aiOrigin/);
-  assert.equal(migrated.pending, undefined);
-  assert.equal(migrated.reports.length, 1);
-});
-
 test('an endpoint rejecting a large request receives the complete smaller groups without dropping or duplicating text', async t => {
   const { store, file } = setup(t);
   const env = { CONFIG_DIR: path.resolve(path.dirname(file), '../../..'),
-    GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'test', GROWTH_MAX_AI_CALLS: '0',
-    GROWTH_MAX_INPUT_BYTES: '0', GROWTH_MAX_TOKENS: '0', GROWTH_OUTPUT_RESERVE: '0', GROWTH_MAX_COST_USD: '0' };
+    GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'test' };
   const ai = new GrowthStore(env.CONFIG_DIR, '1', '2', createPlanner(env));
   const questions = Array.from({length: 5}, (_, i) => '長い質問'.repeat(120) + i);
   for (const [i, q] of questions.entries()) store.record('3', String(i), q);

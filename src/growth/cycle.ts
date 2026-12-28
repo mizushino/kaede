@@ -45,7 +45,7 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
     run.remaining();
     const now = Date.now();
     const date = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone }).format(now);
-    saveConversations(run, impact, now);
+    saveConversations(run, impact);
     const lines = [report];
     if (run.get('checked') !== date && run.remaining() > 6000) {
       const warnings = (await diagnosis(env)).split('\n').filter(line => line.startsWith('⚠️'));

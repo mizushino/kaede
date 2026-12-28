@@ -13,10 +13,9 @@ function fixture(t: TestContext) {
   return { CONFIG_DIR: dir, GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'mock' };
 }
 
-test('rollback blocks outlive the 200 entry history and import retained pre-upgrade reversions', async t => {
+test('rollback blocks outlive the 200 entry history', async t => {
   const env = fixture(t);
   await withControl(env, async run => {
-    run.db.exec('DROP TRIGGER remember_reverted; DROP TABLE reverted');
     remember('old', 'prior', 'owner', 'reverted');
   });
   await withControl(env, async run => {

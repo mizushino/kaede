@@ -202,19 +202,18 @@ function pruneDelivery(event: Experience, kind: Consumer) {
 
 // A rating counts once per answer. Reinstating it may resume only consumers
 // that never completed their work, even after a restart.
-export function syncPendingRating(event: Experience) {
+export function syncPendingRating(event: Experience): void {
   if (event.feedback === 'down') {
-    if (!event.counted?.suspendedDown) return false;
+    if (!event.counted?.suspendedDown) return;
     for (const kind of consumers) {
       if (!event.counted.suspendedDown.includes(kind)) continue;
       event.pendingDelivery ??= {};
       (event.pendingDelivery[kind] ??= counters()).down = 1;
     }
     delete event.counted.suspendedDown;
-    return true;
+    return;
   }
-  if (!event.pendingDelivery) return false;
-  let changed = false;
+  if (!event.pendingDelivery) return;
   for (const kind of consumers) {
     const pending = event.pendingDelivery?.[kind];
     if (!pending?.down) continue;
@@ -223,9 +222,7 @@ export function syncPendingRating(event: Experience) {
     (counted.suspendedDown ??= []).push(kind);
     pending.down = 0;
     pruneDelivery(event, kind);
-    changed = true;
   }
-  return changed;
 }
 
 type Update = (apply: (current: Experience[]) => boolean) => void;

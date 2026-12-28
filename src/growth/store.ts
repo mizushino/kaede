@@ -8,12 +8,6 @@ import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
 import { execute, normalize, excerpt, previewSchema, recall, replay, sensitive, skillStates, usable, type Experience, type Planner, type Proposal, type Skill } from './skills.js';
 
-// A migrated bot keeps its existing channel profiles in place.
-function memoryRoot(configDir: string) {
-  const legacy = path.join(configDir, 'growth');
-  return process.env.KAEDE_MANAGED === '1' && !fs.existsSync(legacy) ? path.join(configDir, 'memory') : legacy;
-}
-
 const REPLY_GRACE_MS = 5 * 60_000;
 type Evaluation = ReturnType<typeof replay>;
 type Report = {
@@ -161,7 +155,7 @@ export class GrowthStore {
     private readonly revision?: () => string | undefined,
   ) {
     if (![botId, channelId].every(id => /^\d+$/.test(id))) throw new Error('Invalid growth scope');
-    this.dir = path.join(memoryRoot(configDir), botId, channelId);
+    this.dir = path.join(configDir, 'memory', botId, channelId);
   }
 
   private file(user: string): string {
@@ -169,31 +163,14 @@ export class GrowthStore {
     return storageRoot(path.join(this.dir, user + '.json'), true);
   }
 
-  private load(user: string) {
+  private read(user: string): Profile | undefined {
     const file = this.file(user);
     if (!fs.existsSync(file)) return;
     const p = JSON.parse(fs.readFileSync(file, 'utf8')) as Profile;
     if (!p || typeof p.session !== 'string' || !Array.isArray(p.skills) || !Array.isArray(p.reports) || !Array.isArray(p.events)) {
       throw new TypeError('Invalid growth profile');
     }
-    // Old approval queues must never block automatic reflection. Re-plan
-    // from current evidence rather than blindly trusting a stale draft.
-    let dirty = false;
-    const legacy = p as Profile & { pending?: Skill; aiOrigin?: string; pinned?: string[] };
-    if (legacy.pending || 'aiOrigin' in legacy || 'pinned' in legacy) {
-      const source = legacy.pending && p.events.find(e => e.id === legacy.pending!.source);
-      if (source) source.reviewed = false;
-      delete legacy.pending;
-      delete legacy.aiOrigin;
-      delete legacy.pinned;
-      dirty = true;
-    }
-    for (const event of p.events) if (syncPendingRating(event)) dirty = true;
-    return { profile: p, dirty };
-  }
-
-  private read(user: string): Profile | undefined {
-    return this.load(user)?.profile;
+    return p;
   }
 
   private save(user: string, p: Profile, mirror = true) {
@@ -481,11 +458,10 @@ export class GrowthStore {
     for (const { store, user, reflectionFailed } of profiles) {
       control()?.remaining();
       try {
-        const loaded = store.load(user);
-        if (!loaded) { existing--; continue; }
-        const p = loaded.profile;
+        const p = store.read(user);
+        if (!p) { existing--; continue; }
         const fresh = deliveries.collect(p.events);
-        if (loaded.dirty || Object.values(fresh).some(Boolean)) store.save(user, p, false);
+        if (Object.values(fresh).some(Boolean)) store.save(user, p, false);
         addEvidence(metrics, fresh);
         impact?.observe(p.events);
         deliveries.register(p.events, apply => {
@@ -512,7 +488,7 @@ export class GrowthChannels {
     private readonly revision?: () => string | undefined,
   ) {
     if (!/^\d+$/.test(botId)) throw new Error('Invalid bot ID');
-    this.root = path.join(memoryRoot(configDir), botId);
+    this.root = path.join(configDir, 'memory', botId);
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
   }
 

@@ -55,7 +55,7 @@ test('automatic learning routes complete replies and ratings to the right user a
     return { id: String(++id) };
   };
   await assert.rejects(send(user.id, '途中'.repeat(1100)), /failed to send/);
-  const file = path.join(dir, 'growth/1/20/2.json');
+  const file = path.join(dir, 'memory/1/20/2.json');
   const [record] = JSON.parse(fs.readFileSync(file, 'utf8')).events;
   assert.equal(record.question, question);
   assert.equal(record.answer, content);
@@ -98,7 +98,7 @@ test('GROWTH always uses private sessions, including commands before the first s
   const store = channels.forChannel('10');
   store.record('2', '1', 'https://example.com');
   assert.equal(key(), initial);
-  assert.equal(fs.existsSync(path.join(dir, 'growth/1/10/2.json')), false);
+  assert.equal(fs.existsSync(path.join(dir, 'memory/1/10/2.json')), false);
   store.record('2', '2', '今日の献立');
   assert.equal(key(), initial);
   store.forget('2');

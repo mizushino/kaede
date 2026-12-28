@@ -4,19 +4,8 @@ import { chatCounts, type Counts, type WorkspaceImpact } from './outcomes.js';
 type Days = Record<string, Counts>;
 const read = (run: Control): Days => JSON.parse(run.get('conversations') || '{}');
 
-export function saveConversations(run: Control, impact: WorkspaceImpact, now: number) {
-  // Preserve historical aggregates from before automatic learning. Older
-  // releases discarded their underlying events, so those rows cannot be
-  // rebuilt. All days with retained conversations remain live indefinitely.
-  if (run.get('legacyConversations') === undefined) {
-    const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone });
-    const cutoff = dates.format(now - 30 * 86_400_000).replaceAll('-', '');
-    const frozen = Object.entries(read(run)).filter(([date]) =>
-      date <= cutoff && !impact.conversations.has(Number(date)));
-    run.set('legacyConversations', JSON.stringify(Object.fromEntries(frozen)));
-  }
-  const legacy = JSON.parse(run.get('legacyConversations')!);
-  run.set('conversations', JSON.stringify({ ...legacy, ...Object.fromEntries(impact.conversations) }));
+export function saveConversations(run: Control, impact: WorkspaceImpact) {
+  run.set('conversations', JSON.stringify(Object.fromEntries(impact.conversations)));
 }
 
 export function sum(rows: Counts[]) {

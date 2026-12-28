@@ -141,7 +141,7 @@ test('automatic learning starts before session routing and attachment downloads 
   finish.resolve();
   await Promise.all([first, second]);
   assert.deepEqual(seen, ['質問', '次の質問']);
-  const profile = JSON.parse(fs.readFileSync(path.join(root, 'growth/1/2/3.json'), 'utf8'));
+  const profile = JSON.parse(fs.readFileSync(path.join(root, 'memory/1/2/3.json'), 'utf8'));
   assert.deepEqual(sessions, [profile.session, profile.session]);
   assert.deepEqual(profile.events.map((e: {id:string}) => e.id), ['11','12']);
   assert.equal(fs.readdirSync(root).some(name => name.startsWith('kaede-incoming-')), false);
