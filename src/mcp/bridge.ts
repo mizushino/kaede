@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } from '../core/tool_features.js';
 
@@ -16,7 +16,7 @@ export async function serveTools(invoke: Invoke) {
   const server = createServer(async (req, res) => {
     const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     const session = token && sessions.get(token);
-    if (!session || req.method !== 'POST' || req.url !== '/') {
+    if (!token || !session || req.method !== 'POST' || req.url !== '/') {
       res.writeHead(403).end();
       return;
     }
@@ -28,8 +28,17 @@ export async function serveTools(invoke: Invoke) {
         if (size > 1024 * 1024) throw new Error('Request too large');
         chunks.push(chunk);
       }
+      // A conversation may have closed while the proxy uploaded its arguments.
+      if (sessions.get(token) !== session) {
+        res.writeHead(403).end();
+        return;
+      }
       const call = request.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       const result = await invoke(call.name, call.arguments, session);
+      if (sessions.get(token) !== session) {
+        res.writeHead(403).end();
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     } catch {
       res.writeHead(400).end('Invalid or failed tool call');
@@ -59,7 +68,7 @@ export function discordMcp(session: string) {
     sessions.set(token, session);
   }
   const ts = import.meta.url.endsWith('.ts');
-  const script = path.resolve(ts ? 'src/mcp/server.ts' : 'dist/mcp/server.js');
+  const script = fileURLToPath(new URL(ts ? './server.ts' : './server.js', import.meta.url));
   return {
     command: process.execPath,
     args: [...(ts ? ['--import', import.meta.resolve('tsx')] : []), script, '--bridge'],
