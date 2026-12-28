@@ -10,7 +10,7 @@ Kaede は Discord のチャンネルやフォーラムのスレッドで使え�
 | Discord から操作する | [スラッシュコマンド](#スラッシュコマンド) · [自分の学習を管理する](#自分の学習を管理する) · [成長を管理する](#成長を管理する) |
 | 返信先や使える機能を調整する | [会話と権限の設定](#会話と権限の設定) · [プロンプトとツールの拡張](#プロンプトとツールの拡張) |
 | 学習を設定する | [GROWTH の設定](#growth-の設定) · [実行上限と再試行](#実行上限と再試行) · [AI 利用量と推定費用](#ai-利用量と推定費用) · [ワークスペースの自己改修](#ワークスペースの自己改修) |
-| ボットを運用する | [対話設定・移行・バックアップ](docs/management.md) · [複数ボットと常駐運用](#複数ボットと常駐運用) · [トラブルシューティング](#トラブルシューティング) · [開発](#開発) |
+| ボットを運用する | [対話設定・バックアップ](docs/management.md) · [複数ボットと常駐運用](#複数ボットと常駐運用) · [トラブルシューティング](#トラブルシューティング) · [開発](#開発) |
 
 ## セットアップ
 
@@ -29,15 +29,15 @@ npm ci
 1. [Discord Developer Portal](https://discord.com/developers/applications) でアプリを作成し、**Bot** で **Message Content Intent** を有効にします。
 2. Bot トークンを取得し、次の初期設定で入力できるようにします。チャットや Git にトークンや API キーを載せないでください。
 3. **OAuth2** で `bot` と `applications.commands` を選びます。チャンネルの閲覧・送信・履歴の閲覧、ファイルの添付、リアクションの追加を許可します。スレッド内でも送信する場合はその権限も追加し、生成した URL からサーバーに招待します。
-4. 下表から AI プロバイダーを選びます。設定例は旧構成向けです。新規作成では対話画面で必要な項目を指定できます。
+4. 下表から AI プロバイダーを選びます。対話画面で必要な項目を指定できます。
 
-| `AGENT_PROVIDER` | 設定例 | 認証とオプション |
-| --- | --- | --- |
-| `copilot`（既定） | [examples/.env.example.copilot](examples/.env.example.copilot) | [GitHub Copilot](#github-copilot) |
-| `claude` | [examples/.env.example.claude](examples/.env.example.claude) | [Claude](#claude) |
-| `codex` | [examples/.env.example.codex](examples/.env.example.codex) | [Codex](#codex) |
-| `antigravity` | [examples/.env.example.antigravity](examples/.env.example.antigravity) | [Antigravity CLI](#antigravity-cli) |
-| `acp` | [examples/.env.example.acp](examples/.env.example.acp) | [汎用 ACP](#汎用-acp) |
+| `AGENT_PROVIDER` | 認証とオプション |
+| --- | --- |
+| `copilot`（既定） | [GitHub Copilot](#github-copilot) |
+| `claude` | [Claude](#claude) |
+| `codex` | [Codex](#codex) |
+| `antigravity` | [Antigravity CLI](#antigravity-cli) |
+| `acp` | [汎用 ACP](#汎用-acp) |
 
 ### 3. 対話形式でボットを作成する
 
@@ -62,17 +62,16 @@ npm start
 
 [専用ホームでのログイン](#linux-での-cli-ログイン)はボットごとに行います。`doctor` はオフラインで設定と実行環境を確認します。起動後は Discord で `/stats` を実行し、ボットにメンションを付けて話しかけてください。別のシェルでは `AGENT=sakura npm start` で対象を選べます。
 
-### 設定変更と移行
+### 設定変更とバックアップ
 
 | 操作 | コマンド |
 | --- | --- |
 | 登録済みボットを一覧表示 | `npm run list` |
 | 対話形式で再設定し、保存後に再起動 | `npm run setup -- sakura` |
-| 旧 `.env.sakura` の構成を移行 | `npm run migrate -- sakura` |
 | 認証情報を含む設定とワークスペースを保存 | `npm run backup -- sakura` |
 | 最新の保存分を復元 | `npm run restore -- sakura` |
 
-**移行・バックアップ・復元の前に対象を停止**してください。バックアップは平文で、ログイン用ホームや学習データを含みません。[管理ガイド](docs/management.md)に対話例、旧 `.env` や旧 `workspace/` 直下からの移行、復元対象と対象外をまとめています。既存構成は自動移行されません。
+**バックアップ・復元の前に対象を停止**してください。バックアップは平文で、ログイン用ホームや学習データを含みません。[管理ガイド](docs/management.md)に対話例、復元対象と対象外をまとめています。
 
 ## スラッシュコマンド
 
@@ -156,7 +155,7 @@ Discord で `/` を入力し、Kaede のコマンドを選びます。表の `<�
 
 ### 応答モードと会話履歴
 
-`RESPONSE_MODE` は `mention`（新規作成時）、`all`（旧構成で未設定時）、`keyword`、`off` から選びます。[`/watch`](#チャンネルごとの応答) で変更したチャンネルでは `CONFIG_DIR/watch.json` の設定が優先されます。
+`RESPONSE_MODE` は `mention`（既定）、`all`、`keyword`、`off` から選びます。[`/watch`](#チャンネルごとの応答) で変更したチャンネルでは `CONFIG_DIR/watch.json` の設定が優先されます。
 
 ```dotenv
 RESPONSE_MODE=keyword
@@ -208,7 +207,7 @@ Copilot は確認質問と承認の回答を待つ間、60 秒の応答タイマ
 | `workspace/sakura/` | `WORKSPACE_DIR`。会話設定、指示、関数、スキル、資料、テスト、専用 Git 履歴 |
 | `.kaede/sakura/` | `CONFIG_DIR`。管理設定 `policy.json`、認証用 `.env`、チャンネル上書き、スケジュール |
 | `.kaede/sakura/home/` | ボット専用の CLI ログイン先 |
-| `.kaede/sakura/memory/` | チャンネル・利用者別の学習記録。既存の `growth/` がある場合はそのまま利用 |
+| `.kaede/sakura/memory/` | チャンネル・利用者別の学習記録 |
 | `.kaede/sakura/growth-control/` | 利用量、集計、提案と実験の管理 DB |
 | `.kaede/sakura/tmp/` | `TEMPORARY_DIR`。添付ファイルなどの一時データ |
 
@@ -226,14 +225,13 @@ Linux では起動時に Landlock で読み書きを制限し、適用できな�
 
 ### Linux での CLI ログイン
 
-以下のログイン例は Linux 向けです。Linux のボットは `CONFIG_DIR/home` を `HOME` として使います。共有ホームにある認証はコピーされません。CLI ログインを使う場合は、Kaede のルートで次の 2 行を実行し、**同じシェルで**選んだプロバイダーのログイン手順に進みます。GROWTH が無効でも保存先を確認できます。
+Linux のボットは `CONFIG_DIR/home` を `HOME` として使います。共有ホームにある認証はコピーされません。CLI ログインを使う場合は、Kaede のルートで対象のボット名を指定し、**同じシェルで**選んだプロバイダーのログイン手順に進みます。GROWTH が無効でも保存先を確認できます。
 
 ```sh
+export AGENT=sakura
 BOT_HOME="$(npm run --silent growth -- home)"
 mkdir -p "$BOT_HOME"
 ```
-
-名前付きの環境ファイルを使う場合は、先に `export AGENT=sakura` のように対象を選びます。[複数ボットと常駐運用](#複数ボットと常駐運用)も参照してください。
 
 ### GitHub Copilot
 
@@ -324,7 +322,7 @@ Codex の承認要求は Discord で処理できません。`on-request` と `un
 
 ## GROWTH の設定
 
-GROWTH は既定で無効です。`npm run setup -- sakura` で有効にして再起動します。旧構成では対象の `.env` または `.env.<名前>` を編集してください。
+GROWTH は既定で無効です。`npm run setup -- sakura` で有効にして再起動します。
 
 ```dotenv
 GROWTH_ENABLED=1
@@ -333,7 +331,7 @@ GROWTH_ADMIN_IDS=
 
 管理操作を Discord から行う場合は `GROWTH_ADMIN_IDS` に管理者の Discord ユーザー ID をカンマ区切りで指定します。ボットが応答する全サーバーのチャンネルとスレッドで、[学習対象のやり取り](#記録と削除)を自動で記録します。
 
-**有効化や AI の送信先変更の前に、管理者から利用者へ記録の範囲、保存期間、送信先を知らせてください。** 既存のボットで GROWTH が有効な場合も、更新後は全利用者の対象依頼を記録します。
+**有効化や AI の送信先変更の前に、管理者から利用者へ記録の範囲、保存期間、送信先を知らせてください。**
 
 **GROWTH の定期処理はチャンネルや DM に成長報告を投稿しません。** 成長日記と集計結果は [`/growth` または CLI](#成長を管理する) から確認します。運用上のエラーはログに残ります。
 
@@ -390,8 +388,6 @@ GROWTH_ADMIN_IDS=
 3. 天気・価格など時間に依存する手順は 7 日、その他は 90 日で利用を一時停止し、次の振り返りで自動再検証します。訂正や低評価で停止した手順は自動再開しません。次の振り返りで別の手順を学習できます。
 4. 最新の手順を単独で使った別々の回答に本人の 👎 が 2 件以上付き、👍 より多くなると直前の状態に戻し、セッションを新しくします。手動で取り消す場合は `/growth rollback` を使います。
 
-旧バージョンで採用を保留していた提案については、次の振り返りで元のやり取りから手順を再検討します。
-
 ### 効果の見方
 
 `/growth status` では採用前に検索語が一致した依頼と、採用後に手順を使った依頼を比較します。`/growth compare enabled:true` を選ぶと、手順が 1 件だけ一致した場合に約 20% の確率で利用を見送り、両条件の結果を比較できます。既定は無効です。
@@ -418,7 +414,7 @@ GROWTH_ADMIN_IDS=
 
 [`growth/keywords.json`](templates/default/growth/keywords.json) で手順を使うきっかけ、[`procedures.json`](templates/default/growth/procedures.json) で手順の説明、[`interests.json`](templates/default/growth/interests.json) で関心のある話題と優先度を編集できます。管理者の目標や実際に起きた問題を優先し、それらがない週に興味と保守を交互に扱います。採用済みの手順は編集時に書き換わりません。
 
-`growth/interests.json` の任意項目で、改善方針と振り返りを設定できます。既存のワークスペースでは省略した項目に[初期値](templates/default/growth/interests.json)を使います。
+`growth/interests.json` の任意項目で、改善方針と振り返りを設定できます。省略した項目に[初期値](templates/default/growth/interests.json)を使います。
 
 ```json
 {
@@ -463,7 +459,7 @@ GROWTH_ADMIN_IDS=
 
 ### AI 利用量と推定費用
 
-**GROWTH は AI の呼び出し回数、入力サイズ、トークン数、料金に日次上限を設けません。** 以前の上限を設定していた場合も自動停止しません。利用する AI の入力制限や料金体系は引き続き適用されます。
+**GROWTH は AI の呼び出し回数、入力サイズ、トークン数、料金に日次上限を設けません。**利用する AI の入力制限や料金体系は引き続き適用されます。
 
 `/growth monthly` で GROWTH の月間利用量を確認できます。通常会話の利用量は含みません。呼び出し回数には失敗や再試行も含みます。AI が返すトークン数を記録し、応答にトークン数が含まれない場合は入出力のバイト数から推計します。失敗して利用量も応答も取得できなかった場合は「トークン未計測」と表示します。
 
@@ -554,7 +550,7 @@ GROWTH_ACCEPTANCE_JSON='{"functions/counter.ts":{"name":"sum","cases":[{"args":[
 
 通信障害は復元判断から除外します。関数を変更したときは、学習対象の単独の依頼でその関数を実行した場合に限り、相対パスのハッシュと成否を経験に記録します。関数の引数や返り値はこの記録に含めません。失敗率は対象関数を使った依頼、訂正率は対応する返信、低評価率は評価が付いた返信を分母にします。他の関数の失敗に伴う低評価を、正常な関数や文書の復元理由にしません。
 
-復元は履歴を残し、`main` を早送りします。プロセスの再起動は行いません。自動復元や `npm run growth -- revert` で取り消した記録済みの変更は、再採用を防ぐため識別情報を実験履歴の 200 件とは別に保持します。更新時に残っている自動復元の履歴も引き継ぎます。
+復元は履歴を残し、`main` を早送りします。プロセスの再起動は行いません。自動復元や `npm run growth -- revert` で取り消した記録済みの変更は、再採用を防ぐため識別情報を実験履歴の 200 件とは別に保持します。
 
 自己改修の定期処理では、現在の `main` がボットの記録した変更と一致するときに、採用前後の指標と変更後の関数の利用状況を確認します。`/growth progress` で最新の判定と日付を確認できます。標本が足りなければ観察を続け、長期間使われていない関数はアーカイブ候補として表示します。この判定だけでファイルを移動することはありません。
 
@@ -621,17 +617,17 @@ npm run growth -- issue diagnostics
 | `prompts/chat.md`（任意） | 基本方針と分けて管理したい追加指示がある場合に作成 |
 | [`prompts/schedules/`](templates/default/prompts/schedules/) | 定期タスク管理を有効にしたときに作成。`/schedule add` の `prompt` に `@template:daily` と入力すると、実行時に `daily.md` を読み込む |
 
-通常会話では、Kaede は `AGENTS.md` の `## 会話の方針` から次の同じ階層以上の見出しまでを使います。常に反映したい指示はこの節か `prompts/chat.md` に書いてください。設定や機能を変更するときは `AGENTS.md` の説明を参照するようボットに伝えます。見出しがない既存ファイルは従来どおり全文を使います。
+通常会話では、Kaede は `AGENTS.md` の `## 会話の方針` から次の同じ階層以上の見出しまでを使います。常に反映したい指示はこの節か `prompts/chat.md` に書いてください。設定や機能を変更するときは `AGENTS.md` の説明を参照するようボットに伝えます。この見出しがない場合、通常会話には `AGENTS.md` の本文を含めません。
 
 Copilot と Codex は指示の重複を避けるため、通常会話では SDK によるプロジェクト指示ファイルの自動読み込みを既定で無効にしています。`.github/copilot-instructions.md` などの指示も会話で使う場合は、必要な部分を `prompts/chat.md` に書いてください。
 
-上の会話設定と指示は各 16 KiB まで、定期タスクの本文は 64 KiB までです。旧構成で `AGENTS_MD_PATH` を指定する場合もワークスペース内に置きます。
+上の会話設定と指示は各 16 KiB まで、定期タスクの本文は 64 KiB までです。
 
 `npm run doctor -- sakura` は通常会話と同じ条件でファイルを検査します。管理対象の `config.json` や `personality.md` が壊れていたら、`npm run setup -- sakura` で再設定できます。読み取れる設定項目は引き継ぎ、JSON の構文エラーやサイズ超過時は初期値を使います。保存時に原本を `.kaede/.backups/sakura/repair-<時刻>/` に退避します。`AGENTS.md` と `prompts/chat.md` は警告を確認して個別に修正してください。
 
 ### カスタムプロンプト
 
-`.github/prompts/`、`prompts/`、`prompts/commands/` の順にワークスペース内の `*.prompt.md` を読み込みます。同名なら後のファイルを優先します。組み込みコマンドと同じ名前は無効化中も予約されています。旧構成で `PROMPTS_DIR` を指定すると、そのディレクトリだけを使います。
+`.github/prompts/`、`prompts/`、`prompts/commands/` の順にワークスペース内の `*.prompt.md` を読み込みます。同名なら後のファイルを優先します。組み込みコマンドと同じ名前は無効化中も予約されています。
 
 初期テンプレートには [`prompts/commands/summary.prompt.md`](templates/default/prompts/commands/summary.prompt.md) が含まれ、`/summary [args]` で要約を依頼できます。以下のように内容を変えて再起動します。
 
@@ -661,7 +657,7 @@ Copilot は SDK のツールを使い、Claude、Codex、Antigravity、汎用 AC
 
 ### 関数を追加する
 
-ワークスペース内の `functions/`（旧構成では `FUNCTIONS_DIR` で変更可能）に、独立した ESM の `.ts`、`.js`、`.mjs` ファイルを置きます。次の例は、文字列の前後の空白を取り除く `trim_text` ツールを定義します。
+ワークスペース内の `functions/`に、独立した ESM の `.ts`、`.js`、`.mjs` ファイルを置きます。次の例は、文字列の前後の空白を取り除く `trim_text` ツールを定義します。
 
 ```ts
 import { z } from 'zod';
@@ -688,25 +684,18 @@ export function createTools(_ctx: unknown) {
 
 ### ボットの切り替え
 
-`AGENT=sakura` は `.kaede/sakura/policy.json` があればこの管理設定と同じ場所の `.env` を使います。シェルや別のボットの認証、旧 `.env.defaults` を引き継ぎません。旧構成の場合は `.env.defaults`、`.env` または `.env.<名前>` の順に読み込み、後から読み込んだ値を優先します。
+`AGENT` に `npm run list` で確認したボット名を指定します。`AGENT=sakura` では `.kaede/sakura/policy.json` と `.kaede/sakura/.env` を読み込み、`workspace/sakura/` を使用します。シェルや別のボットの認証情報は引き継ぎません。
 
 ```sh
 AGENT=sakura npm start
 AGENT=sakura npm run growth -- doctor
 ```
 
-旧構成の手動設定では、使うプロバイダーの [設定例](examples/) を `.env` または `.env.<名前>` に 1 つコピーし、トークンと設定を入力します。`AGENT` は設定ファイルの選択、`AGENT_NAME` は状態の保存先や提案ブランチの識別に使います。ボットごとに Discord トークン、`AGENT_NAME`、[保存先](#ファイルの分離)を分けてください。たとえば `.env.sakura` では次のように設定します。
-
-```dotenv
-AGENT_NAME=sakura
-WORKSPACE_DIR=./workspace-sakura
-```
-
 ### PM2 で常駐させる
 
 同梱の [ecosystem.config.cjs](ecosystem.config.cjs) は `AGENT=kaede` で起動します。`npm run init -- kaede` で作成するか、設定の `env.AGENT` を作成済みのボット名に変更してください。複数起動する場合は `apps` に名前と `AGENT` の異なる定義を追加します。
 
-`/restart` は同じボットを再起動します。`/restart env:sakura` で一時的に対象を切り替えます。従来の `.env` は候補の `.env` を選びます。監督プロセスが管理者と対象を再確認し、30 秒で 3 回まで再起動します。PM2 から再起動すると `env.AGENT` の指定に戻ります。
+`/restart` は同じボットを再起動します。`/restart env:sakura` で一時的に対象を切り替えます。監督プロセスが管理者と対象を再確認し、30 秒で 3 回まで再起動します。PM2 から再起動すると `env.AGENT` の指定に戻ります。
 
 ```sh
 npm install -g pm2
@@ -749,7 +738,7 @@ npx tsc --noEmit
 | 実装 | 役割 |
 | --- | --- |
 | [src/index.ts](src/index.ts) · [src/core/isolation.ts](src/core/isolation.ts) · [scripts/restrict-writes.py](scripts/restrict-writes.py) | 起動とファイルアクセスの制限 |
-| [src/cli/](src/cli/) · [templates/default/](templates/default/) | 対話設定、診断、移行と復元、起動監視、初期ファイル |
+| [src/cli/](src/cli/) · [templates/default/](templates/default/) | 対話設定、診断、バックアップと復元、起動監視、初期ファイル |
 | [src/security/](src/security/) | 管理者判定、AI プロセスと関数の分離、添付ファイル検査 |
 | [src/discord/](src/discord/) · [src/discord/commands/](src/discord/commands/) | Discord メッセージの受信、スラッシュコマンドの登録と処理 |
 | [src/core/](src/core/) · [src/providers/](src/providers/) | セッション、スケジューラー、ツール、各 AI プロバイダー |

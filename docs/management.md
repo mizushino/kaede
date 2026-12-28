@@ -5,10 +5,9 @@
 | コマンド | 用途 |
 | --- | --- |
 | `npm run init -- sakura` | 新規 Bot の設定を対話形式で作成。名前を省くと最初に質問 |
-| `npm run setup -- sakura` | 作成・移行済みの Bot を再設定 |
-| `npm run list` | 新旧の Bot 名、プロバイダー、有効な機能を一覧表示 |
+| `npm run setup -- sakura` | 作成済みの Bot を再設定 |
+| `npm run list` | 登録済みの Bot 名、プロバイダー、有効な機能を一覧表示 |
 | `npm run doctor -- sakura` | 設定や実行環境をオフラインで診断 |
-| `npm run migrate -- sakura` | 旧構成の `.env.sakura` とワークスペースを移行 |
 | `npm run backup -- sakura` | 設定、認証情報、ワークスペースを保存 |
 | `npm run restore -- sakura` | 最新のバックアップを復元。末尾にバックアップ ID を追加して世代を指定可能 |
 
@@ -74,7 +73,7 @@ npm run doctor -- sakura
 npm start
 ```
 
-`AGENT` は起動する Bot を選びます。PM2 を使う場合はアプリごとに `env.AGENT` を設定します。管理対象の Bot では `.env.defaults` や旧 `.env.sakura` の値を引き継ぎません。
+`AGENT` は起動する Bot を選びます。PM2 を使う場合はアプリごとに `env.AGENT` を設定します。
 
 ### 設定を変更する
 
@@ -82,29 +81,11 @@ npm start
 
 対話中に `.env`、`policy.json`、`config.json`、`personality.md` が変更、追加、削除された場合は保存を中止します。最新の内容で `setup` をやり直してください。
 
-管理処理とスケジュール保存のロックはプロセス終了時に解放されます。空の `.lock` ファイルはそのまま残してください。旧形式のロックディレクトリは稼働中の可能性があるため、`doctor` の案内に従って停止を確認してから退避します。
+管理処理とスケジュール保存のロックはプロセス終了時に解放されます。空の `.lock` ファイルはそのまま残してください。
 
 管理処理がファイルの入れ替え中に止まった場合は、`npm run doctor -- sakura` で作業先を確認してください。`workspace-staging-sakura.*/moves.jsonl` は各移動の直前に記録されるため、末尾の移動が完了していない場合があります。管理処理と Bot の停止を確認し、移動元と移動先を照合して一貫した組み合わせの原本に戻します。作業ディレクトリを安全な場所へ退避後、再度 `doctor` を実行してください。原本には認証情報が含まれるため、Git 登録や外部共有は避けてください。
 
 `setup` で機能を有効にしたときは、その機能の初期ファイルのうち存在しないものだけを追加します。機能を無効にしてもファイルは残ります。再設定時に初めて Git を有効にすると空の履歴を作ります。すでに Git がある場合は履歴を維持します。再設定で追加したファイルは内容を確認して必要なものだけを手動で登録します。
-
-## 旧構成からの移行
-
-旧構成は引き続き起動できます。移行は手動です。対象 Bot と関連する CLI を停止し、元の設定とディレクトリを退避しておいてください。移行前に `npm run list` で名前を確認します。
-
-| 旧構成 | コマンド |
-| --- | --- |
-| `.env.sakura` と `workspace-sakura/` | `npm run migrate -- sakura` |
-| `.env` と `workspace-sakura/` | `npm run migrate -- sakura --default` |
-| `.env.sakura` と `workspace/` 直下 | `npm run migrate -- sakura --relocate-root` |
-| `.env` と `workspace/` 直下 | `npm run migrate -- sakura --default --relocate-root` |
-
-- 旧 `AGENT_NAME` が `sakura`、状態と一時保存先が `.kaede/sakura/` とその `tmp/` に一致することを確認してください。独自の関数・プロンプト・指示ファイルのパスや未対応の環境変数は事前に整理します。
-- ワークスペースを Git 履歴ごとコピーし、基本ファイルと有効な機能の初期ファイルを補います。同じファイル名がある場合は既存の内容を維持します。`config.json` は会話設定として検証されます。旧 `.env.sakura` は残り、起動時には移行後の設定が優先されます。
-- `--default` では旧 `.env` を `.kaede/.backups/sakura/legacy.env` に退避します。`--relocate-root` では旧 `workspace/` を `workspace-before-sakura/` に退避します。移行後は必ず `AGENT=sakura` で起動してください。
-- 他の Bot と保存先が同一、または親子関係になる配置は拒否します。旧 `workspace/` 直下を使う Bot がある場合は、新規 Bot を追加する前に移行してください。
-
-移行後は `npm run doctor -- sakura` で確認します。退避した原本には秘密が含まれる可能性があります。公開や Git 登録を避けてください。
 
 ## バックアップと復元
 
@@ -125,8 +106,8 @@ npm run restore -- sakura
 
 | 症状 | 対処 |
 | --- | --- |
-| 初期化が同名・重複で止まる | `npm run list` で旧構成と保存先を確認し、作成済みなら `setup`、旧構成なら `migrate` を使用 |
-| 移行やバックアップでリンクを拒否される | シンボリックリンク、複数のハードリンクを持つファイル、特殊ファイルを確認し、対象を通常のファイルとディレクトリに整理 |
+| 初期化が同名・重複で止まる | `npm run list` で名前と保存先を確認し、作成済みなら `setup` を使用 |
+| バックアップでリンクを拒否される | シンボリックリンク、複数のハードリンクを持つファイル、特殊ファイルを確認し、対象を通常のファイルとディレクトリに整理 |
 | 診断で認証の警告が出る | Bot 専用ホームと選択したプロバイダーを確認。`doctor` は認証情報の有無や保存先を確認します。ネットワーク接続やキーの有効性は起動後に確認 |
 | GROWTH の実験・コミットの残り枠や検証環境も確認したい | `AGENT=sakura npm run growth -- doctor` を実行 |
 | 復元時に整合性エラーが出る | ファイルを手で変更せず別の世代を指定。欠損や改変がある世代の復元は中止されます |
