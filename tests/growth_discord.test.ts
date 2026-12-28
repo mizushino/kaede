@@ -11,15 +11,17 @@ test('one gateway listener routes commands, replies and ratings to the current g
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-discord-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const gateway = Object.assign(new EventEmitter(), { user: { id: '1' } });
-  const reset = t.mock.fn();
+  const reset = t.mock.fn(() => {});
   const channels = setupGrowth(gateway as unknown as Client, dir, reset);
   const user = { id: '2', bot: false };
   const command = async (channelId: string, action: string, guildId: string | null = '3') => {
+    let reply = '';
     const interaction = {
       guildId, channelId, user, options: { getSubcommand: () => action },
-      deferReply: async () => {}, editReply: async () => {},
+      deferReply: async () => {}, editReply: async (text: { content: string }) => { reply = text.content; },
     };
     await handleGrowthCommand(interaction as unknown as ChatInputCommandInteraction, channels, reset);
+    return reply;
   };
   await command('10', 'join');
   await command('20', 'join');
@@ -43,7 +45,12 @@ test('one gateway listener routes commands, replies and ratings to the current g
   await command('20', 'forget');
   assert.equal(second.session(user.id), undefined);
   assert.ok(first.session(user.id));
-  assert.deepEqual(reset.mock.calls[0].arguments, [session]);
+  assert.deepEqual(reset.mock.calls[0].arguments, [session, '20']);
+  reset.mock.mockImplementation(() => { throw new Error('private detail'); });
+  const reply = await command('10', 'forget');
+  assert.equal(first.session(user.id), undefined);
+  assert.match(reply, /会話履歴が残っている/);
+  assert.doesNotMatch(reply, /private detail/);
 });
 
 test('only configured bot administrators may pause all guilds', async t => {

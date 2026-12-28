@@ -44,7 +44,9 @@ export const growthCommand = new SlashCommandBuilder()
   .addSubcommand(s => s.setName('doctor').setDescription('管理者用　保存先、実行予算、検証環境を診断'))
   .addSubcommand(s => s.setName('forget').setDescription('自分の学習データを削除して参加を終了'));
 
-export function startGrowth(client: Client, dir: string, reset: (session: string) => void) {
+type ResetSession = (session: string, channelId: string) => void | Promise<void>;
+
+export function startGrowth(client: Client, dir: string, reset: ResetSession) {
   const channels = setupGrowth(client, dir, reset);
   const config = loadGrowthConfig();
   const runner = new GrowthRunner(config, {
@@ -60,7 +62,7 @@ export function startGrowth(client: Client, dir: string, reset: (session: string
   };
 }
 
-export function setupGrowth(client: Client, dir: string, reset: (session: string) => void) {
+export function setupGrowth(client: Client, dir: string, reset: ResetSession) {
   const aiOrigin = growthAiOrigin(process.env);
   const channels = new GrowthChannels(dir, client.user!.id, createPlanner(process.env), aiOrigin, () => activeRevision(process.env));
   // Listen on the gateway so both SDK and MCP replies are observed. Never
@@ -76,7 +78,7 @@ export function setupGrowth(client: Client, dir: string, reset: (session: string
     } catch { logger.warn('[Growth] Failed to capture reply'); }
   });
   for (const event of ['messageReactionAdd', 'messageReactionRemove'] as const) {
-    client.on(event, (...[reaction, user]: ClientEvents[typeof event]) => {
+    client.on(event, async (...[reaction, user]: ClientEvents[typeof event]) => {
       if (!reaction.message.guildId || user.bot) return;
       const emoji = reaction.emoji.name;
       if (emoji !== '👍' && emoji !== '👎') return;
@@ -85,7 +87,7 @@ export function setupGrowth(client: Client, dir: string, reset: (session: string
         const previous = store.session(user.id);
         if (!previous) return;
         store.feedback(user.id, reaction.message.id, emoji === '👍' ? 'up' : 'down', event === 'messageReactionRemove');
-        if (previous !== store.session(user.id)) reset(previous);
+        if (previous !== store.session(user.id)) await reset(previous, reaction.message.channelId);
       } catch { logger.warn('[Growth] Failed to process feedback'); }
     });
   }
@@ -93,7 +95,7 @@ export function setupGrowth(client: Client, dir: string, reset: (session: string
 }
 
 export async function handleGrowthCommand(
-  interaction: ChatInputCommandInteraction, channels: GrowthChannels | undefined, reset: (session: string) => void,
+  interaction: ChatInputCommandInteraction, channels: GrowthChannels | undefined, reset: ResetSession,
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (!channels || !interaction.guildId) {
@@ -153,7 +155,13 @@ export async function handleGrowthCommand(
       case 'approve': case 'reject': case 'rollback': text = store.review(user, action); break;
       default: text = store.status(user);
     }
-    if (previous && previous !== store.session(user)) reset(previous);
+    if (previous && previous !== store.session(user)) {
+      try {
+        await reset(previous, interaction.channelId);
+      } catch {
+        text += '\n以前の個人セッションのリセットを確認できませんでした。AI 側に会話履歴が残っている場合があります。';
+      }
+    }
     await interaction.editReply({ content: text, allowedMentions: { parse: [] } });
   } catch (error) {
     await interaction.editReply(error instanceof GrowthPaused ? error.message : error instanceof BudgetExceeded ? '学習予算の上限に達しました。' : '学習処理が失敗しました。設定と保存先を確認してください。');

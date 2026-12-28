@@ -61,6 +61,7 @@ export abstract class Bot {
   protected readonly counter: RequestCounter;
   protected scheduler?: Scheduler;
   protected sessions = new Map<string, Agent>();
+  private readonly clearing = new Map<string, Promise<Agent>>();
   private processedMessages = new Set<string>();
 
   constructor() {
@@ -173,36 +174,48 @@ export abstract class Bot {
 
   protected async getOrCreateAgent(channelId: string, guildId?: string, userId?: string): Promise<Agent> {
     const sessionKey = this.resolveSessionKey(channelId, guildId, userId);
+    if (!this.agentClass || this.clearing.has(sessionKey)) {
+      if (!this.agentClass) await this.loadAgentClass();
+      // The caller of /clear handles any deletion error. New requests still
+      // need a fresh agent, even if it must resume the old conversation.
+      while (this.clearing.has(sessionKey)) await this.clearing.get(sessionKey)!.catch(() => {});
+      if (this.resolveSessionKey(channelId, guildId, userId) !== sessionKey) {
+        throw new Error('Conversation membership changed while opening the session');
+      }
+    }
     let agent = this.sessions.get(sessionKey);
     if (!agent) {
       logger.log(`[BOT] Creating ${this.providerType} agent (model: ${this.model || 'default'}, scope: ${this.sessionScope}) for ${this.sessionScope === 'server' ? 'server' : 'channel'} ${sessionKey}`);
-      await this.loadAgentClass();
-      // A second incoming message can arrive during provider initialization.
-      agent = this.sessions.get(sessionKey);
-      if (!agent) {
-        agent = this.createAgent(this.createMessenger(channelId), sessionKey);
-        this.sessions.set(sessionKey, agent);
-      }
+      agent = this.createAgent(this.createMessenger(channelId), sessionKey);
+      this.sessions.set(sessionKey, agent);
     }
     return agent;
   }
 
-  protected async clearAgent(channelId: string, guildId?: string, userId?: string): Promise<Agent | undefined> {
-    const sessionKey = this.resolveSessionKey(channelId, guildId, userId);
+  protected clearAgent(channelId: string, guildId?: string, userId?: string): Promise<Agent> {
+    return this.clearSession(this.resolveSessionKey(channelId, guildId, userId), channelId);
+  }
+
+  protected clearSession(sessionKey: string, channelId: string): Promise<Agent> {
+    const pending = this.clearing.get(sessionKey);
+    if (pending) return pending;
+    const reset = this.deleteAgent(sessionKey, channelId).finally(() => this.clearing.delete(sessionKey));
+    this.clearing.set(sessionKey, reset);
+    return reset;
+  }
+
+  private async deleteAgent(sessionKey: string, channelId: string): Promise<Agent> {
     let agent = this.sessions.get(sessionKey);
     if (agent) {
-      await agent.dispose();
-      await agent.deleteSession();
       this.sessions.delete(sessionKey);
     } else {
       // If agent is not in memory, we still need to clear its persistent state.
       // We lazily load the agent class and create a temporary instance to call deleteSession.
       await this.loadAgentClass();
-      const messenger = this.createMessenger(channelId);
-      agent = this.createAgent(messenger, sessionKey);
-      await agent.deleteSession();
-      await agent.dispose();
+      agent = this.createAgent(this.createMessenger(channelId), sessionKey);
     }
+    await agent.dispose();
+    await agent.deleteSession();
     return agent;
   }
 
@@ -262,6 +275,7 @@ export abstract class Bot {
   async shutdown(): Promise<void> {
     logger.log('[BOT] Shutting down...');
     this.scheduler?.dispose();
+    await Promise.allSettled(this.clearing.values());
     await Promise.all(
       [...this.sessions.values()].map(agent => agent.dispose())
     );

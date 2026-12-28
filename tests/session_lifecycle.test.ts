@@ -32,6 +32,61 @@ function setup(t: TestContext) {
   return { workspaceDir, channelId: '2', sessionKey: 'test_2', messenger: {} as Messenger };
 }
 
+for (const fail of [false, true]) {
+  test('new requests wait for a fresh agent when /clear ' + (fail ? 'fails' : 'succeeds'), async t => {
+    setup(t);
+    const gate = Promise.withResolvers<void>();
+    const deliveries: string[] = [];
+    class FakeAgent {
+      disposed = false;
+      async dispose() { this.disposed = true; }
+      async deleteSession() { assert.ok(this.disposed); await gate.promise; }
+      async processMessage() { if (!this.disposed) deliveries.push('delivered'); }
+    }
+    class Harness extends Bot {
+      async start() {}
+      protected createMessenger() { return {} as Messenger; }
+      protected getBotId() { return '0'; }
+      protected async loadAgentClass() { this.agentClass = FakeAgent as unknown as NonNullable<typeof this.agentClass>; }
+      acquire(id = '2') { return this.getOrCreateAgent(id); }
+      reset() { return this.clearAgent('2'); }
+    }
+    const bot = new Harness();
+    // An existing session may only be on disk after a restart.
+    const old = fail ? undefined : await bot.acquire();
+    const clearing = bot.reset();
+    assert.equal(bot.reset(), clearing);
+    const requests = [bot.acquire(), bot.acquire()].map(async p => {
+      const next = await p;
+      await next.processMessage({ id: '1', channelId: '2', author: 'mock', content: 'hello' }, []);
+      return next;
+    });
+    assert.notEqual(await bot.acquire('3'), old);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(deliveries.length, 0);
+    const settled = fail ? assert.rejects(clearing, /delete failed/) : clearing;
+    if (fail) gate.reject(new Error('delete failed'));
+    else gate.resolve();
+    await settled;
+    const [first, second] = await Promise.all(requests);
+    assert.equal(first, second);
+    assert.notEqual(first, old);
+    assert.equal(deliveries.length, 2);
+    await bot.shutdown();
+  });
+}
+
+test('/clear reports unconfirmed deletion without exposing provider errors', async () => {
+  let reply = '';
+  await clear({
+    sessionScope: () => 'personal', clear: async () => { throw new Error('private detail'); },
+  } as unknown as Commands, {
+    deferReply: async () => {}, editReply: async (text: string) => { reply = text; },
+  } as unknown as ChatInputCommandInteraction);
+  assert.match(reply, /履歴が残っている/);
+  assert.doesNotMatch(reply, /リセットしました|private detail/);
+});
+
 test('Copilot never discards a conversation on resume or tool errors, and creates only missing sessions', async t => {
   let existing = true;
   const calls: string[] = [];

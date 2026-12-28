@@ -85,11 +85,10 @@ export class DiscordBot extends Bot {
     return AgentCtor.listModels();
   }
 
-  private resetGrowthSession = (session: string) => {
-    const key = this.agentName + '_growth_' + session;
-    const agent = this.sessions.get(key);
-    this.sessions.delete(key);
-    if (agent) void agent.dispose().then(() => agent.deleteSession()).catch(() => logger.warn('[Growth] Failed to clear old session'));
+  private resetGrowthSession = async (session: string, channelId: string) => {
+    // Resolve the old private key directly. The member may have already
+    // switched to a shared session, or the bot may have restarted.
+    await this.clearSession(this.agentName + '_growth_' + session, channelId);
   };
 
   protected override resolveSessionKey(channelId: string, guildId?: string, userId?: string) {

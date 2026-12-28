@@ -8,7 +8,11 @@ export const command = new SlashCommandBuilder()
 
 export async function run(ctx: Commands, interaction: ChatInputCommandInteraction) {
   await changeSession(ctx, interaction, async target => {
-    await ctx.clear(interaction);
-    return '🔄 ' + target + 'の会話履歴をリセットしました。';
+    try {
+      await ctx.clear(interaction);
+      return '🔄 ' + target + 'の会話履歴をリセットしました。';
+    } catch {
+      return target + 'のリセットを確認できませんでした。履歴が残っている場合があります。時間をおいて再実行してください。';
+    }
   });
 }
