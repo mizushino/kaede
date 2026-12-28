@@ -172,6 +172,8 @@ export abstract class BaseAgent implements Agent {
       const controller = this.attemptController = new AbortController();
       const request: ActiveRequest = {
         ...turn, queue: this.queue, meter: this.counter.startRequest(this.logTag(), received), signal: controller.signal,
+        // A single tool call in a merged batch cannot be attributed to every question.
+        functionResult: items.length === 1 ? items[0].message.growth?.functionResult : undefined,
       };
       this.messenger.activeRequest = this.request = request;
       try {

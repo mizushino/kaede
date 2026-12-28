@@ -1,5 +1,6 @@
 import { defineTool, type Tool } from '@github/copilot-sdk';
 import { FunctionService } from './function_service.js';
+import type { ActiveRequest } from './queue_state.js';
 import { logger } from './logger.js';
 import { getDiscordToolContracts } from './tool_contract.js';
 import { areFunctionManagementToolsEnabled, FUNCTION_MANAGEMENT_TOOL_NAMES } from './tool_features.js';
@@ -8,7 +9,7 @@ import { areFunctionManagementToolsEnabled, FUNCTION_MANAGEMENT_TOOL_NAMES } fro
 export class FunctionLoader {
   private readonly service: FunctionService;
 
-  constructor(functionsDir: string) {
+  constructor(functionsDir: string, private readonly current?: () => ActiveRequest | undefined) {
     this.service = new FunctionService(functionsDir);
   }
 
@@ -23,7 +24,7 @@ export class FunctionLoader {
           reserved.add(name);
           tools.push(defineTool(name, {
             description, parameters,
-            handler: args => this.service.run(file, name, args as Record<string, unknown>),
+            handler: args => this.service.run(file, name, args as Record<string, unknown>, this.current?.()?.functionResult),
           }));
         }
       } catch {
@@ -41,7 +42,7 @@ export class FunctionLoader {
         description: tool.description,
         parameters: tool.inputSchema,
         handler: async args => {
-          try { return await this.service.invoke(tool.name, args); }
+          try { return await this.service.invoke(tool.name, args, this.current?.()?.functionResult); }
           catch (error) { return { error: error instanceof Error ? error.message : 'Function operation failed' }; }
         },
       }));

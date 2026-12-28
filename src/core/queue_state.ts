@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { RequestCounter } from './counter.js';
-import type { QueuedMessage } from './messages.js';
+import type { FunctionResult, QueuedMessage } from './messages.js';
 
 export type Reply = { channelId: string; content?: string; messageId?: string; imagePath?: string };
 
 export interface ActiveRequest {
   signal?: AbortSignal;
+  functionResult?: FunctionResult;
   deferred?: boolean;
   questionAsked?: boolean;
   toolStarted?: boolean;

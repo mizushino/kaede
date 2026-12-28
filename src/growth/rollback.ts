@@ -1,6 +1,6 @@
 import { control, limit } from './control.js';
 import { deployedActivity } from './maintenance.js';
-import { remember, type Task } from './strategy.js';
+import { digest, remember, type Task } from './strategy.js';
 import { git, workspace } from './workspace.js';
 import type { WorkspaceImpact } from './outcomes.js';
 
@@ -23,7 +23,13 @@ export async function automaticRollback(env: NodeJS.ProcessEnv, impact: Workspac
   const parent = String(change.parent);
   const min = Math.max(10, limit(env.GROWTH_ROLLBACK_MIN_SAMPLES, 20));
   const drop = Math.max(10, limit(env.GROWTH_ROLLBACK_DROP_PERCENT, 20, 100)) / 100;
-  if (impact.regression(parent, main, min, drop)) {
+  const files = await git(dir, ['diff-tree', '--no-commit-id', '-r', '--name-only', '--no-renames',
+    '--diff-filter=AM', '-z', parent, main]);
+  const changed = files.split('\0').filter(Boolean);
+  const file = changed.find(name => !name.startsWith('tests/') && !name.startsWith('.growth-archive/'));
+  const activity = deployedActivity(env, dir, changed, now);
+  const functionId = activity && file ? digest(file) : undefined;
+  if ((!activity || activity === 'used') && impact.regression(parent, main, min, drop, functionId)) {
     if (enabled) return undoRevision(env, main, false, now);
     reportReview('悪化を検知（自動復元は無効）', now);
     return;
@@ -33,12 +39,9 @@ export async function automaticRollback(env: NodeJS.ProcessEnv, impact: Workspac
     reportReview('観察継続（作業中の変更あり）', now);
     return;
   }
-  const files = await git(dir, ['diff-tree', '--no-commit-id', '-r', '--name-only', '--no-renames',
-    '--diff-filter=AM', '-z', parent, main]);
-  const activity = deployedActivity(env, dir, files.split('\0').filter(Boolean), now);
   const decision = activity === 'idle' ? '未使用の関数はアーカイブ候補（要確認）'
     : activity === 'unseen' ? '観察継続（変更後の利用記録なし）'
-    : !impact.hasSamples(parent, main, min) ? '観察継続（採用前後の標本不足）'
+    : impact.comparison(parent, main, functionId).samples < min ? '観察継続（採用前後の標本不足）'
     : '維持（明確な悪化なし）';
   reportReview(decision, now);
 }

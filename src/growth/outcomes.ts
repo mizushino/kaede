@@ -87,6 +87,8 @@ export class WorkspaceImpact {
 
   readonly recent = empty();
   private readonly results = new Map<string, Outcomes>();
+  // Deployment decisions must not count an outage or a different tool's failure.
+  private readonly related = new Map<string, Outcomes>();
 
   observe(events: Experience[]) {
     const topics = new Set<string>();
@@ -118,17 +120,31 @@ export class WorkspaceImpact {
       const result = this.results.get(event.revision) ?? empty();
       add(result, event);
       this.results.set(event.revision, result);
+      if (event.failure === 'provider') continue;
+      if (!event.failure) {
+        const conversation = this.related.get(event.revision) ?? empty();
+        add(conversation, event);
+        this.related.set(event.revision, conversation);
+      }
+      for (const [id, status] of Object.entries(event.functions ?? {})) {
+        if (event.failure && status !== 'failed') continue;
+        const key = event.revision + '/' + id;
+        const executed = this.related.get(key) ?? empty();
+        add(executed, status === 'failed' ? { ...event, failure: 'tool' } : event);
+        this.related.set(key, executed);
+      }
     }
   }
 
-  hasSamples(parent: string, deployed: string, minimum: number) {
-    return (this.results.get(parent)?.completed ?? 0) >= minimum &&
-      (this.results.get(deployed)?.completed ?? 0) >= minimum;
+  comparison(parent: string, deployed: string, file?: string) {
+    const key = (revision: string) => file ? revision + '/' + file : revision;
+    const old = this.related.get(key(parent)), next = this.related.get(key(deployed));
+    return { old, next, samples: Math.min(old?.completed ?? 0, next?.completed ?? 0) };
   }
 
-  regression(parent: string, deployed: string, minimum: number, drop: number) {
-    const old = this.results.get(parent), next = this.results.get(deployed);
-    if (!old || !next || Math.min(old.completed, next.completed) < minimum) return false;
+  regression(parent: string, deployed: string, minimum: number, drop: number, file?: string) {
+    const { old, next, samples } = this.comparison(parent, deployed, file);
+    if (!old || !next || samples < minimum) return false;
     const worse = (a: number, b: number, n: number, m: number) =>
       Math.min(n, m) >= minimum && b / m - a / n >= drop - 1e-9 && b >= 4;
     return worse(old.completed - old.success, next.completed - next.success, old.completed, next.completed) ||
@@ -153,6 +169,7 @@ export class WorkspaceImpact {
 
 // Each consumer acknowledges only its own snapshot. Pending signals expire
 // with their event, including on /forget. Late feedback survives an ack.
+const consumers = ['source', 'issues'] as const;
 export type Consumer = 'source' | 'issues';
 const keys = ['requests', 'failures', 'corrections', 'down'] as const;
 export function counters(): Evidence {

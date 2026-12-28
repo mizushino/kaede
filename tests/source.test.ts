@@ -4,7 +4,7 @@ import { GrowthChannels } from '../src/growth/store.js';
 import { loadGrowthConfig } from '../src/growth/runner.js';
 import { practice } from '../src/growth/practice.js';
 import { WorkspaceImpact } from '../src/growth/outcomes.js';
-import { history } from '../src/growth/strategy.js';
+import { digest, history } from '../src/growth/strategy.js';
 import { automaticRollback, inspectWorkspace } from '../src/growth/source.js';
 import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
@@ -314,12 +314,14 @@ test('automatic rollback requires deployed provenance, sample size, deterioratio
   const changed = head();
   const impact = new WorkspaceImpact();
   const sample = (revision: string, failed: boolean) => ({
-    revision, question: 'sample', at: Date.now(), id: '1', replyId: '2', failure: failed ? 'provider' as const : undefined,
+    revision, question: 'sample', at: Date.now(), id: '1', replyId: '2', correction: failed ? '訂正' : undefined,
   });
   const evaluate = () => withControl(env, () => automaticRollback(env, impact));
   impact.observe(Array.from({ length: 20 }, () => sample(original, false)));
   assert.equal(await evaluate(), undefined);
   git(dir, 'merge', '--ff-only', 'growth/child');
+  impact.observe(Array.from({ length: 20 }, () => ({ ...sample(changed, false), failure: 'provider' as const })));
+  assert.equal(await evaluate(), undefined, 'a provider outage is not evidence against a guide');
   impact.observe(Array.from({ length: 19 }, () => sample(changed, true)));
   assert.equal(await evaluate(), undefined);
   impact.observe([sample(changed, true)]);
@@ -367,7 +369,7 @@ test('scheduled reviews distinguish tracked use, insufficient evidence and stale
   assert.match((await review())!, /観察継続.*標本不足/);
   for (const revision of [before, after]) {
     impact.observe(Array.from({ length: 20 }, () => ({
-      id: '1', replyId: '2', question: 'private request', revision, at: Date.now(),
+      id: '1', replyId: '2', question: 'private request', revision, at: Date.now(), functions: { [digest(file)]: 'passed' as const },
     })));
   }
   assert.match((await review())!, /維持/);
@@ -686,4 +688,72 @@ test('a proposed tool must pass a separate createTools contract, even when its o
   assert.equal(contracts,2);
   assert.equal(head(),before);
   assert.equal(git(dir,'ls-files','functions/label.ts'),'');
+});
+
+test('only matching function executions can trigger rollback, including after a restart', async t => {
+  const { env, dir, head } = await fixture(t);
+  git(dir, 'restore', '--staged', '--worktree', file);
+  const before = activeRevision(env)!;
+  await withControl(env, () => evolveSource(env, metrics, {
+    plan: async () => edit,
+    check: async (cwd, test) => !test || (await fs.readFile(path.join(cwd, file), 'utf8')).includes('a + b'),
+  }));
+  const after = head();
+  git(dir, 'merge', '--ff-only', 'growth/child');
+  const impact = new WorkspaceImpact();
+  const evaluate = () => withControl(env, () => automaticRollback(env, impact, Date.now() + 5000));
+  const requests = (revision: string, failures: number) => Array.from({ length: 20 }, (_, i) => ({
+    revision, at: Date.now(), id: String(i), question: 'test',
+    ...(i < failures ? { failure: 'provider' as const } : { replyId: 'answer' }),
+  }));
+  impact.observe(requests(before, 0));
+  impact.observe(requests(after, 4));
+  assert.equal(await evaluate(), undefined);
+  const previous = process.env;
+  try {
+    process.env = { ...previous, ...env, GROWTH_ENABLED: '1' };
+    assert.equal(usedFunction(path.join(dir, file)), digest(file));
+  } finally { process.env = previous; }
+  const executions = (revision: string, fn: string, failures: number) =>
+    requests(revision, 0).map((e, i) => ({ ...e, functions: { [digest(fn)]: i < failures ? 'failed' as const : 'passed' as const } }));
+  impact.observe(executions(before, 'other.ts', 0));
+  impact.observe(executions(after, 'other.ts', 12));
+  assert.equal(await evaluate(), undefined);
+  impact.observe(executions(before, file, 0));
+  const changed = executions(after, file, 4);
+  impact.observe(changed.slice(0, 19));
+  assert.equal(await evaluate(), undefined);
+  assert.equal(activeRevision(env), after);
+  impact.observe(changed.slice(19));
+  assert.match((await evaluate())!, /自動変更を復元/);
+  assert.equal(git(dir, 'diff', before, head()), '');
+});
+
+test('function evidence is bounded by the participating request and its active revision', async t => {
+  const { env } = await fixture(t);
+  let revision = 'before';
+  const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null, undefined, () => revision);
+  const store = open().forChannel('2');
+  assert.equal(store.record('3','0','test'), undefined);
+  store.join('3');
+  const turn = store.record('3','1','test')!;
+  const key = digest(file);
+  turn.functionResult(key, false);
+  turn.functionResult(key, true);
+  turn.functionResult(key, false);
+  store.reply('3','1','11','result');
+  revision = 'after';
+  turn.functionResult(digest('another'), true);
+  const next = store.record('3','2','test')!;
+  next.functionResult(key, false);
+  store.reply('3','2','12','result');
+  const { impact } = await open().nightly([]);
+  const { old, next: current } = impact.comparison('before','after',key);
+  assert.equal(old?.completed, 1);
+  assert.equal(old?.success, 0);
+  assert.equal(current?.success, 1);
+  assert.equal(impact.comparison('before','after',digest('another')).old, undefined);
+  store.forget('3');
+  next.functionResult(key, true);
+  assert.equal((await open().nightly([])).impact.comparison('before','after',key).samples, 0);
 });

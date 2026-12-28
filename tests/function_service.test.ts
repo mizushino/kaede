@@ -162,3 +162,19 @@ test('workers have bounded lifetime and output, and exceptions do not forward fu
     source: 'throw new Error("private details")', typescript: false,
   }), { message: 'Isolated function failed' });
 });
+
+test('function results are scoped to an opted-in turn and never contain arguments or file names', linux, async t => {
+  const { functions, filename } = await fixture(t);
+  const config = await mkdtemp(path.join(tmpdir(), 'kaede-outcomes-'));
+  const previous = process.env;
+  process.env = { ...previous, GROWTH_ENABLED: '1', CONFIG_DIR: config, WORKSPACE_DIR: functions.functionsDir };
+  t.after(async () => { process.env = previous; await rm(config, { recursive: true, force: true }); });
+  const calls: unknown[][] = [];
+  const result = (...values: [string, boolean]) => { calls.push(values); };
+  const loader = new FunctionLoader(functions.functionsDir, () => ({ functionResult: result } as import('../src/core/queue_state.js').ActiveRequest));
+  const [tool] = await loader.loadTools({});
+  await tool.handler!({ input: 'private-invocation' }, {} as never);
+  await assert.rejects(functions.invoke('run_func', { filename, tool: 'missing' }, result));
+  assert.match(String(calls[0][0]), /^[a-f0-9]{64}$/);
+  assert.deepEqual(calls, [[calls[0][0], false], [calls[0][0], true]]);
+});

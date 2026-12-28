@@ -5,6 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { describeFunction, MAX_FUNCTION_BYTES, runIsolatedFunction } from '../security/function_runner.js';
 import { growthEnabled } from './config.js';
+import type { FunctionResult } from './messages.js';
 import { areFunctionManagementToolsEnabled } from './tool_features.js';
 import { storageRoot, workspacePath } from './workspace_paths.js';
 
@@ -100,16 +101,24 @@ export class FunctionService {
     return describeFunction(await this.read(filename), filename.endsWith('.ts'));
   }
 
-  async run(filename: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  async run(filename: string, tool: string, args: Record<string, unknown> = {}, record?: FunctionResult): Promise<unknown> {
     const source = await this.read(filename);
+    let fingerprint: string | undefined;
     if (growthEnabled()) {
       const { usedFunction } = await import('../growth/maintenance.js');
-      usedFunction(this.file(filename));
+      fingerprint = usedFunction(this.file(filename));
     }
-    return runIsolatedFunction({ source, typescript: filename.endsWith('.ts'), tool, args });
+    let failed = true;
+    try {
+      const result = await runIsolatedFunction({ source, typescript: filename.endsWith('.ts'), tool, args });
+      failed = false;
+      return result;
+    } finally {
+      if (fingerprint) record?.(fingerprint, failed);
+    }
   }
 
-  async invoke(operation: string, args: unknown): Promise<unknown> {
+  async invoke(operation: string, args: unknown, record?: FunctionResult): Promise<unknown> {
     switch (operation) {
       case 'list_funcs': return { functions: await this.list() };
       case 'read_func': return { content: await this.read(fileName.parse(args).filename) };
@@ -122,7 +131,7 @@ export class FunctionService {
         return { success: true };
       case 'run_func': {
         const request = invokeArgs.parse(args);
-        return this.run(request.filename, request.tool, request.args);
+        return this.run(request.filename, request.tool, request.args, record);
       }
       default: throw new Error('Unknown function operation');
     }

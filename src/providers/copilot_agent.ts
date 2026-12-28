@@ -226,7 +226,7 @@ export class CopilotAgent extends BaseAgent {
 		this.reasoningEffort = DEFAULT_REASONING_EFFORT;
 		this.clientManager = CopilotAgent.getClientManager();
 		const functionsDir = functionsPath(workspaceDir);
-		this.functionLoader = new FunctionLoader(functionsDir);
+		this.functionLoader = new FunctionLoader(functionsDir, () => this.request);
 		this.provider = new CopilotCodeProvider({
 			channelId: messenger.channelId,
 			messenger,

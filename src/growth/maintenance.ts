@@ -18,6 +18,7 @@ export function usedFunction(full: string) {
     const file = usageFile(process.env, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, '', { mode: 0o600 });
+    return path.basename(file);
   } catch { /* telemetry must never block a function */ }
 }
 

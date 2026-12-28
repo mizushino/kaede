@@ -1,5 +1,7 @@
 import type { ReasoningEffort } from '../providers/provider.js';
 
+export type FunctionResult = (fingerprint: string, failed: boolean) => void;
+
 export interface IncomingMessage {
   /** Internal routing information. Never included in the model input. */
   requesterId?: string;
@@ -12,6 +14,7 @@ export interface IncomingMessage {
   content: string;
   growth?: {
     hints: { lesson: string; steps: string[]; results: string[] }[];
+    functionResult?: FunctionResult;
     failure: (kind: 'tool' | 'provider') => void;
   };
 }

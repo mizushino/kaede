@@ -273,6 +273,18 @@ export class GrowthStore {
     return {
       withheld: !!withheld,
       hints: skills.map(s => execute(s, question)),
+      functionResult: (fingerprint: string, failed: boolean) => {
+        try {
+          if (!/^[a-f0-9]{64}$/.test(fingerprint)) return;
+          const latest = this.read(user);
+          const event = latest?.events.find(e => e.id === id);
+          if (!latest || !event?.revision || event.revision !== this.revision?.()) return;
+          const results = event.functions ??= {};
+          if (results[fingerprint] === 'failed' || (!failed && results[fingerprint])) return;
+          results[fingerprint] = failed ? 'failed' : 'passed';
+          this.save(user, latest, false);
+        } catch { logger.warn('[Growth] Could not save function outcome'); }
+      },
       failure: (kind: 'provider' | 'tool') => {
         try {
           const latest = this.read(user);
