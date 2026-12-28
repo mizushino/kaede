@@ -116,6 +116,11 @@ export class WorkspaceImpact {
     }
   }
 
+  hasSamples(parent: string, deployed: string, minimum: number) {
+    return (this.results.get(parent)?.completed ?? 0) >= minimum &&
+      (this.results.get(deployed)?.completed ?? 0) >= minimum;
+  }
+
   regression(parent: string, deployed: string, minimum: number, drop: number) {
     const old = this.results.get(parent), next = this.results.get(deployed);
     if (!old || !next || Math.min(old.completed, next.completed) < minimum) return false;

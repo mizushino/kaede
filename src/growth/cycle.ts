@@ -24,7 +24,7 @@ export function progress(env: NodeJS.ProcessEnv, count = 3) {
     const latest = run.get('lastCycle') || '';
     const candidate = item && !latest.includes('Kaedeへの依頼候補')
       ? '直近の依頼候補 (' + item + ') ' + previewIssue(item).title : '';
-    return [run.get('roadmap'), projectReport(run), costs(env,run), candidate,
+    return [run.get('roadmap'), projectReport(run), run.get('workspaceReview'), costs(env,run), candidate,
       !latest.includes('会話の確認テスト') && practiceReport(env, run), latest,
       ...diary(run).reverse().slice(0,count).map(e => e.date + '　' + e.text)]
       .filter(Boolean).join('\n').slice(0,1900);

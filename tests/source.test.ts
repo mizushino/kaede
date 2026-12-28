@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { initWorkspace, activeRevision } from '../src/growth/workspace.js';
 import { evolveSource, runWorkspaceCycle } from '../src/growth/source.js';
 import { compete } from '../src/growth/verification.js';
+import { usedFunction } from '../src/growth/maintenance.js';
 
 const metrics = { requests: 6, corrections: 2, down: 1, failures: 1 };
 const file = 'functions/counter.ts';
@@ -322,6 +323,11 @@ test('automatic rollback requires deployed provenance, sample size, deterioratio
   impact.observe(Array.from({ length: 19 }, () => sample(changed, true)));
   assert.equal(await evaluate(), undefined);
   impact.observe([sample(changed, true)]);
+  await withControl(env, async run => {
+    assert.equal(await automaticRollback({ ...env, GROWTH_AUTO_ROLLBACK: '0' }, impact), undefined);
+    assert.match(run.get('workspaceReview')!, /悪化.*無効/);
+    assert.equal(activeRevision(env), changed);
+  });
   await fs.writeFile(path.join(dir, 'guide.md'), 'owner edit');
   assert.match((await evaluate())!, /保留/);
   assert.equal(await fs.readFile(path.join(dir, 'guide.md'), 'utf8'), 'owner edit');
@@ -331,6 +337,46 @@ test('automatic rollback requires deployed provenance, sample size, deterioratio
   assert.equal(git(dir, 'diff', original, head()), '');
   assert.equal(git(dir, 'rev-parse', head() + '^'), changed);
   assert.equal(await evaluate(), undefined);
+  await withControl(env, async run => assert.match(run.get('workspaceReview')!, /悪化.*自動復元/));
+});
+
+test('scheduled reviews distinguish tracked use, insufficient evidence and stale archive candidates without moving files', async t => {
+  const { env, dir, head } = await fixture(t);
+  const config = { ...env, GROWTH_ENABLED: '1', GROWTH_SOURCE_ENABLED: '1', GROWTH_CURIOSITY_ENABLED: '0',
+    GROWTH_AUTO_ROLLBACK: '0', GROWTH_STALE_DAYS: '10' };
+  git(dir, 'restore', '--staged', '--worktree', file);
+  const before = activeRevision(config)!;
+  await withControl(config, () => evolveSource(config, metrics, {
+    plan: async () => edit,
+    check: async (cwd, test) => !test || (await fs.readFile(path.join(cwd, file), 'utf8')).includes('a + b'),
+  }));
+  const after = head();
+  const impact = new WorkspaceImpact();
+  const review = async (now = Date.now()) => {
+    await runWorkspaceCycle(config, { requests: 0, failures: 0, down: 0, corrections: 0 }, now, impact);
+    return withControl(config, async run => run.get('workspaceReview'));
+  };
+  assert.equal(await review(), undefined);
+  git(dir, 'merge', '--ff-only', 'growth/child');
+  assert.match((await review())!, /観察継続.*利用記録なし/);
+  const original = process.env;
+  try {
+    process.env = { ...original, ...config };
+    usedFunction(path.join(dir, file));
+  } finally { process.env = original; }
+  assert.match((await review())!, /観察継続.*標本不足/);
+  for (const revision of [before, after]) {
+    impact.observe(Array.from({ length: 20 }, () => ({
+      id: '1', replyId: '2', question: 'private request', revision, at: Date.now(),
+    })));
+  }
+  assert.match((await review())!, /維持/);
+  const idle = await review(Date.now() + 11 * 86_400_000);
+  assert.match(idle!, /アーカイブ候補/);
+  assert.doesNotMatch(idle!, /private|counter|[0-9a-f]{12}/);
+  assert.equal(activeRevision(config), after);
+  assert.equal(head(), after);
+  assert.match(await fs.readFile(path.join(dir, file), 'utf8'), /a \+ b/);
 });
 
 test('an operator revert blocks resubmission of that change after a restart', async t => {

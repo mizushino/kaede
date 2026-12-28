@@ -100,7 +100,7 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
   impact = new WorkspaceImpact(), deferEvidence?: () => void) {
   return withControl(env, async run => {
     const goal = weeklyGoal(run, env, impact.recent, now);
-    const rollback = await recoverAdoption(env) ?? await automaticRollback(env, impact);
+    const rollback = await recoverAdoption(env) ?? await automaticRollback(env, impact, now);
     if (rollback) {
       // Recovery uses deployment history only. The new batch has not been
       // evaluated, even when the rollback itself completed successfully.

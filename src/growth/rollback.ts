@@ -1,21 +1,46 @@
 import { control, limit } from './control.js';
+import { deployedActivity } from './maintenance.js';
 import { remember, type Task } from './strategy.js';
 import { git, workspace } from './workspace.js';
 import type { WorkspaceImpact } from './outcomes.js';
 
-// Only undo an exact recorded automatic change. Fast-forward to a new
-// commit containing its parent's tree, never reset or stash operator work.
-export async function automaticRollback(env: NodeJS.ProcessEnv, impact: WorkspaceImpact) {
+// The latest review is read on demand. Never store a file name, commit ID,
+// conversation, or function argument in this summary.
+function reportReview(result: string, now: number) {
+  const run = control()!;
+  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone }).format(now);
+  const text = '自己改修レビュー（' + day + '）' + result;
+  if (run.get('workspaceReview') !== text) run.set('workspaceReview', text);
+}
+
+export async function automaticRollback(env: NodeJS.ProcessEnv, impact: WorkspaceImpact, now = Date.now()) {
   const run = control();
-  if (!run || !/^(1|true|yes|on|enabled)$/i.test(env.GROWTH_AUTO_ROLLBACK?.trim() || '1')) return;
-  const { main } = await workspace(env);
+  if (!run) return;
+  const enabled = /^(1|true|yes|on|enabled)$/i.test(env.GROWTH_AUTO_ROLLBACK?.trim() || '1');
+  const { main, read, dir } = await workspace(env);
   const change = run.db.prepare('SELECT parent,fingerprint,task FROM changes WHERE sha=?').get(main);
   if (!change) return;
   const parent = String(change.parent);
   const min = Math.max(10, limit(env.GROWTH_ROLLBACK_MIN_SAMPLES, 20));
   const drop = Math.max(10, limit(env.GROWTH_ROLLBACK_DROP_PERCENT, 20, 100)) / 100;
-  if (!impact.regression(parent, main, min, drop)) return;
-  return undoRevision(env,main,false);
+  if (impact.regression(parent, main, min, drop)) {
+    if (enabled) return undoRevision(env, main, false, now);
+    reportReview('悪化を検知（自動復元は無効）', now);
+    return;
+  }
+  if (await read('rev-parse', '--abbrev-ref', 'HEAD') !== 'main' ||
+      await read('--no-optional-locks', 'status', '--porcelain', '--untracked-files=no')) {
+    reportReview('観察継続（作業中の変更あり）', now);
+    return;
+  }
+  const files = await git(dir, ['diff-tree', '--no-commit-id', '-r', '--name-only', '--no-renames',
+    '--diff-filter=AM', '-z', parent, main]);
+  const activity = deployedActivity(env, dir, files.split('\0').filter(Boolean), now);
+  const decision = activity === 'idle' ? '未使用の関数はアーカイブ候補（要確認）'
+    : activity === 'unseen' ? '観察継続（変更後の利用記録なし）'
+    : !impact.hasSamples(parent, main, min) ? '観察継続（採用前後の標本不足）'
+    : '維持（明確な悪化なし）';
+  reportReview(decision, now);
 }
 
 export async function recoverAdoption(env: NodeJS.ProcessEnv) {
@@ -27,12 +52,14 @@ export async function recoverAdoption(env: NodeJS.ProcessEnv) {
     run.set('pendingSmoke','');
     return '採用後の確認対象が現在の版と異なるため、作業中のファイルを保持しました。';
   }
-  const result = await undoRevision(env,main,true);
+  const result = await undoRevision(env, main, true, Date.now());
   if ((await workspace(env)).main !== pending) run.set('pendingSmoke','');
   return result;
 }
 
-async function undoRevision(env: NodeJS.ProcessEnv, expected: string, immediate: boolean) {
+// Only undo an exact recorded automatic change. Fast-forward to a new
+// commit containing its parent's tree, never reset or stash operator work.
+async function undoRevision(env: NodeJS.ProcessEnv, expected: string, immediate: boolean, now: number) {
   const run = control()!;
   const { dir, main, head, branch, read } = await workspace(env);
   const change = run.db.prepare('SELECT parent,fingerprint,task FROM changes WHERE sha=?').get(main);
@@ -43,6 +70,7 @@ async function undoRevision(env: NodeJS.ProcessEnv, expected: string, immediate:
       await read('for-each-ref', '--format=%(worktreepath)%(symref)', ref) ||
       await read('show', '-s', '--format=%P', main) !== parent ||
       await read('status', '--porcelain', '--untracked-files=no')) {
+    reportReview('悪化を検知。未採用の提案または作業中の変更があるため自動復元を保留', now);
     return '悪化を検知。未採用の提案または作業中の変更があるため自動復元を保留しました。';
   }
   const tree = await read('rev-parse', parent + '^{tree}');
@@ -55,5 +83,6 @@ async function undoRevision(env: NodeJS.ProcessEnv, expected: string, immediate:
   remember(parent, String(change.fingerprint), change.task as Task, 'reverted');
   await git(dir, ['update-ref', '--no-deref', ref, sha, head]);
   if (env.GROWTH_PUSH === '1') run.set('pendingPush', sha);
+  reportReview(immediate ? '採用後の確認に失敗し自動復元' : '悪化を検知し自動復元', now);
   return (immediate ? '採用後の動作確認に失敗し、直前の版を復元しました。' : '指標の悪化を検知し、直前の自動変更を復元しました。') + sha.slice(0, 12);
 }
