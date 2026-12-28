@@ -331,3 +331,23 @@ test('changing an ACP executable or arguments clears all credentials projected i
     await saveWizard(choose({ 'CLI に渡す': apiKey }), root, p.id, true);
   }
 });
+
+test('a freshly initialized workspace can submit a chat preference for review without exposing operator settings', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(input(basic),root,p.id,false);
+  const env = resolveBotEnv(p.id,{},root);
+  const { evolveSource } = await import('../src/growth/source.js');
+  const metrics = {requests: 1, down: 0, corrections: 0, failures: 0};
+  const git = (...args: string[]) => execFileSync('git',args,{cwd:p.work,encoding:'utf8'}).trim();
+  const original = git('rev-parse','main');
+  assert.equal(git('rev-parse','growth/sakura'),original);
+  await evolveSource(env,metrics,{plan: async sources => {
+    assert.deepEqual(Object.keys(sources).sort(),tree(p.template).files.sort());
+    assert.doesNotMatch(JSON.stringify(sources),/SAMPLE-token|private-test-key|123,456/);
+    return {file:'config.json',find:'簡潔',replace:'箇条書き'};
+  }});
+  assert.equal(git('rev-parse','main'),original);
+  assert.equal(git('status','--porcelain'),'');
+  assert.equal(JSON.parse(git('show','growth/sakura:config.json')).replyStyle,'箇条書き');
+  assert.equal(JSON.parse(read(path.join(p.work,'config.json'))).replyStyle,'簡潔');
+});
