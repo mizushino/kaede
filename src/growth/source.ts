@@ -1,5 +1,6 @@
 import { advanceProject } from './project.js';
 import { growthPolicy } from './materials.js';
+import { trackExploration } from './curiosity.js';
 import { BudgetExceeded, control, withControl } from './control.js';
 import { urgent, weeklyGoal, week } from './strategy.js';
 import { audit } from './maintenance.js';
@@ -42,6 +43,11 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
   let smoke: (() => Promise<boolean>) | undefined;
   if (run?.get('pendingSmoke')) throw new Error('Pending adoption check');
   const task = options.task ?? 'owner';
+  const track = (sha?: string) => {
+    if (!run || options.revert || options.move) return;
+    const topic = options.project?.topic ?? options.priority?.topic;
+    if (options.exploration || topic) trackExploration(run, env, options.now ?? Date.now(), task, topic, sha);
+  };
   if (options.revert) {
     if (base !== head || await read('log', '-1', '--format=%s', head) !== title) throw new Error('No growth commit to revert');
     tree = await read('rev-parse', head + '^^{tree}');
@@ -60,6 +66,7 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
     } else {
       const edits = await propose(env, sources, evidence, auditResult, options);
       if (!edits) {
+        track();
         options.project?.finish();
         return options.task ? maintenance + '\nワークスペース変更なし' : 'ワークスペース変更なし';
       }
@@ -79,10 +86,12 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
   const sha = await read('commit-tree', tree, '-p', base, '-m', title);
   if (fingerprint) run?.db.prepare('INSERT OR REPLACE INTO changes VALUES (?,?,?,?)').run(sha, base, fingerprint, task);
   await git(dir, ['update-ref', '--no-deref', ref, sha, head]);
+  track(sha);
   if (options.revert) {
     // Operator reversions are permanent too, without attributing them to a
     // measured regression or copying the patch into the control database.
     run?.db.prepare('INSERT OR IGNORE INTO reverted SELECT fingerprint FROM changes WHERE sha=?').run(base);
+    run?.set('reversal/' + sha, base);
   }
   options.project?.finish(sha);
   let status = options.revert ? '' : await applyCandidate(env, sha, base, smoke);
@@ -116,14 +125,15 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
       } catch { sync = '送信保留中\n'; }
     }
     const header = sync + goal.report + '\n';
-    const priority = curiosityEnabled(env) && goal.task !== 'owner' ? impact.questions.ranked(growthPolicy(env))[0] : undefined;
+    const priority = curiosityEnabled(env) && goal.task !== 'owner'
+      ? impact.questions.ranked(growthPolicy(env), run, now).find(q => urgent(evidence) || !q.paused) : undefined;
     const project = await advanceProject(env, run, impact, now, async () => {
       const { dir,main } = await workspace(env);
       return (await snapshot(dir, main)).sources;
     }, undefined, urgent(evidence));
-    if (urgent(evidence)) return header + await evolveSource(env, evidence, { task: goal.task, priority });
+    if (urgent(evidence)) return header + await evolveSource(env, evidence, { task: goal.task, priority, now });
     if (project) {
-      const result = await evolveSource(env, evidence, { task: goal.task, project });
+      const result = await evolveSource(env, evidence, { task: goal.task, project, now });
       run.set('explored', String(now));
       return header + result;
     }
@@ -135,7 +145,7 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
     const last = Number(run.get('explored'));
     if (now - last < week) return header + '次の自主探索まで待機中';
     const result = await evolveSource(env, evidence, {
-      task: goal.task, exploration: goal.objective,
+      task: goal.task, exploration: goal.objective, now,
       priority: env.GROWTH_PROJECTS_ENABLED === '0' && priority && priority.score > 0 ? priority : undefined,
     });
     run.set('explored', String(now));

@@ -26,6 +26,7 @@ export function progress(env: NodeJS.ProcessEnv, count = 3) {
     const candidate = item && !latest.includes('Kaedeへの依頼候補')
       ? '直近の依頼候補 (' + item + ') ' + previewIssue(item).title : '';
     return [run.get('roadmap'), projectReport(run), run.get('workspaceReview'), costs(env,run), candidate,
+      curiosityEnabled(env) && run.get('explorationReview'),
       curiosityEnabled(env) && run.get('openQuestions'),
       !latest.includes('会話の確認テスト') && practiceReport(env, run), latest,
       ...diary(run).reverse().slice(0,count).map(e => e.date + '　' + e.text)]
@@ -52,8 +53,6 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
       run.set('checked', date);
     }
     const curious = curiosityEnabled(env);
-    const questions = curious ? impact.questions.report(growthPolicy(env)) : '';
-    if (questions !== (run.get('openQuestions') || '')) run.set('openQuestions', questions);
     if (curious) {
       const goal = weeklyGoal(run, env, impact.recent, now);
       if (!config.source) lines.push(goal.report);
@@ -87,6 +86,8 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
       if (result) lines.push(result);
     } catch (error) { postpone(error, '自主練習'); }
     run.remaining();
+    const questions = curious ? impact.questions.report(growthPolicy(env), run, now) : '';
+    if (questions !== (run.get('openQuestions') || '')) run.set('openQuestions', questions);
     // Strictly numeric observations and reviewed templates only. Never retain
     // user text, a proposal, a file path or a model-generated narrative here.
     const text = [

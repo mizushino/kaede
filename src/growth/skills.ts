@@ -36,6 +36,7 @@ export type Experience = {
   forecast?: number;
   reviewed?: boolean;
   revision?: string;
+  signalAt?: number;
   // One outcome per executed workspace function, keyed by the same digest as usage.
   functions?: Record<string, 'passed' | 'failed'>;
   pendingDelivery?: { source?: Evidence; issues?: Evidence };

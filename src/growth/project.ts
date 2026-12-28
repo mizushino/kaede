@@ -109,7 +109,8 @@ export async function advanceProject(env: NodeJS.ProcessEnv, run: Control, impac
     run.set('project', JSON.stringify({ ...value, day }));
     if (value.stage === 'done') run.set('explored', String(now));
   };
-  const ranked = impact.questions.ranked(growthPolicy(env)).filter(q => q.score > 0);
+  const policy = growthPolicy(env);
+  const ranked = impact.questions.ranked(policy, run, now).filter(q => q.score > 0 && !q.paused);
   if (!p || (p.stage === 'done' && now-p.started >= 2*week && p.day !== day)) {
     const topic = owner !== digest('') ? 'owner' : ranked[0]?.topic;
     if (topic) save({ owner, topic, started: now, day, stage: 'research' });
@@ -136,7 +137,7 @@ export async function advanceProject(env: NodeJS.ProcessEnv, run: Control, impac
     const brief = [title(p.topic), approaches[approach],
       approach === 'function' ? 'Propose a new functions/*.ts tool with export function createTools(), returning [{name, description, parameters: JSON schema object, handler: async function}]. Test its handler. No dependencies or side effects.' : '',
     ].filter(Boolean).join('\n');
-    return { brief, reference: result.excerpt, tool: approach === 'function', finish: (sha?: string) => save({ ...p!, baseline: main, sha,
+    return { brief, topic: priority?.topic, reference: result.excerpt, tool: approach === 'function', finish: (sha?: string) => save({ ...p!, baseline: main, sha,
       stage: sha ? 'review' : 'done', conclusion: sha ? undefined : '根拠が不足し変更を見送りました。' }) };
   }
   const { main } = await workspace(env);
@@ -145,7 +146,7 @@ export async function advanceProject(env: NodeJS.ProcessEnv, run: Control, impac
     else if (now - p.started > 4*week) save({ ...p, stage: 'done', conclusion: '未採用のため評価を保留しました。' });
     return;
   }
-  if (main !== p.sha || now - p.deployed! >= week) {
+  if (main !== p.sha || now - p.deployed! >= policy.review.days * 86_400_000) {
     const conclusion = main === p.sha ? impact.effect(p.baseline!, main) : '別の版に切り替わったため効果判定を保留しました。';
     save({ ...p, stage: 'done', conclusion });
   }

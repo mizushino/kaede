@@ -264,6 +264,7 @@ export class GrowthStore {
     const prior = p.events.find(e => replyTo && e.replyId === replyTo);
     if (prior && /違う|訂正|間違|正しくは|ではなく|じゃなく|instead|incorrect/i.test(question)) {
       prior.correction = question;
+      prior.signalAt = Date.now();
       for (const s of p.skills) if (prior.used?.includes(s.source)) s.disputed = true;
       prior.reviewed = false;
       if (p.pending?.source === prior.id) delete p.pending;
@@ -299,6 +300,7 @@ export class GrowthStore {
           if (latest && event && !event.failure) {
             event.failure = kind;
             if (latest.pending?.source === id) delete latest.pending;
+            event.signalAt = Date.now();
             event.reviewed = false;
             this.save(user, latest, false);
           }
@@ -315,6 +317,7 @@ export class GrowthStore {
     if (e.replyId === replyId && e.answer === answer) return;
     e.replyId = replyId;
     e.answer = answer;
+    e.signalAt = Date.now();
     if (p.pending?.source === e.id) delete p.pending;
     e.reviewed = false;
     this.save(user, p, false);
@@ -325,6 +328,7 @@ export class GrowthStore {
     const e = p?.events.find(event => event.replyId === replyId);
     if (!p || !e || (remove ? e.feedback !== value : e.feedback === value)) return;
     e.feedback = remove ? undefined : value;
+    if (!remove) e.signalAt = Date.now();
     syncPendingRating(e);
     if (p.pending?.source === e.id) delete p.pending;
     e.reviewed = false;

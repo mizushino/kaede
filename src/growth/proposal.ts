@@ -3,7 +3,7 @@ import { BudgetExceeded, control, limit } from './control.js';
 import { actions, goalInstructions, recentLessons, selectedInterest, urgent, type Task } from './strategy.js';
 import { archiveDir, type audit } from './maintenance.js';
 import { askModel, metricsSchema, type Evidence } from './model.js';
-import type { Priority } from './questions.js';
+import type { Priority, Topic } from './questions.js';
 import { growthPolicy } from './materials.js';
 import { growthObjectives } from './runner.js';
 
@@ -21,7 +21,8 @@ export type Edit = z.infer<typeof editSchema>;
 export type Options = {
   revert?: boolean; plan?: Plan; check?: Check; exploration?: string; task?: Task;
   priority?: Priority;
-  project?: { brief: string; reference?: string; tool: boolean; finish: (sha?: string) => void };
+  now?: number;
+  project?: { topic?: Topic; brief: string; reference?: string; tool: boolean; finish: (sha?: string) => void };
   move?: { file: string; restore: boolean };
 };
 

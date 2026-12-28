@@ -1,4 +1,6 @@
 import { control, limit } from './control.js';
+import { reopenAfterRollback } from './questions.js';
+import { noteReversion, reviewExploration } from './curiosity.js';
 import { deployedActivity } from './maintenance.js';
 import { digest, remember, type Task } from './strategy.js';
 import { git, workspace } from './workspace.js';
@@ -18,6 +20,13 @@ export async function automaticRollback(env: NodeJS.ProcessEnv, impact: Workspac
   if (!run) return;
   const enabled = /^(1|true|yes|on|enabled)$/i.test(env.GROWTH_AUTO_ROLLBACK?.trim() || '1');
   const { main, read, dir } = await workspace(env);
+  const reverted = run.get('reversal/' + main);
+  if (reverted) {
+    reopenAfterRollback(run, reverted);
+    noteReversion(run, env, reverted, now);
+    run.set('reversal/' + main, '');
+    reportReview('手動の取り消しを確認。以前の改善評価を解除', now);
+  }
   const change = run.db.prepare('SELECT parent,fingerprint,task FROM changes WHERE sha=?').get(main);
   if (!change) return;
   const parent = String(change.parent);
@@ -39,6 +48,7 @@ export async function automaticRollback(env: NodeJS.ProcessEnv, impact: Workspac
     reportReview('観察継続（作業中の変更あり）', now);
     return;
   }
+  if (!activity || activity === 'used') reviewExploration(run, env, impact, parent, main, now, functionId);
   const decision = activity === 'idle' ? '未使用の関数はアーカイブ候補（要確認）'
     : activity === 'unseen' ? '観察継続（変更後の利用記録なし）'
     : impact.comparison(parent, main, functionId).samples < min ? '観察継続（採用前後の標本不足）'
@@ -83,6 +93,8 @@ async function undoRevision(env: NodeJS.ProcessEnv, expected: string, immediate:
     throw new Error('Workspace changed before rollback');
   }
   await git(dir, ['merge', '--ff-only', '--no-overwrite-ignore', '--no-edit', sha]);
+  reopenAfterRollback(run, main);
+  noteReversion(run, env, main, now);
   remember(parent, String(change.fingerprint), change.task as Task, 'reverted');
   await git(dir, ['update-ref', '--no-deref', ref, sha, head]);
   if (env.GROWTH_PUSH === '1') run.set('pendingPush', sha);

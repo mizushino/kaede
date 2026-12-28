@@ -834,3 +834,57 @@ test('only attributable replies enter the denominator of the correction rate', (
   assert.equal(impact.regression('before', 'after', 20, .2, key), true, 'four of 20 replies were corrected');
   assert.equal(impact.regression('before', 'after', 21, .2, key), false, 'only 20 replies were observed');
 });
+
+test('a measured project closes only its own issue, suppresses old evidence and detects recurrence', async t => {
+  const { env, dir, head } = await fixture(t);
+  git(dir, 'restore', '--staged', '--worktree', file);
+  const ai = { ...env, GROWTH_SOURCE_ENABLED: '1', GROWTH_CHAT_URL: 'https://model.invalid', GROWTH_MODEL: 'test', GROWTH_MAX_RETRIES: '0' };
+  const before = activeRevision(ai)!;
+  const impact = new WorkspaceImpact();
+  const zero = { requests: 0, failures: 0, down: 0, corrections: 0 };
+  const start = Date.now(), day = 86_400_000;
+  const evidence = (revision: string, i: number, at: number, uncertain = false) => ({
+    revision, at, id: String(i), replyId: 'r' + i, question: 'private question ' + i,
+    answer: uncertain ? '未確認です' : '確認しました',
+  });
+  impact.observe(Array.from({ length: 5 }, (_, i) => evidence(before, i, start, i < 2)));
+  const cycle = (n: number) => runWorkspaceCycle(ai, zero, start + day * n, impact);
+  const report = () => withControl(ai, async run => impact.questions.report(undefined, run));
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const choice = ++calls === 1 ? { approach: 'guide', reference: 0 }
+      : calls === 2 ? { file: 'guide.md', find: '', replace: 'Check the source.' } : null;
+    return Response.json({ choices: [{ message: { content: JSON.stringify(choice) } }] });
+  });
+  for (let n = 0; n < 4; n++) await cycle(n);
+  assert.match(await report(), /根拠の不足.*2件/);
+  git(dir, 'merge', '--ff-only', 'growth/child');
+  const after = head();
+  await cycle(4);
+  impact.observe(Array.from({ length: 4 }, (_, i) => evidence(after, i + 10, start + day * 5)));
+  await cycle(10);
+  assert.doesNotMatch(await report(), /解決済み/);
+  await cycle(11);
+  assert.doesNotMatch(await report(), /解決済み/, 'insufficient samples');
+  impact.observe([evidence(after, 20, start + day * 12)]);
+  await cycle(12);
+  assert.match(await report(), /解決済み.*根拠の不足/);
+  await cycle(16);
+  await withControl(ai, async run => {
+    assert.equal(impact.questions.ranked(undefined, run).length, 0);
+    assert.doesNotMatch(run.get('resolvedQuestions')! + run.get('explorations')!, /private|未確認です/);
+    assert.equal(JSON.parse(run.get('project')!).stage, 'done');
+  });
+  impact.observe([evidence(after, 30, start + day * 17, true)]);
+  assert.match(await report(), /再発.*根拠の不足.*1件/);
+  assert.doesNotMatch(await report(), /解決済み/);
+  impact.observe([evidence(after, 31, start + day * 18, true)]);
+  await cycle(18);
+  await withControl(ai, async run => assert.equal(JSON.parse(run.get('project')!).stage, 'research'));
+  await withControl(ai, () => evolveSource(ai, zero, { revert: true }));
+  assert.match(await report(), /再発/, 'proposing a reversal alone does not change live behavior');
+  git(dir, 'merge', '--ff-only', 'growth/child');
+  await withControl(ai, () => automaticRollback(ai, impact, start + day * 19));
+  assert.doesNotMatch(await report(), /再発|解決済み/);
+  assert.match(await report(), /根拠の不足.*4件/);
+});
