@@ -22,14 +22,34 @@ function canApprove(userId: string) {
 
 // Route replies synchronously before the ordinary message handler. An async
 // message collector would race that handler and deliver the same answer twice.
-const pending = new Map<string, { channelId: string; accept(message: Message): void }>();
+type PendingQuestion = {
+  channelId: string;
+  requesterId?: string;
+  accept(text: string): boolean;
+};
+const pending = new Map<string, PendingQuestion>();
 
 export function consumeQuestionReply(message: Message): boolean {
-  const id = message.reference?.messageId;
-  const question = id && pending.get(id);
-  if (!question || message.channelId !== question.channelId || message.type !== MessageType.Reply) return false;
-  if (!message.author.bot && !message.webhookId && !message.system && message.content.trim()) question.accept(message);
-  return true;
+  if (!pending.size) return false;
+  const humanText = !message.author.bot && !message.webhookId && !message.system && !!message.content.trim();
+  if (message.type === MessageType.Reply) {
+    const id = message.reference?.messageId;
+    const question = id && pending.get(id);
+    if (!question || message.channelId !== question.channelId) return false;
+    if (humanText && question.requesterId === message.author.id) question.accept(message.content);
+    return true;
+  }
+
+  // Leave forwards, commands and messages addressed to others on the normal route.
+  if (!humanText || message.type !== MessageType.Default || message.reference || message.attachments.size ||
+      /^!watch\b/i.test(message.content.trim()) || message.mentions?.users.size) return false;
+  let match: PendingQuestion | undefined;
+  for (const question of pending.values()) {
+    if (question.channelId !== message.channelId || question.requesterId !== message.author.id) continue;
+    if (match) return false; // Multiple questions require an explicit reply.
+    match = question;
+  }
+  return match?.accept(message.content) ?? false;
 }
 
 function parseAnswer(text: string, question: Question): Answer | undefined {
@@ -69,9 +89,12 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
     lines.push(`${numbers[i] ?? (i + 1) + '.'} ${option.label}${option.description ? ' - ' + option.description : ''}`);
   }
   if (approval) lines.push('承認する方はリアクションで選択してください。');
-  else if (question.multiSelect) lines.push('この質問に返信し、番号やラベルをカンマ区切りで指定してください。');
-  else if (reactions.length) lines.push('依頼した方がリアクションで選択するか、この質問に返信してください。');
-  else lines.push('依頼した方がこの質問に返信してください。');
+  else if (Array.from(pending.values()).some(q => q.channelId === channelId && q.requesterId === requesterId)) {
+    lines.push('質問が複数あるため、答えたい質問に直接返信してください。');
+  }
+  else if (question.multiSelect) lines.push('番号やラベルをカンマで区切って、このまま送ってください。');
+  else if (reactions.length) lines.push('リアクションで選ぶか、番号やラベルをそのまま送ってください。');
+  else lines.push('依頼した方はここにそのまま回答を送れます。');
   const prompt = confirm ? question.question : lines.join('\n');
   target.toolStarted = true;
   const message = await channel.send({ content: prompt, allowedMentions: { parse: [] } });
@@ -101,10 +124,12 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       resolve(result);
     }
 
-    pending.set(message.id, { channelId, accept(reply) {
-      if (approval || reply.author.id !== requesterId) return;
-      const result = parseAnswer(reply.content, question);
-      if (result) finish(result);
+    pending.set(message.id, { channelId, requesterId: approval ? undefined : requesterId, accept(text) {
+      if (approval) return false;
+      const result = parseAnswer(text, question);
+      if (!result) return false;
+      finish(result);
+      return true;
     } });
     if (signal?.aborted) { cancel(); return; }
     signal?.addEventListener('abort', cancel, { once: true });

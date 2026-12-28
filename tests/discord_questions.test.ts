@@ -54,6 +54,47 @@ function reply(id: string, content: string, user = '101', bot = false) {
   } as unknown as Message;
 }
 
+function post(content: string, user = '101') {
+  return { ...reply('', content, user), type: MessageType.Default, reference: null } as Message;
+}
+
+test('plain answers are restricted to the requester and channel and consumed only once', async t => {
+  const { messenger, prompt } = fixture(t);
+  const ready = prompt();
+  const request = messenger.requestUserInput('どの地域の天気を調べますか？');
+  await ready;
+  const answer = post('東京');
+  for (const other of [
+    post('大阪', '999'), post('!watch off'), post('  '),
+    { ...answer, channelId: '200' }, { ...answer, webhookId: '123' },
+    { ...answer, system: true }, { ...answer, author: { id: '101', bot: true } },
+    { ...answer, attachments: new Map([['file', {}]]) },
+    { ...answer, mentions: { users: new Map([['999', {}]]) } },
+  ]) assert.equal(consumeQuestionReply(other as Message), false);
+  await receive({
+    duplicate: () => false,
+    filter: { shouldRespond() { assert.fail('Answer reached normal chat'); } },
+    growth: { forChannel() { assert.fail('Answer reached learning'); } },
+  } as unknown as MessageContext, { ...answer, guildId: '123' } as Message);
+  assert.deepEqual(await request, { answer: '東京', wasFreeform: true });
+  assert.equal(consumeQuestionReply(post('次の依頼')), false);
+});
+
+test('concurrent questions for one requester require a direct reply until only one remains', async t => {
+  const { messenger, prompt } = fixture(t);
+  const first = prompt();
+  const city = messenger.requestUserInput('地域は？');
+  const id = await first;
+  const second = prompt();
+  const day = messenger.requestUserInput('いつ？');
+  await second;
+  assert.equal(consumeQuestionReply(post('明日')), false);
+  assert.equal(consumeQuestionReply(reply(id, '東京')), true);
+  assert.equal(consumeQuestionReply(post('明日')), true);
+  assert.equal((await city).answer, '東京');
+  assert.equal((await day).answer, '明日');
+});
+
 test('Copilot accepts only a human requester replying to the specific prompt', async t => {
   const { messenger, prompt } = fixture(t);
   const ready = prompt();
@@ -108,7 +149,7 @@ test('MCP requires a matching current request and enforces requester, choices an
   react('101', '2️⃣');
   const second = await next;
   consumeQuestionReply(reply(second, 'blue,invalid'));
-  consumeQuestionReply(reply(second, '１,blue,red'));
+  assert.equal(consumeQuestionReply(post('１,blue,red')), true);
   const { responses } = JSON.parse((await request).content[0].text);
   assert.equal(responses[0].answer, 'blue');
   assert.deepEqual(responses[1].answers, ['red', 'blue']);
@@ -121,6 +162,8 @@ test('ACP approval requires an authorized reaction, independently of the person 
   const id = await ready;
   react('101', '1️⃣');
   react('999', '1️⃣', true);
+  assert.equal(consumeQuestionReply(post('Allow')), false);
+  assert.equal(consumeQuestionReply(post('Allow', '999')), false);
   consumeQuestionReply(reply(id, 'Allow', '999'));
   react('999', '2️⃣');
   assert.deepEqual(await request, { answer: 'Deny', wasFreeform: false });
@@ -134,6 +177,7 @@ test('questions are removed on timeout', async t => {
   const id = await ready;
   assert.deepEqual(await request, { answer: '', wasFreeform: true });
   assert.equal(consumeQuestionReply(reply(id, 'late')), false);
+  assert.equal(consumeQuestionReply(post('late')), false);
 });
 
 function copilotTurn(t: TestContext) {
