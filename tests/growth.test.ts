@@ -398,3 +398,22 @@ test('a repeated false calculation cannot become a reusable lesson',async t=>{
     assert.match(store.review('3','approve'),/提案はありません/);
   }
 });
+
+test('managed bots use memory while migrations preserve existing channel enrollment', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-enrollment-'));
+  const old = process.env;
+  t.after(() => {
+    process.env = old;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const planner = createPlanner({GROWTH_REFLECT_WITH_AI:'0'});
+  const channel = () => new GrowthChannels(dir, '1', planner).forChannel('2');
+  process.env = {...old, KAEDE_MANAGED:'1'};
+  channel().join('3');
+  const session = channel().session('3');
+  assert.ok(session);
+  assert.ok(fs.existsSync(path.join(dir, 'memory/1/2/3.json')));
+  fs.renameSync(path.join(dir, 'memory'),path.join(dir, 'growth'));
+  assert.equal(channel().session('3'),session);
+  assert.ok(!fs.existsSync(path.join(dir, 'memory')));
+});

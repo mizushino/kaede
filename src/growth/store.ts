@@ -7,6 +7,12 @@ import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
 import { execute, normalize, excerpt, previewSchema, recall, replay, sensitive, validity, usable, conflict, type Experience, type Planner, type Skill } from './skills.js';
 
+// A migrated bot keeps its existing enrollment and consent records in place.
+function memoryRoot(configDir: string) {
+  const legacy = path.join(configDir, 'growth');
+  return process.env.KAEDE_MANAGED === '1' && !fs.existsSync(legacy) ? path.join(configDir, 'memory') : legacy;
+}
+
 const DAY = 86_400_000;
 const MAX_SKILLS = 24;
 type Evaluation = ReturnType<typeof replay>;
@@ -107,7 +113,7 @@ export class GrowthStore {
     private readonly revision?: () => string | undefined,
   ) {
     if (![botId, channelId].every(id => /^\d+$/.test(id))) throw new Error('Invalid growth scope');
-    this.dir = path.join(configDir, 'growth', botId, channelId);
+    this.dir = path.join(memoryRoot(configDir), botId, channelId);
   }
 
   private file(user: string): string {
@@ -433,7 +439,7 @@ export class GrowthChannels {
     private readonly revision?: () => string | undefined,
   ) {
     if (!/^\d+$/.test(botId)) throw new Error('Invalid bot ID');
-    this.root = path.join(configDir, 'growth', botId);
+    this.root = path.join(memoryRoot(configDir), botId);
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
   }
 

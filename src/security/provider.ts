@@ -63,7 +63,7 @@ function homeDirectories(home: string, provider: Provider) {
 export function providerLaunch(provider: Provider, command: string | undefined, env: NodeJS.ProcessEnv, growthDir?: string) {
   if (process.platform !== 'linux' || process.env.KAEDE_RESTRICTED !== '1') return;
   const { workspace, config, temp } = runtimeConfig();
-  if (['growth', 'growth-control', 'function-use'].some(dir => overlaps(temp, path.join(config, dir)))) {
+  if (['memory', 'growth', 'growth-control', 'function-use'].some(dir => overlaps(temp, path.join(config, dir)))) {
     throw new Error('Provider temporary storage overlaps private bot state');
   }
   const home = storageRoot(path.join(config, 'home'), true);
