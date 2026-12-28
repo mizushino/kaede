@@ -1,6 +1,6 @@
 import { DiscordBot } from './discord/bot.js';
 import { logger } from './core/logger.js';
-import { killAllAcpChildren } from './providers/index.js';
+import { killAllAcpChildren } from './providers/acp_children.js';
 
 const bot = new DiscordBot();
 bot.start().catch(logger.error);

@@ -1,6 +1,6 @@
 import { growthCycle } from './growth/cycle.js';
 import { isPaused } from './growth/stop.js';
-import { functionsPath, storageRoot } from './workspace_paths.js';
+import { functionsPath } from './workspace_paths.js';
 import type { ModelListing } from '../providers/base_agent.js';
 import type { ContextUsageInfo, ReasoningEffort } from '../providers/provider.js';
 import { RequestCounter } from './counter.js';
@@ -13,13 +13,12 @@ import fs from 'fs';
 import path from 'path';
 import { writeFile } from 'fs/promises';
 import { logger } from './logger.js';
-import { getConfiguredTemporaryDir } from './temporary_dir.js';
+import { runtimeConfig, providers } from './config.js';
 
 export type SessionScope = 'channel' | 'server';
-export const AGENT_PROVIDER_TYPES = ['copilot', 'claude', 'codex', 'antigravity', 'acp'] as const;
+export const AGENT_PROVIDER_TYPES = providers;
 export type AgentProviderType = typeof AGENT_PROVIDER_TYPES[number];
 
-const DEFAULT_PROVIDER: AgentProviderType = 'copilot';
 const PROVIDER_SDK_PACKAGE: Record<AgentProviderType, string> = {
   copilot: '@github/copilot-sdk',
   claude: '@anthropic-ai/claude-agent-sdk @anthropic-ai/claude-code',
@@ -71,14 +70,15 @@ export abstract class Bot {
   private processedMessages = new Set<string>();
 
   constructor() {
-    this.workspaceDir = storageRoot(process.env.WORKSPACE_DIR || 'workspace');
-    this.temporaryDir = getConfiguredTemporaryDir();
-    this.functionsDir = functionsPath(this.workspaceDir);
-    this.agentName = process.env.AGENT_NAME || 'agent';
-    this.configDir = path.resolve(process.env.CONFIG_DIR || path.join('.kaede', this.agentName));
-    this.providerType = this.normalizeProvider(process.env.AGENT_PROVIDER);
-    this.model = this.resolveInitialModel(this.providerType);
-    this.sessionScope = (process.env.SESSION_SCOPE as SessionScope) || 'channel';
+    const config = runtimeConfig();
+    this.workspaceDir = config.workspace;
+    this.temporaryDir = config.temp;
+    this.functionsDir = functionsPath(config.workspace);
+    this.agentName = config.name;
+    this.configDir = config.config;
+    this.providerType = config.provider;
+    this.model = config.model;
+    this.sessionScope = config.scope;
     this.counter = new RequestCounter(this.configDir);
     this.scheduler = new Scheduler(
       path.join(this.configDir, 'schedules.json'),
@@ -160,8 +160,8 @@ export abstract class Bot {
   }
 
   protected isDuplicate(messageId: string): boolean {
-    const wasNew = this.processedMessages.add(messageId);
-    if (!wasNew) return true;
+    if (this.processedMessages.has(messageId)) return true;
+    this.processedMessages.add(messageId);
     if (this.processedMessages.size > 1000) {
       this.processedMessages = new Set([...this.processedMessages].slice(-500));
     }
@@ -197,10 +197,14 @@ export abstract class Bot {
     if (!agent) {
       logger.log(`[BOT] Creating ${this.providerType} agent (model: ${this.model || 'default'}, scope: ${this.sessionScope}) for ${this.sessionScope === 'server' ? 'server' : 'channel'} ${sessionKey}`);
       await this.loadAgentClass();
-      const messenger = this.createMessenger(channelId);
-      agent = this.createAgent(messenger, sessionKey);
-      this.sessions.set(sessionKey, agent);
-    } else if (agent.messenger.channelId !== channelId) {
+      // A second incoming message can arrive during provider initialization.
+      agent = this.sessions.get(sessionKey);
+      if (!agent) {
+        agent = this.createAgent(this.createMessenger(channelId), sessionKey);
+        this.sessions.set(sessionKey, agent);
+      }
+    }
+    if (agent.messenger.channelId !== channelId) {
       // Update active channel for typing indicators and status
       agent.messenger.setActiveChannel(channelId);
     }
@@ -227,25 +231,6 @@ export abstract class Bot {
   }
 
   abstract start(): Promise<void>;
-
-  private normalizeProvider(value?: string): AgentProviderType {
-    const normalizedValue = value?.trim().toLowerCase();
-    if (!normalizedValue) return DEFAULT_PROVIDER;
-    if (normalizedValue === 'gemini') {
-      throw new Error('Gemini CLI support was removed. Install Antigravity CLI and set AGENT_PROVIDER=antigravity.');
-    }
-
-    if ((AGENT_PROVIDER_TYPES as readonly string[]).includes(normalizedValue)) {
-      return normalizedValue as AgentProviderType;
-    }
-
-    logger.log(`[BOT] Unknown provider "${value}" from AGENT_PROVIDER, falling back to ${DEFAULT_PROVIDER}`);
-    return DEFAULT_PROVIDER;
-  }
-
-  private resolveInitialModel(_provider: AgentProviderType): string {
-    return process.env.AGENT_MODEL?.trim() || '';
-  }
 
   private createAgent(messenger: Messenger, sessionKey: string): Agent {
     const AgentCtor = this.agentClass;

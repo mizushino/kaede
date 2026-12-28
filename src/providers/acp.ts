@@ -1,3 +1,5 @@
+import { trackAcpChild, untrackAcpChild, killProcessGroup } from './acp_children.js';
+export { killAllAcpChildren } from './acp_children.js';
 import { workspacePath } from '../core/workspace_paths.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import fs from 'fs/promises';
@@ -153,52 +155,6 @@ function formatSpawnError(command: string, err: unknown): Error {
     return new Error(`ACP CLI not found (tried: ${command}).`);
   }
   return new Error(`Failed to start ACP CLI (${command}): ${error.message}`);
-}
-
-const liveAcpChildren = new Set<ChildProcessWithoutNullStreams>();
-let killAllHookInstalled = false;
-
-function installKillAllHook(): void {
-  if (killAllHookInstalled) return;
-  killAllHookInstalled = true;
-  const killAll = () => {
-    for (const child of liveAcpChildren) {
-      killProcessGroup(child, 'SIGKILL');
-    }
-    liveAcpChildren.clear();
-  };
-  process.on('exit', killAll);
-}
-
-function trackAcpChild(child: ChildProcessWithoutNullStreams): void {
-  installKillAllHook();
-  liveAcpChildren.add(child);
-}
-
-function untrackAcpChild(child: ChildProcessWithoutNullStreams): void {
-  liveAcpChildren.delete(child);
-}
-
-/** Force-kill every tracked ACP child and its pgroup. Used on hard shutdown. */
-export function killAllAcpChildren(): void {
-  for (const child of liveAcpChildren) {
-    killProcessGroup(child, 'SIGKILL');
-  }
-  liveAcpChildren.clear();
-}
-
-/**
- * Send a signal to the child's whole process group when possible (so MCP
- * servers / grandchildren spawned by the ACP CLI are also killed). Falls back
- * to a direct child kill when the pgroup is unknown.
- */
-function killProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
-  if (!child.pid || child.exitCode !== null || child.killed) return;
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
-    try { child.kill(signal); } catch { /* ignore */ }
-  }
 }
 
 /**
