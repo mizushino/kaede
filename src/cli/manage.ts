@@ -4,10 +4,12 @@ import {
   assertAvailableWorkspace, botPaths, isSecretKey, listBots, overlaps, resolveBotEnv, validatePolicy,
 } from '../core/config.js';
 import { chatSettings } from '../core/customization.js';
+import { areScheduleManagementToolsEnabled } from '../core/tool_features.js';
+import { curiosityEnabled, loadGrowthConfig } from '../growth/runner.js';
 import { git, initWorkspace } from '../growth/workspace.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
 import {
-  encodeSecrets, json, mkdir, read, readSettings, safePath, transaction, tree, write, type Paths, type Values,
+  copyAndHash, encodeSecrets, json, mkdir, read, readSettings, safePath, transaction, tree, write, type Paths, type Values,
 } from './files.js';
 import { configure } from './wizard.js';
 
@@ -32,16 +34,36 @@ function writeSettings(stage: string, policy: Values, secrets: Values) {
   write(path.join(stage, '.env'), encodeSecrets(secrets));
 }
 
-function templateFiles(p: Paths, destination?: string) {
-  const { files } = tree(p.template, destination);
+function usesTemplate(file: string, policy: Values) {
+  const name = file.split(path.sep).join('/');
+  if (name.startsWith('prompts/schedules/')) return areScheduleManagementToolsEnabled(policy);
+  const growth = loadGrowthConfig(policy);
+  if (name.startsWith('knowledge/')) return growth.source;
+  if (name === 'growth/interests.json') return growth.learning && curiosityEnabled(policy);
+  if (name.startsWith('growth/')) return growth.learning;
+  return true;
+}
+
+// Only provision newly enabled features during setup. User files always win.
+function installTemplates(p: Paths, draft: string, policy: Values, previous?: Values) {
+  const { files } = tree(p.template);
   if (files.some(f => /(^|[/\\])(\.env($|\.)|\.git([/\\]|$)|policy\.json$)/.test(f))) {
     throw new OperatorError('テンプレートに認証ファイル、管理設定または Git 履歴が含まれています。');
   }
-  return files;
+  const added: string[] = [];
+  for (const file of files) {
+    if (!usesTemplate(file, policy) || (previous && usesTemplate(file, previous))) continue;
+    if (existsSync(safePath(path.join(previous ? p.work : draft, file)))) continue;
+    const target = path.join(draft, file);
+    mkdir(path.dirname(target));
+    copyAndHash(safePath(path.join(p.template, file)), target);
+    added.push(file);
+  }
+  return added;
 }
 
 export async function saveWizard(io: ConsoleIO, root: string, name: string | undefined, setup: boolean) {
-  const { p, policy, secrets, config, personality, git: createRepo } = await configure(io, root, name, setup);
+  const { p, policy, previous, secrets, config, personality, git: createRepo } = await configure(io, root, name, setup);
   await transaction(p, async (stage, move) => {
     checkPaths(p, setup ? p.id : undefined);
     if (!setup && (existsSync(p.state) || listBots(root).includes(p.id))) {
@@ -49,7 +71,7 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
     }
     const draft = path.join(stage, 'workspace');
     mkdir(draft);
-    const templates = setup ? [] : templateFiles(p, draft);
+    const templates = installTemplates(p, draft, policy, previous);
     if (!setup) {
       unlinkSync(path.join(draft, 'config.json'));
       unlinkSync(path.join(draft, 'personality.md'));
@@ -70,6 +92,7 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
     if (!setup) move(draft, p.work);
     else {
       if (createRepo) move(path.join(draft, '.git'), path.join(p.work, '.git'));
+      for (const file of templates) move(path.join(draft, file), path.join(p.work, file));
       for (const f of ['config.json', 'personality.md']) move(path.join(draft, f), path.join(p.work, f), true);
     }
     for (const f of ['.env', 'policy.json']) move(path.join(stage, f), path.join(p.state, f), setup);
@@ -132,11 +155,7 @@ export async function migrate(io: ConsoleIO, p: Paths, useDefault: boolean, relo
     checkPaths(p, agent);
     const draft = path.join(stage, 'workspace');
     tree(source, draft);
-    for (const f of templateFiles(p)) {
-      if (existsSync(path.join(draft, f))) continue;
-      mkdir(path.dirname(path.join(draft, f)));
-      write(path.join(draft, f), read(path.join(p.template, f)));
-    }
+    installTemplates(p, draft, policy);
     chatSettings.parse(JSON.parse(read(path.join(draft, 'config.json'))));
     writeSettings(stage, policy, secrets);
     if (sharedRoot) move(source, archive);

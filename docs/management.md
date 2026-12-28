@@ -44,10 +44,21 @@ GROWTH を選ぶと、好奇心、自主練習、自己改修、自動採用、G
 
 | 場所 | 保存するもの |
 | --- | --- |
-| `workspace/sakura/` | [初期テンプレート](../templates/default/)、`config.json`、`personality.md`、関数、スキル、教材など |
+| `workspace/sakura/` | 会話設定と有効な機能に対応する[初期ファイル](../templates/default/) |
 | `.kaede/sakura/policy.json` | プロバイダー、応答範囲、権限、管理者 ID、予算など |
 | `.kaede/sakura/.env` | トークンや API キーなどの認証情報 |
 | `.kaede/sakura/home/` | プロバイダーごとの CLI ログイン先 |
+
+基本のファイルは `AGENTS.md`、`config.json`、`personality.md`、`prompts/commands/summary.prompt.md` の 4 件です。機能を有効にすると次のファイルも配置します。
+
+| 機能 | 追加するファイル |
+| --- | --- |
+| 定期タスク管理（既定で有効） | `prompts/schedules/daily.md` |
+| GROWTH | `growth/keywords.json`、`growth/procedures.json` |
+| GROWTH の好奇心 | `growth/interests.json` |
+| GROWTH の自己改修 | `knowledge/conversation.md` |
+
+`skills/`、`functions/`、`tests/`、`docs/`、`growth/exercises/` は最初のファイルを保存するときに作成します。
 
 Git 管理を選んだ場合、初期ファイルと入力した人格・会話設定がコミットされます。**個人情報や認証情報を人格、回答形式、プロンプトに書かないでください。**
 
@@ -65,7 +76,7 @@ npm start
 
 `npm run setup -- sakura` で既存値を確認しながら変更します。非表示の認証情報は空入力で維持します。`:clear` が表示された項目は解除できます。専用 AI の URL、Copilot の BYOK 接続先、ACP の実行コマンドや引数などを切り替えると、変更先に以前のキーが送られないよう該当の認証情報を解除します。必要に応じて新しいキーを入力してください。CLI 自体のログインキャッシュは維持されます。設定後は対象 Bot を再起動してください。
 
-再設定時に初めて Git を有効にすると空の履歴を作ります。既存のファイルを確認して必要なものだけを手動で登録します。すでに Git がある場合は履歴を維持します。
+`setup` で機能を有効にしたときは、その機能の初期ファイルのうち存在しないものだけを追加します。機能を無効にしてもファイルは残ります。再設定時に初めて Git を有効にすると空の履歴を作ります。すでに Git がある場合は履歴を維持します。再設定で追加したファイルは内容を確認して必要なものだけを手動で登録します。
 
 ## 旧構成からの移行
 
@@ -79,7 +90,7 @@ npm start
 | `.env` と `workspace/` 直下 | `npm run migrate -- sakura --default --relocate-root` |
 
 - 旧 `AGENT_NAME` が `sakura`、状態と一時保存先が `.kaede/sakura/` とその `tmp/` に一致することを確認してください。独自の関数・プロンプト・指示ファイルのパスや未対応の環境変数は事前に整理します。
-- ワークスペースを Git 履歴ごとコピーし、欠けているテンプレートを補います。同じファイル名がある場合は既存の内容を維持します。`config.json` は会話設定として検証されます。旧 `.env.sakura` は残り、起動時には移行後の設定が優先されます。
+- ワークスペースを Git 履歴ごとコピーし、基本ファイルと有効な機能の初期ファイルを補います。同じファイル名がある場合は既存の内容を維持します。`config.json` は会話設定として検証されます。旧 `.env.sakura` は残り、起動時には移行後の設定が優先されます。
 - `--default` では旧 `.env` を `.kaede/.backups/sakura/legacy.env` に退避します。`--relocate-root` では旧 `workspace/` を `workspace-before-sakura/` に退避します。移行後は必ず `AGENT=sakura` で起動してください。
 - 他の Bot と保存先が同一、または親子関係になる配置は拒否します。旧 `workspace/` 直下を使う Bot がある場合は、新規 Bot を追加する前に移行してください。
 

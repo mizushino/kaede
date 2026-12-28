@@ -78,7 +78,7 @@ export function encodeSecrets(values: Values) {
 
 // Copy regular files in bounded chunks, including large Git packfiles. Check
 // the opened descriptor too in case a path changed after the directory walk.
-function copyAndHash(from: string, to?: string) {
+export function copyAndHash(from: string, to?: string) {
   const fd = openSync(from, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let destination: number | undefined;
   try {

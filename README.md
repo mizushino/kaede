@@ -49,7 +49,7 @@ npm run init -- sakura
 
 プロバイダーと認証、Discord トークン、応答モード、会話履歴の共有範囲、性格・言語・回答形式、ツール、GROWTH、管理者、Git を順に設定します。**新規作成の既定値はメンションと返信、チャンネル単位の会話、手動承認、GROWTH 無効**です。Enter で既定値、`:back` で前の質問に戻り、`:cancel` で中止できます。秘密の入力は表示されません。
 
-保存を確認すると [初期テンプレート](templates/default/) と会話設定が `workspace/sakura/` に、認証情報と管理設定が `.kaede/sakura/` に作成されます。Git を選ぶとワークスペースの初期ファイルをコミットします。性格や回答形式には公開できる内容だけを書いてください。
+保存を確認すると、会話設定と[選択した機能の初期ファイル](docs/management.md#保存先と起動)が `workspace/sakura/` に、認証情報と管理設定が `.kaede/sakura/` に作成されます。初期設定のままならワークスペースは 5 ファイルです。Git を選ぶと初期ファイルをコミットします。性格や回答形式には公開できる内容だけを書いてください。
 
 ### 4. 診断して起動する
 
@@ -578,7 +578,7 @@ npm run growth -- issue diagnostics
 | [`AGENTS.md`](templates/default/AGENTS.md) | 会話の基本方針、ワークスペースの使い方、学習用の資料の編集方法 |
 | [`personality.md`](templates/default/personality.md) | 性格、口調、表現の好み |
 | `prompts/chat.md`（任意） | 基本方針と分けて管理したい追加指示がある場合に作成 |
-| [`prompts/schedules/`](templates/default/prompts/schedules/) | 定期タスクの本文。`/schedule add` の `prompt` に `@template:daily` と入力すると、実行時に `daily.md` を読み込む |
+| [`prompts/schedules/`](templates/default/prompts/schedules/) | 定期タスク管理を有効にしたときに作成。`/schedule add` の `prompt` に `@template:daily` と入力すると、実行時に `daily.md` を読み込む |
 
 上の会話設定と指示は各 16 KiB まで、定期タスクの本文は 64 KiB までです。旧構成で `AGENTS_MD_PATH` を指定する場合もワークスペース内に置きます。
 

@@ -13,6 +13,8 @@ import { backup, migrate, restore, saveWizard } from '../src/cli/manage.js';
 const script = path.resolve('src/cli/index.ts');
 const token = 'SAMPLE-token#with=META';
 const apiKey = 'private-test-key';
+const baseFiles = ['AGENTS.md', 'config.json', 'personality.md', 'prompts/commands/summary.prompt.md'];
+const scheduledFiles = [...baseFiles, 'prompts/schedules/daily.md'];
 const basic = ['codex', 'key', apiKey, '', token, '', '', '短く答えます。', 'ja', '簡潔', '', '', '', '123,456', 'y', '', 'y'];
 
 function fixture(t: TestContext) {
@@ -58,7 +60,7 @@ test('init prompts without echo, commits only workspace templates and works with
   const instructions = read(path.join(p.work, 'AGENTS.md'));
   assert.match(instructions, /prompts\/commands\//);
   assert.match(instructions, /growth\/interests\.json/);
-  for (const dir of ['docs', 'tests', 'skills', 'functions']) {
+  for (const dir of ['docs', 'tests', 'skills', 'functions', 'growth', 'knowledge']) {
     assert.equal(fs.existsSync(path.join(p.work, dir)), false, dir);
   }
   assert.equal(read(path.join(p.work, 'personality.md')), '短く答えます。\n');
@@ -66,7 +68,7 @@ test('init prompts without echo, commits only workspace templates and works with
   for (const name of ['.env', 'policy.json']) assert.equal(fs.statSync(path.join(p.state, name)).mode & 0o777, 0o600);
   assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /SAMPLE-token|private-test-key/);
   const files = execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }).trim().split('\n');
-  assert.deepEqual(files.sort(), tree(p.template).files.sort());
+  assert.deepEqual(files.sort(), scheduledFiles);
   assert.match(cli(['list']), /sakura.*codex.*関数/);
   if (process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch)) {
     assert.match(cli(['doctor', p.id]), /✅ Discord トークン/);
@@ -126,6 +128,11 @@ test('detailed wizard separates AI credentials and records the selected Growth c
     'y', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '30', '3', '2', '15', '3', 'y',
   ];
   await saveWizard(input(detailed), root, p.id, false);
+  const installed = execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }).trim().split('\n');
+  assert.deepEqual(installed.sort(), tree(p.template).files.sort());
+  assert.ok(installed.includes('growth/interests.json'));
+  assert.ok(installed.includes('knowledge/conversation.md'));
+  assert.equal(fs.existsSync(path.join(p.work, 'growth/exercises')), false);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.GROWTH_API_KEY, apiKey);
   assert.equal(env.GROWTH_ADMIN_IDS, '12');
@@ -155,6 +162,7 @@ test('legacy migration copies the workspace and preserves user files, secrets an
   assert.match(cli(['migrate', p.id], ['y']), /移行が完了/);
   assert.equal(read(path.join(p.work, 'docs', 'guide.md')), 'custom guide');
   assert.equal(read(path.join(p.work, 'tests', 'example.test.ts')), 'custom test');
+  assert.equal(fs.existsSync(path.join(p.work, 'growth')), false);
   assert.equal(read(path.join(p.work, 'AGENTS.md')), 'custom');
   assert.equal(read(path.join(old, 'AGENTS.md')), 'custom');
   assert.equal(read(path.join(p.state, 'watch.json')), '{}');
@@ -274,6 +282,30 @@ function choose(overrides: Record<string, string>): ConsoleIO {
   };
 }
 
+test('setup adds only newly enabled templates and preserves user edits and deletions', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token, '定期タスク管理': 'n' }), root, p.id, false);
+  assert.deepEqual(tree(p.work).files.sort(), baseFiles);
+  assert.equal(fs.existsSync(path.join(p.work, 'prompts/schedules')), false);
+  fs.mkdirSync(path.join(p.work, 'growth'));
+  const keywords = path.join(p.work, 'growth/keywords.json');
+  const custom = '{"rain":["雨具"]}';
+  fs.writeFileSync(keywords, custom);
+  await saveWizard(choose({ '定期タスク管理': 'y', '参加者の会話': 'y', '好奇心': 'n' }), root, p.id, true);
+  const daily = path.join(p.work, 'prompts/schedules/daily.md');
+  assert.equal(read(daily), read(path.join(p.template, 'prompts/schedules/daily.md')));
+  assert.equal(read(keywords), custom);
+  assert.ok(fs.existsSync(path.join(p.work, 'growth/procedures.json')));
+  assert.equal(fs.existsSync(path.join(p.work, 'growth/interests.json')), false);
+  assert.equal(fs.existsSync(path.join(p.work, 'knowledge')), false);
+  fs.unlinkSync(daily);
+  await saveWizard(choose({ '好奇心': 'y' }), root, p.id, true);
+  assert.ok(fs.existsSync(path.join(p.work, 'growth/interests.json')));
+  assert.equal(fs.existsSync(daily), false);
+  await saveWizard(choose({ '参加者の会話': 'n' }), root, p.id, true);
+  assert.equal(read(keywords), custom);
+});
+
 test('setup binds the Growth API key and model to the selected endpoint and forgets both on return to chat or local', async t => {
   const { root, p } = fixture(t);
   const current = () => resolveBotEnv(p.id, {}, root);
@@ -354,7 +386,7 @@ test('a freshly initialized workspace can submit a chat preference for review wi
   const original = git('rev-parse','main');
   assert.equal(git('rev-parse','growth/sakura'),original);
   await evolveSource(env,metrics,{plan: async sources => {
-    assert.deepEqual(Object.keys(sources).sort(),tree(p.template).files.sort());
+    assert.deepEqual(Object.keys(sources).sort(), scheduledFiles);
     assert.doesNotMatch(JSON.stringify(sources),/SAMPLE-token|private-test-key|123,456/);
     return {file:'config.json',find:'簡潔',replace:'箇条書き'};
   }});

@@ -195,6 +195,6 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     io.print('Bot ' + id + ' / ' + provider + ' / ' + mode + ' / ' + policy.SESSION_SCOPE);
     io.print('workspace/' + id + ' / Git ' + (git || existingGit ? 'あり' : 'なし') + ' / ' + featureSummary(policy));
     if (!await yesNo(ask, '設定を保存しますか')) throw new Cancelled();
-    return { p, policy, secrets, config, personality: personality ? personality + '\n' : oldPersonality, git };
+    return { p, policy, previous: setup ? previous : undefined, secrets, config, personality: personality ? personality + '\n' : oldPersonality, git };
   });
 }
