@@ -49,9 +49,9 @@ test('study on held-out tasks grades locally, scopes the tactic to model/topic/t
   assert.match(progress(env), /手順を採用/);
 });
 
-test('incomplete evaluation can retry, losing a previous answer prevents adoption, and budgets apply', async t => {
+test('incomplete evaluation can retry, losing a previous answer prevents adoption, and experiments are limited', async t => {
   const env = fixture(t);
-  await assert.rejects(withControl({ ...env, GROWTH_MAX_AI_CALLS: '1' }, run =>
+  await assert.rejects(withControl({ ...env, GROWTH_MAX_EXPERIMENTS: '0' }, run =>
     practice(env, run, now, async () => assert.fail())), BudgetExceeded);
   await assert.rejects(withControl(env, run => practice(env, run, now, async () => ({}))), /Incomplete/);
   let n = 0;
@@ -59,6 +59,20 @@ test('incomplete evaluation can retry, losing a previous answer prevents adoptio
   assert.match(await withControl(env, run => practice(env, run, now, solve)), /見送り/);
   assert.equal(studyHint(env, '訂正', now), undefined);
   await withControl(env, async run => assert.equal(run.available('experiments'), 4));
+});
+
+test('practice keeps more than four weeks of results', async t => {
+  const env = { ...fixture(t), GROWTH_MAX_EXPERIMENTS: '35' };
+  await withControl(env, async run => {
+    for (let i = 0; i < 35; i++) {
+      const date = now + i * 86_400_000;
+      const answers = Object.fromEntries(exercises(day(date), i > 0).map(row => [row.id, row.answer]));
+      await practice(env, run, date, async () => answers);
+    }
+    const records = JSON.parse(run.get('practice')!).records;
+    assert.equal(records.length, 35);
+    assert.equal(records[0].at, now);
+  });
 });
 
 test('four-week plan uses new observations only, detects stagnation, reviews and respects owner changes', async t => {

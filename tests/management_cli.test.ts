@@ -124,12 +124,12 @@ test('setup retains credentials and custom files, and never adds existing conten
   assert.equal(execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }), '');
 });
 
-test('detailed wizard separates AI credentials and records the selected Growth controls and budgets', async t => {
+test('detailed wizard separates AI credentials and keeps only non-AI execution limits', async t => {
   const { root, p } = fixture(t);
   const detailed = [
     ...basic.slice(0, 12), 'y', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'local', apiKey, 'n',
     'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n', 'y', '11', '12',
-    'y', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '30', '3', '2', '15', '3', 'y',
+    'y', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '3', '2', '15', '3', 'y',
   ];
   await saveWizard(input(detailed), root, p.id, false);
   const installed = execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }).trim().split('\n');
@@ -140,7 +140,10 @@ test('detailed wizard separates AI credentials and records the selected Growth c
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.GROWTH_API_KEY, apiKey);
   assert.equal(env.GROWTH_ADMIN_IDS, '12');
-  assert.equal(env.GROWTH_MAX_AI_CALLS, '30');
+  assert.equal(env.GROWTH_MAX_EXPERIMENTS, '3');
+  assert.equal(env.GROWTH_MAX_COMMITS_PER_DAY, '2');
+  assert.equal(env.GROWTH_MAX_RUNTIME_MINUTES, '15');
+  assert.equal(env.GROWTH_MAX_RETRIES, '3');
   assert.equal(env.GROWTH_CURIOSITY_ENABLED, '1');
   assert.equal(env.GROWTH_TRAINING_ENABLED, '0');
   assert.equal(env.GROWTH_SOURCE_ENABLED, '1');
@@ -148,7 +151,23 @@ test('detailed wizard separates AI credentials and records the selected Growth c
   assert.equal(env.GROWTH_PUSH, '0');
   assert.equal(env.GROWTH_ISSUES_ENABLED, '1');
   assert.equal(env.GROWTH_CRON, 'off');
-  assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /private-test-key/);
+  assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /private-test-key|GROWTH_MAX_AI_CALLS/);
+});
+
+test('setup opens old policies without AI limits and omits them on save', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token, 'GROWTH を有効化': 'y' }), root, p.id, false);
+  const file = path.join(p.state, 'policy.json');
+  const retired = { GROWTH_MAX_AI_CALLS: '2', GROWTH_MAX_TOKENS: '10', GROWTH_MAX_INPUT_BYTES: '3',
+    GROWTH_MAX_COST_USD: '0.1', GROWTH_OUTPUT_RESERVE: '8' };
+  const policy = { ...JSON.parse(read(file)), GROWTH_MAX_EXPERIMENTS: '2', GROWTH_INPUT_USD_PER_MILLION: '1' };
+  const original = JSON.stringify({ ...policy, ...retired });
+  fs.writeFileSync(file, original);
+  const runtime = resolveBotEnv(p.id, {}, root);
+  for (const key of Object.keys(retired)) assert.equal(runtime[key], undefined);
+  assert.equal(read(file), original);
+  await saveWizard(choose({}), root, p.id, true);
+  assert.deepEqual(JSON.parse(read(file)), policy);
 });
 
 test('legacy migration copies the workspace and preserves user files, secrets and state', async t => {
@@ -162,7 +181,7 @@ test('legacy migration copies the workspace and preserves user files, secrets an
   fs.writeFileSync(path.join(old, 'AGENTS.md'), 'custom');
   fs.mkdirSync(p.state, { recursive: true });
   fs.writeFileSync(path.join(p.state, 'watch.json'), '{}');
-  fs.writeFileSync(path.join(root, '.env.sakura'), 'AGENT_NAME=sakura\nWORKSPACE_DIR=./workspace-sakura\nDISCORD_BOT_TOKEN=example\n');
+  fs.writeFileSync(path.join(root, '.env.sakura'), 'AGENT_NAME=sakura\nWORKSPACE_DIR=./workspace-sakura\nDISCORD_BOT_TOKEN=example\nGROWTH_MAX_INPUT_BYTES=1\n');
   assert.match(cli(['migrate', p.id], ['y']), /移行が完了/);
   assert.equal(read(path.join(p.work, 'docs', 'guide.md')), 'custom guide');
   assert.equal(read(path.join(p.work, 'tests', 'example.test.ts')), 'custom test');
@@ -174,6 +193,7 @@ test('legacy migration copies the workspace and preserves user files, secrets an
   assert.equal(env.DISCORD_BOT_TOKEN, 'example');
   assert.equal(env.KAEDE_MANAGED, '1');
   assert.equal(env.WORKSPACE_DIR, p.work);
+  assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /GROWTH_MAX_INPUT_BYTES/);
   await assert.rejects(migrate(input(), p, false, false));
 });
 
@@ -468,7 +488,7 @@ test('setup and doctor count eligible sources separately from local changes with
   const { root, p } = fixture(t);
   await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
   const out: string[] = [];
-  const io = { ...choose({ '参加者の会話': 'y', '自己改修': 'y' }), print: (line: string) => out.push(line) };
+  const io = { ...choose({ 'GROWTH を有効化': 'y', '自己改修': 'y' }), print: (line: string) => out.push(line) };
   fs.writeFileSync(path.join(p.work, 'private-notes.md'), 'private@example.org');
   await saveWizard(io, root, p.id, true);
   const all = tree(p.template).files.length + 1;
@@ -496,7 +516,7 @@ test('setup adds only newly enabled templates and preserves user edits and delet
   const keywords = path.join(p.work, 'growth/keywords.json');
   const custom = '{"rain":["雨具"]}';
   fs.writeFileSync(keywords, custom);
-  await saveWizard(choose({ '定期タスク管理': 'y', '参加者の会話': 'y', '好奇心': 'n' }), root, p.id, true);
+  await saveWizard(choose({ '定期タスク管理': 'y', 'GROWTH を有効化': 'y', '好奇心': 'n' }), root, p.id, true);
   const daily = path.join(p.work, 'prompts/schedules/daily.md');
   assert.equal(read(daily), read(path.join(p.template, 'prompts/schedules/daily.md')));
   assert.equal(read(keywords), custom);
@@ -507,7 +527,7 @@ test('setup adds only newly enabled templates and preserves user edits and delet
   await saveWizard(choose({ '好奇心': 'y' }), root, p.id, true);
   assert.ok(fs.existsSync(path.join(p.work, 'growth/interests.json')));
   assert.equal(fs.existsSync(daily), false);
-  await saveWizard(choose({ '参加者の会話': 'n' }), root, p.id, true);
+  await saveWizard(choose({ 'GROWTH を有効化': 'n' }), root, p.id, true);
   assert.equal(read(keywords), custom);
 });
 
@@ -518,7 +538,7 @@ test('setup binds the Growth API key and model to the selected endpoint and forg
     '振り返り用 AI': 'custom', '振り返り先 URL': 'https://a.invalid/v1/chat/completions',
     '専用モデル名': 'growth-only', '専用 API キー': apiKey,
   };
-  await saveWizard(choose({ 'Discord Bot': token, 'モデル名': 'chat-only', '参加者の会話': 'y', ...custom }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, 'モデル名': 'chat-only', 'GROWTH を有効化': 'y', ...custom }), root, p.id, false);
   await saveWizard(choose({}), root, p.id, true);
   assert.equal(current().GROWTH_API_KEY, apiKey);
   assert.equal(current().GROWTH_MODEL, 'growth-only');

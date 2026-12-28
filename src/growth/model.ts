@@ -1,4 +1,4 @@
-import { reserve, type Meter } from './meter.js';
+import { startMeter, type Meter } from './meter.js';
 import { bounded, control, PermanentFailure, retry, timeout, operationSignal } from './control.js';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
@@ -37,7 +37,7 @@ export function growthAiOrigin(env: NodeJS.ProcessEnv): string | undefined {
 export async function askModel(env: NodeJS.ProcessEnv, instructions: string, data: unknown): Promise<unknown> {
   const prompt = JSON.stringify(data);
   return retry(async () => {
-    const meter = reserve(env, Buffer.byteLength(instructions) + Buffer.byteLength(prompt));
+    const meter = startMeter(env, Buffer.byteLength(instructions) + Buffer.byteLength(prompt));
     try {
       return await bounded(() => infer(env, instructions, prompt, meter));
     }

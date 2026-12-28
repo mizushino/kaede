@@ -27,9 +27,9 @@ export function costs(env: NodeJS.ProcessEnv, run: Control, month = run.day().sl
   const rows = run.db.prepare('SELECT kind,sum(n) AS n FROM usage WHERE substr(day,1,7)=? GROUP BY kind').all(month);
   const n = (kind: string) => Number(rows.find(r => r.kind === kind)?.n ?? 0);
   const unknown = Math.max(0,n('calls')-n('metered'));
-  const usage = n('metered') ? '入力 ' + n('input') + '・出力 ' + n('output') + 'トークン（推計・予約 ' +
+  const usage = n('metered') ? '入力 ' + n('input') + '・出力 ' + n('output') + 'トークン（推計 ' +
     n('estimated') + '回）　' + (pricing(env).input == null ? '単価未設定' : '推定 $' + (n('micros')/1e6).toFixed(6)) : '';
-  return 'AI ' + n('calls') + '回　' + usage + (unknown ? '　トークン計測前 ' + unknown + '回' : '') +
+  return 'AI ' + n('calls') + '回　' + usage + (unknown ? '　トークン未計測 ' + unknown + '回' : '') +
     '　実験 ' + n('experiments') + '件・コミット ' + n('commits') + '件';
 }
 

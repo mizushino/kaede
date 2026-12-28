@@ -32,7 +32,8 @@ test('legacy selection is independent of AGENT_NAME; managed names own policy, c
   assert.equal(runtimeConfig(env).workspace,path.join(root,'workspace','uno'));
   assert.throws(() => resolveBotEnv('../uno', {}, root));
   assert.throws(() => runtimeConfig({AGENT_NAME:'../peer'}));
-  assert.throws(() => validatePolicy({GROWTH_MAX_AI_CALLS:'-5'}));
+  assert.throws(() => validatePolicy({GROWTH_MAX_EXPERIMENTS:'-5'}));
+  assert.throws(() => validatePolicy({GROWTH_MAX_EXPERIMENTS:5}));
   assert.throws(() => validatePolicy({GROWTH_MAX_RUNTIME_MINUTES:'1441'}));
   assert.throws(() => validatePolicy({GROWTH_MAX_COMMITS_PER_DAY:'0.5'}));
   assert.throws(() => validatePolicy({GROWTH_EVALUATION:'other'}));
@@ -42,6 +43,14 @@ test('legacy selection is independent of AGENT_NAME; managed names own policy, c
   assert.throws(() => validatePolicy({RESPONSE_MODE:'surprise'}));
   fs.writeFileSync(path.join(state, '.env'), 'WORKSPACE_DIR=./other');
   assert.throws(() => resolveBotEnv('uno',{},root));
+});
+
+test('retired AI limits are ignored without relaxing validation of other policy keys', () => {
+  const retained = { GROWTH_MAX_EXPERIMENTS: '4', GROWTH_INPUT_USD_PER_MILLION: '1.5', GROWTH_OUTPUT_USD_PER_MILLION: '2' };
+  const old = { ...retained, GROWTH_MAX_AI_CALLS: '-5', GROWTH_MAX_INPUT_BYTES: '0',
+    GROWTH_MAX_TOKENS: '0', GROWTH_MAX_COST_USD: '0.1', GROWTH_OUTPUT_RESERVE: 2048 };
+  assert.deepEqual(validatePolicy(old), retained);
+  assert.throws(() => validatePolicy({ ...old, GROWTH_MAX_UNKNOWN: '1' }));
 });
 
 test('startup cannot fall back to legacy settings while a managed policy is being replaced', t => {

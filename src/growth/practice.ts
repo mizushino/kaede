@@ -75,7 +75,7 @@ export function practiceReport(env: NodeJS.ProcessEnv, run: Control) {
   return [p.day + (last.advanced ? ' 応用' : ' 基礎') + ' 会話の確認テスト',
     (last.withdrawn?.length ? '再試験で停止「' + last.withdrawn.map(k => subjects[k][0]).join('・') + '」　' : '') +
     decision,
-    last.extra && ('追加教材（参考）' + (last.extra === 'budget' ? '予算不足で見送り'
+    last.extra && ('追加教材（参考）' + (last.extra === 'budget' ? '実験の予算不足で見送り'
       : last.extra === 'failed' ? '採点できませんでした' : last.extra.correct + '/' + last.extra.count)),
   ].filter(Boolean).join('\n');
 }
@@ -98,7 +98,7 @@ export async function practice(env: NodeJS.ProcessEnv, run: Control, now = Date.
 async function supplement(env: NodeJS.ProcessEnv, run: Control, day: string, solve: typeof askModel): Promise<Supplemental | undefined> {
   const all = loadExercises(env);
   if (!all.length) return;
-  if (!run.available('calls') || !run.available('experiments')) return 'budget';
+  if (!run.available('experiments')) return 'budget';
   const offset = Math.floor(Date.parse(day) / 86_400_000) % all.length;
   const selected = [...all.slice(offset), ...all.slice(0, offset)].slice(0, 12);
   const tasks = selected.map(({ question }, i) => ({ id: 'extra' + i, question }));
@@ -121,7 +121,6 @@ async function train(env: NodeJS.ProcessEnv, run: Control, now: number, solve: t
   const snapshot = run.get('practice');
   const p = state(env, snapshot);
   if (p.day >= day) return '';
-  if (run.available('calls') < 2 || !run.available('experiments')) throw new BudgetExceeded('training');
   run.charge({ experiments: 1 });
   const previous = p.records.at(-1);
   const advanced = !!previous && total(previous.before) >= (previous.advanced ? 12 : 17);
@@ -157,7 +156,7 @@ async function train(env: NodeJS.ProcessEnv, run: Control, now: number, solve: t
   if (promoted) p.active[focus] = candidate[focus];
   const extra = await supplement(env, run, day, solve);
   p.day = day;
-  p.records = [...p.records, { at: now, before: before.scores, after: after.scores, focus, promoted, advanced, withdrawn, extra }].slice(-28);
+  p.records.push({ at: now, before: before.scores, after: after.scores, focus, promoted, advanced, withdrawn, extra });
   run.remaining();
   if (run.get('practice') !== snapshot) return '';
   run.set('practice', JSON.stringify(p));

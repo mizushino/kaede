@@ -33,18 +33,25 @@ COPILOT_CLI_PATH COPILOT_MAX_CONTEXT_WINDOW_TOKENS COPILOT_MAX_PROMPT_TOKENS COP
 COPILOT_PROVIDER_BASE_URL COPILOT_BUFFER_EXHAUSTION_THRESHOLD COPILOT_BACKGROUND_COMPACTION_THRESHOLD
 GROWTH_ACCEPTANCE_JSON GROWTH_ADMIN_IDS GROWTH_AUTO_APPLY GROWTH_AUTO_ROLLBACK GROWTH_CANDIDATES
 GROWTH_CHAT_URL GROWTH_CRON GROWTH_CURIOSITY_ENABLED GROWTH_ENABLED GROWTH_EVALUATION
-GROWTH_INPUT_USD_PER_MILLION GROWTH_ISSUES_ENABLED GROWTH_MAX_AI_CALLS GROWTH_MAX_COMMITS_PER_DAY
-GROWTH_MAX_COST_USD GROWTH_MAX_EXPERIMENTS GROWTH_MAX_INPUT_BYTES GROWTH_MAX_RETRIES
-GROWTH_MAX_RUNTIME_MINUTES GROWTH_MAX_TOKENS GROWTH_MODEL GROWTH_OBJECTIVES GROWTH_OUTPUT_RESERVE
+GROWTH_INPUT_USD_PER_MILLION GROWTH_ISSUES_ENABLED GROWTH_MAX_COMMITS_PER_DAY
+GROWTH_MAX_EXPERIMENTS GROWTH_MAX_RETRIES GROWTH_MAX_RUNTIME_MINUTES GROWTH_MODEL GROWTH_OBJECTIVES
 GROWTH_OUTPUT_USD_PER_MILLION GROWTH_PROJECTS_ENABLED GROWTH_PUSH GROWTH_REFLECT_WITH_AI
 GROWTH_REPOSITORY GROWTH_RESEARCH_URL GROWTH_ROLLBACK_DROP_PERCENT GROWTH_ROLLBACK_MIN_SAMPLES
 GROWTH_SOURCE_ENABLED GROWTH_SOURCE_OBJECTIVE GROWTH_STALE_DAYS GROWTH_TIMEZONE GROWTH_TRAINING_ENABLED`.split(/\s+/));
 
+// Existing policies and migrated .env files may still name these limits.
+// Omit them from the runtime environment and the next save.
+const retiredAiLimits = new Set([
+  'GROWTH_MAX_AI_CALLS', 'GROWTH_MAX_INPUT_BYTES', 'GROWTH_MAX_TOKENS', 'GROWTH_MAX_COST_USD', 'GROWTH_OUTPUT_RESERVE',
+]);
+
 export function validatePolicy(input: unknown): Record<string, string> {
-  const data = z.record(z.string(), z.string()).parse(input);
-  for (const key of Object.keys(data)) {
+  const data: Record<string, string> = {};
+  for (const [key, value] of Object.entries(z.record(z.string(), z.unknown()).parse(input))) {
+    if (retiredAiLimits.has(key)) continue;
     if (!policyKeys.has(key)) throw new Error('Unsupported policy key: ' + key);
-    if (data[key].includes('\0')) throw new Error('Invalid policy value: ' + key);
+    if (typeof value !== 'string' || value.includes('\0')) throw new Error('Invalid policy value: ' + key);
+    data[key] = value;
   }
   if (data.AGENT_PROVIDER) z.enum(providers).parse(data.AGENT_PROVIDER);
   if (data.RESPONSE_MODE) z.enum(['mention', 'keyword', 'all', 'off']).parse(data.RESPONSE_MODE);
@@ -52,9 +59,8 @@ export function validatePolicy(input: unknown): Record<string, string> {
   if (data.GROWTH_EVALUATION) z.enum(['smallest', 'speed']).parse(data.GROWTH_EVALUATION);
   for (const [key, max] of Object.entries({
     GROWTH_MAX_RUNTIME_MINUTES: 1440, GROWTH_MAX_RETRIES: 5, GROWTH_CANDIDATES: 5,
-    GROWTH_ROLLBACK_DROP_PERCENT: 100, GROWTH_STALE_DAYS: 3650, GROWTH_OUTPUT_RESERVE: 1_000_000,
-    GROWTH_MAX_AI_CALLS: 1e9, GROWTH_MAX_EXPERIMENTS: 1e9, GROWTH_MAX_TOKENS: 1e9,
-    GROWTH_MAX_INPUT_BYTES: 1e9, GROWTH_MAX_COMMITS_PER_DAY: 1e9, GROWTH_ROLLBACK_MIN_SAMPLES: 1e9,
+    GROWTH_ROLLBACK_DROP_PERCENT: 100, GROWTH_STALE_DAYS: 3650, GROWTH_MAX_EXPERIMENTS: 1e9,
+    GROWTH_MAX_COMMITS_PER_DAY: 1e9, GROWTH_ROLLBACK_MIN_SAMPLES: 1e9,
   })) {
     if (data[key] && (!/^\d+$/.test(data[key]) || Number(data[key]) > max)) throw new Error('Invalid ' + key);
   }

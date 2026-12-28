@@ -22,7 +22,7 @@ if (action === 'pause' || action === 'resume') {
   console.log('成長DBのバックアップを検証して保存しました。');
 } else if (action === 'recover-db') {
   recoverControl(env);
-  console.log('成長DBを復旧しました。予算の二重使用を避けるため本日中の新規消費を停止します。');
+  console.log('成長DBを復旧しました。復旧当日は実験とコミットを停止します。');
 } else if (action === 'monthly' || action === 'dashboard') {
   console.log(monthly(env,mode,action === 'dashboard'));
 } else if (action === 'progress') {

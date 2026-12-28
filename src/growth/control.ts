@@ -26,14 +26,14 @@ function decimal(text: string | undefined) {
 export function pricing(env: NodeJS.ProcessEnv) {
   const input = decimal(env.GROWTH_INPUT_USD_PER_MILLION);
   const output = decimal(env.GROWTH_OUTPUT_USD_PER_MILLION);
-  const max = decimal(env.GROWTH_MAX_COST_USD);
-  if ((input == null) !== (output == null) || (max !== undefined && (!input || !output))) {
+  if ((input == null) !== (output == null)) {
     throw new Error('Configure both Growth token prices');
   }
-  return { input, output, max };
+  return { input, output };
 }
 
-type Usage = 'calls' | 'bytes' | 'experiments' | 'commits' | 'tokens' | 'micros' | 'input' | 'output' | 'estimated' | 'metered';
+type Limited = 'experiments' | 'commits';
+type Usage = Limited | 'calls' | 'micros' | 'input' | 'output' | 'estimated' | 'metered';
 const active = new AsyncLocalStorage<Control>();
 
 export function databasePath(env: NodeJS.ProcessEnv) {
@@ -43,7 +43,7 @@ export function databasePath(env: NodeJS.ProcessEnv) {
 export class Control {
   readonly db: DatabaseSync;
   readonly deadline: number;
-  readonly limits: Record<Usage, number>;
+  readonly limits: Record<Limited, number>;
   readonly retries: number;
   readonly zone: string;
   guard?: StopGuard;
@@ -53,11 +53,6 @@ export class Control {
     this.retries = limit(env.GROWTH_MAX_RETRIES, 2, 5);
     this.zone = env.GROWTH_TIMEZONE?.trim() || 'Asia/Tokyo';
     this.limits = {
-      tokens: limit(env.GROWTH_MAX_TOKENS, Number.MAX_SAFE_INTEGER),
-      micros: Math.round((pricing(env).max ?? 1_000_000_000) * 1_000_000),
-      input: Number.MAX_SAFE_INTEGER, output: Number.MAX_SAFE_INTEGER, estimated: Number.MAX_SAFE_INTEGER, metered: Number.MAX_SAFE_INTEGER,
-      calls: limit(env.GROWTH_MAX_AI_CALLS, 50),
-      bytes: limit(env.GROWTH_MAX_INPUT_BYTES, 2_000_000),
       experiments: limit(env.GROWTH_MAX_EXPERIMENTS, 6),
       commits: limit(env.GROWTH_MAX_COMMITS_PER_DAY, 3),
     };
@@ -91,31 +86,29 @@ export class Control {
     return new Intl.DateTimeFormat('sv-SE', { timeZone: this.zone }).format(new Date());
   }
 
-  available(kind: Usage) {
+  available(kind: Limited) {
     const row = this.db.prepare('SELECT n FROM usage WHERE day=? AND kind=?').get(this.day(), kind);
     return Math.max(0, this.limits[kind] - Number(row?.n ?? 0));
   }
 
-  // Charge before starting work, including retries. A concurrent CLI and
-  // a scheduled run share the same bot-local daily allowance.
-  charge(cost: Partial<Record<Usage, number>>) {
+  // The CLI and scheduler share daily experiment and commit limits.
+  charge(cost: Partial<Record<Limited, number>>) {
     this.remaining();
     const day = this.day();
     if (this.get('recoveredDay') === day) throw new BudgetExceeded('recovery');
-    this.adjust(day, cost, true);
+    this.adjust(day, cost);
     return day;
   }
 
-  adjust(day: string, cost: Partial<Record<Usage, number>>, reserve = false) {
-    let over: Usage | undefined;
+  adjust(day: string, cost: Partial<Record<Usage, number>>) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const add = this.db.prepare('INSERT INTO usage VALUES (?,?,?) ON CONFLICT(day,kind) DO UPDATE SET n=n+excluded.n RETURNING n');
       for (const kind of Object.keys(cost) as Usage[]) {
         const amount = cost[kind]!;
-        if (Number(add.get(day, kind, amount)!.n) > this.limits[kind]) {
-          if (reserve) throw new BudgetExceeded(kind);
-          over = kind;
+        const total = Number(add.get(day, kind, amount)!.n);
+        if ((kind === 'experiments' || kind === 'commits') && amount > 0 && total > this.limits[kind]) {
+          throw new BudgetExceeded(kind);
         }
       }
       this.db.exec('COMMIT');
@@ -123,7 +116,6 @@ export class Control {
       this.db.exec('ROLLBACK');
       throw error;
     }
-    if (over) throw new BudgetExceeded(over);
   }
 
   remaining() {

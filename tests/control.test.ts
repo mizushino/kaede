@@ -35,8 +35,9 @@ test('rollback blocks outlive the 200 entry history and import retained pre-upgr
   });
 });
 
-test('retry 503 once, persist all calls and shared daily limits across sessions', async t => {
-  const env = { ...fixture(t), GROWTH_MAX_AI_CALLS: '2', GROWTH_MAX_EXPERIMENTS: '1' };
+test('retries count as calls but an HTTP failure never reserves output or cost', async t => {
+  const env = { ...fixture(t), GROWTH_MAX_EXPERIMENTS: '1',
+    GROWTH_INPUT_USD_PER_MILLION: '1', GROWTH_OUTPUT_USD_PER_MILLION: '2' };
   let n = 0;
   t.mock.method(globalThis, 'fetch', async () => ++n === 1 ? new Response(null, { status: 503 }) :
     Response.json({ choices: [{ message: { content: 'null' } }] }));
@@ -46,16 +47,24 @@ test('retry 503 once, persist all calls and shared daily limits across sessions'
   });
   assert.equal(await work(), null);
   await assert.rejects(work(), /experiments/);
-  await assert.rejects(withControl(env, () => askModel(env, 'retry', {})), /calls/);
-  assert.equal(n, 2);
+  await withControl(env, async run => {
+    await askModel(env, 'retry', {});
+    const usage = Object.fromEntries(run.db.prepare('SELECT kind,n FROM usage').all().map(row => [row.kind, row.n]));
+    assert.equal(usage.calls, 3);
+    assert.equal(usage.metered, 2);
+    assert.equal(usage.estimated, 2);
+    assert.equal(usage.input, 7);
+    assert.equal(usage.output, 4);
+    assert.equal(usage.micros, 15);
+    assert.match(costs(env, run), /トークン未計測 1回/);
+  });
+  assert.equal(n, 3);
 });
 
-test('zero time, bytes or commit allowance stops work before spending', async t => {
+test('zero time or commit allowance stops work before spending', async t => {
   const env = fixture(t);
   const request = t.mock.method(globalThis, 'fetch', async () => assert.fail());
-  for (const key of ['GROWTH_MAX_INPUT_BYTES', 'GROWTH_MAX_RUNTIME_MINUTES']) {
-    await assert.rejects(withControl({ ...env, [key]: '0' }, () => askModel(env, 'test', {})), BudgetExceeded);
-  }
+  await assert.rejects(withControl({ ...env, GROWTH_MAX_RUNTIME_MINUTES: '0' }, () => askModel(env, 'test', {})), BudgetExceeded);
   assert.equal(request.mock.callCount(), 0);
   await assert.rejects(withControl({ ...env, GROWTH_MAX_COMMITS_PER_DAY: '0' }, async run => run.charge({ commits: 1 })), /commits/);
 });
@@ -108,8 +117,8 @@ test('health checks work while paused and do not disclose local paths or credent
   setPaused(env, true);
   const text = await diagnosis(env);
   assert.match(text, /停止中/);
-  assert.match(text, /本日残り/);
-  assert.doesNotMatch(text, /private-key|kaede-budget/);
+  assert.match(text, /本日残り 実験 6件・コミット 3件/);
+  assert.doesNotMatch(text, /private-key|kaede-budget|残り AI|トークン/);
 });
 
 test('the static screen rejects dangerous proposals and tests before any execution', () => {
@@ -126,31 +135,29 @@ import { backupControl, recoverControl } from '../src/growth/backup.js';
 import { databasePath } from '../src/growth/control.js';
 import { costs } from '../src/growth/report.js';
 
-test('provider token counts settle the reservation and monetary limits block the next call', async t => {
-  const env = { ...fixture(t), GROWTH_OUTPUT_RESERVE:'10', GROWTH_MAX_TOKENS:'200',
-    GROWTH_INPUT_USD_PER_MILLION:'1', GROWTH_OUTPUT_USD_PER_MILLION:'2', GROWTH_MAX_COST_USD:'0.00013' };
+test('provider counts and optional prices are reported without restricting AI calls or input volume', async t => {
+  const env = { ...fixture(t), GROWTH_INPUT_USD_PER_MILLION:'1', GROWTH_OUTPUT_USD_PER_MILLION:'2' };
   const request = t.mock.method(globalThis,'fetch',async () => Response.json({
     choices:[{message:{content:'null'}}], usage:{prompt_tokens:100,completion_tokens:10},
   }));
   await withControl(env,async run => {
-    await askModel(env,'a',{});
-    assert.equal(run.available('tokens'),90);
-    assert.match(costs(env,run),/入力 100・出力 10.*0.000120/);
+    for (let i = 0; i < 55; i++) await askModel(env, 'a'.repeat(40_000), {});
+    assert.match(costs(env, run), /AI 55回.*入力 5500・出力 550.*0.006600/);
   });
-  await assert.rejects(withControl(env,() => askModel(env,'b',{})),/micros/);
-  assert.equal(request.mock.callCount(),1);
+  assert.equal(request.mock.callCount(), 55);
 });
 
-test('estimated tokens and overages persist even when the model sends an oversized answer', async t => {
-  const env = {...fixture(t), GROWTH_OUTPUT_RESERVE:'1',GROWTH_MAX_TOKENS:'10'};
-  const request = t.mock.method(globalThis,'fetch',async () => Response.json({choices:[{message:{content:JSON.stringify('abc'.repeat(50))}}]}));
-  await assert.rejects(withControl(env,() => askModel(env,'x',{})),/tokens/);
-  await assert.rejects(withControl(env,() => askModel(env,'x',{})),/tokens/);
-  assert.equal(request.mock.callCount(),1);
-});
-
-test('control backup restores a corrupted DB only while stopped and freezes charges for the rest of the day', async t => {
+test('large responses without provider counts are returned in full and measured by byte length', async t => {
   const env = fixture(t);
+  const text = 'abc'.repeat(5000);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify(text) } }] }));
+  assert.equal(await withControl(env, () => askModel(env, 'x', {})), text);
+  await withControl(env, async run => assert.match(costs(env, run), /入力 2・出力 7501.*単価未設定/));
+});
+
+test('recovery while stopped freezes only experiments and commits for the rest of the day', async t => {
+  const env = fixture(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: 'null' } }] }));
   await withControl(env,async run => {
     run.set('goal','keep');
     backupControl(env,run);
@@ -163,6 +170,9 @@ test('control backup restores a corrupted DB only while stopped and freezes char
   setPaused(env,false);
   await withControl(env,async run => {
     assert.equal(run.get('goal'),'keep');
-    assert.throws(() => run.charge({calls:1}),BudgetExceeded);
+    assert.throws(() => run.charge({ experiments: 1 }), BudgetExceeded);
+    assert.throws(() => run.charge({ commits: 1 }), BudgetExceeded);
+    assert.equal(await askModel(env, 'test', {}), null);
+    assert.match(await diagnosis(env), /復旧当日は実験とコミットを停止中/);
   });
 });

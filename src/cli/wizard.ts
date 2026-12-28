@@ -215,7 +215,6 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
         });
         await field('GROWTH_OBJECTIVES', '管理者の成長目標');
         for (const [key, label, initial, max = 1_000_000_000] of [
-          ['GROWTH_MAX_AI_CALLS', '1 日の AI 呼び出し回数', 50],
           ['GROWTH_MAX_EXPERIMENTS', '1 日の実験数', 6],
           ['GROWTH_MAX_COMMITS_PER_DAY', '1 日のコミット数', 3],
           ['GROWTH_MAX_RUNTIME_MINUTES', '1 回の処理時間（分）', 30, 1440],

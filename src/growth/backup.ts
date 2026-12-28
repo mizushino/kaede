@@ -50,7 +50,7 @@ export function recoverControl(env: NodeJS.ProcessEnv) {
     const db = new DatabaseSync(temp);
     try {
       db.exec("DELETE FROM state WHERE key IN ('trainingLease','pendingPush','backup')");
-      // A snapshot may predate spending. Freeze new work for the rest of this budget day.
+      // A snapshot may predate spending. Pause experiments and commits for the rest of the day.
       const day = new Intl.DateTimeFormat('sv-SE', { timeZone: env.GROWTH_TIMEZONE || 'Asia/Tokyo' }).format(new Date());
       db.prepare("INSERT OR REPLACE INTO state VALUES ('recoveredDay', ?)").run(day);
     } finally { db.close(); }

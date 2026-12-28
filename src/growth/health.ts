@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { mkdir, statfs, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { validate } from 'node-cron';
-import { Control, control, operationSignal } from './control.js';
+import { Control, control, operationSignal, pricing } from './control.js';
 import { isPaused } from './stop.js';
 import { loadGrowthConfig } from './runner.js';
 import { archiveDir } from './maintenance.js';
@@ -65,16 +65,14 @@ export async function diagnosis(env: NodeJS.ProcessEnv) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await writable(dir);
   });
-  await inspect('学習DBと予算', async () => {
+  await inspect('学習DBと実行上限', async () => {
     const run = control() ?? new Control(env);
     try {
       if (run.db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error();
-      return '本日残り AI ' + run.available('calls') + '回・実験 ' + run.available('experiments') +
-        '件・コミット ' + run.available('commits') + '件' +
-        (env.GROWTH_MAX_TOKENS ? '・' + run.available('tokens') + 'トークン' : '') +
-        (env.GROWTH_MAX_COST_USD ? '・推定 $' + (run.available('micros') / 1e6).toFixed(6) : '') +
+      pricing(env);
+      return (run.get('recoveredDay') === run.day() ? '復旧当日は実験とコミットを停止中' :
+        '本日残り 実験 ' + run.available('experiments') + '件・コミット ' + run.available('commits') + '件') +
         (run.get('backup') ? '　最終バックアップ ' + run.get('backup') : '') +
-        (run.get('recoveredDay') === run.day() ? '　復旧当日は消費停止中' : '') +
         (run.get('pendingSmoke') ? '　採用後の再確認が必要です' : '');
     } finally { if (!control()) run.db.close(); }
   });
