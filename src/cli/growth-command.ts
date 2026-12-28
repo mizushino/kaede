@@ -1,14 +1,14 @@
-import { monthly } from './core/growth/report.js';
-import { backupControl, recoverControl } from './core/growth/backup.js';
-import { progress } from './core/growth/cycle.js';
-import { practice } from './core/growth/practice.js';
-import { diagnosis } from './core/growth/health.js';
-import { isPaused, setPaused } from './core/growth/stop.js';
-import { initWorkspace, connectWorkspace, publishWorkspace } from './core/growth/workspace.js';
-import { evolveSource, inspectWorkspace } from './core/growth/source.js';
-import { issueTopics, previewIssue, submitIssue } from './core/growth/issues.js';
-import { withControl } from './core/growth/control.js';
-import { history } from './core/growth/strategy.js';
+import { monthly } from '../growth/report.js';
+import { backupControl, recoverControl } from '../growth/backup.js';
+import { progress } from '../growth/cycle.js';
+import { practice } from '../growth/practice.js';
+import { diagnosis } from '../growth/health.js';
+import { isPaused, setPaused } from '../growth/stop.js';
+import { initWorkspace, connectWorkspace, publishWorkspace } from '../growth/workspace.js';
+import { evolveSource, inspectWorkspace } from '../growth/source.js';
+import { issueTopics, previewIssue, submitIssue } from '../growth/issues.js';
+import { withControl } from '../growth/control.js';
+import { history } from '../growth/strategy.js';
 
 const [action, mode, flag, ...rest] = process.argv.slice(2);
 const env = process.env;

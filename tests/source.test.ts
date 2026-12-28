@@ -1,7 +1,7 @@
-import { withControl } from '../src/core/growth/control.js';
-import { WorkspaceImpact } from '../src/core/growth/outcomes.js';
-import { history } from '../src/core/growth/strategy.js';
-import { automaticRollback, inspectWorkspace } from '../src/core/growth/source.js';
+import { withControl } from '../src/growth/control.js';
+import { WorkspaceImpact } from '../src/growth/outcomes.js';
+import { history } from '../src/growth/strategy.js';
+import { automaticRollback, inspectWorkspace } from '../src/growth/source.js';
 import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,8 +9,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { initWorkspace, activeRevision } from '../src/core/growth/workspace.js';
-import { evolveSource, runWorkspaceCycle } from '../src/core/growth/source.js';
+import { initWorkspace, activeRevision } from '../src/growth/workspace.js';
+import { evolveSource, runWorkspaceCycle } from '../src/growth/source.js';
 
 const metrics = { requests: 6, corrections: 2, down: 1, failures: 1 };
 const file = 'functions/counter.ts';
@@ -334,7 +334,7 @@ test('speed policy can select the larger passing solution and the remaining budg
   assert.equal(head(), before);
 });
 
-import { setPaused, GrowthPaused } from '../src/core/growth/stop.js';
+import { setPaused, GrowthPaused } from '../src/growth/stop.js';
 
 test('no proposal can land when paused during model planning', async t => {
   const { env, head } = await fixture(t);

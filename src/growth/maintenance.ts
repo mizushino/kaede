@@ -1,8 +1,8 @@
-import { botPaths } from '../config.js';
+import { botPaths } from '../core/config.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { storageRoot } from '../workspace_paths.js';
+import { storageRoot } from '../core/workspace_paths.js';
 import { limit } from './control.js';
 
 function usageFile(env: NodeJS.ProcessEnv, file: string) {

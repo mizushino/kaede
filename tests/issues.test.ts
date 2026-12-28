@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { issueTopics, previewIssue, submitIssue, suggestIssue } from '../src/core/growth/issues.js';
+import { issueTopics, previewIssue, submitIssue, suggestIssue } from '../src/growth/issues.js';
 
 const env = {
   GROWTH_CHAT_URL: 'https://model.invalid', GROWTH_MODEL: 'mock', GROWTH_ISSUE_TOKEN: 'private-token',

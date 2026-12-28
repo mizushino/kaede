@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { launchRestricted } from './core/isolation.js';
-import { loadGrowthConfig } from './core/growth/runner.js';
+import { loadGrowthConfig } from './growth/runner.js';
 import { supervise, workerArgument } from './cli/supervisor.js';
 
 if (/^\d+$/.test(process.env.pm_id ?? '') && process.argv[2] !== workerArgument) {

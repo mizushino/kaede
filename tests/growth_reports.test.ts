@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
-import { monthly } from '../src/core/growth/report.js';
-import { GrowthChannels } from '../src/core/growth/store.js';
-import { growthCycle } from '../src/core/growth/cycle.js';
-import { loadGrowthConfig } from '../src/core/growth/runner.js';
-import { research } from '../src/core/growth/project.js';
+import { monthly } from '../src/growth/report.js';
+import { GrowthChannels } from '../src/growth/store.js';
+import { growthCycle } from '../src/growth/cycle.js';
+import { loadGrowthConfig } from '../src/growth/runner.js';
+import { research } from '../src/growth/project.js';
 import { handleGrowthCommand } from '../src/discord/growth.js';
-import { databasePath } from '../src/core/growth/control.js';
+import { databasePath } from '../src/growth/control.js';
 
 function setup(t: TestContext) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaede-reports-'));

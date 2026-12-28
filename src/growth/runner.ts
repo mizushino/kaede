@@ -1,6 +1,6 @@
 import * as cron from 'node-cron';
 import { GrowthPaused } from './stop.js';
-import { logger } from '../logger.js';
+import { logger } from '../core/logger.js';
 
 const enabled = (value?: string) => ['1', 'true', 'yes', 'on', 'enabled'].includes(value?.trim().toLowerCase() ?? '');
 

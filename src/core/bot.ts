@@ -1,12 +1,12 @@
-import { growthCycle } from './growth/cycle.js';
-import { isPaused } from './growth/stop.js';
+import { growthCycle } from '../growth/cycle.js';
+import { isPaused } from '../growth/stop.js';
 import { functionsPath } from './workspace_paths.js';
 import type { ModelListing } from '../providers/base_agent.js';
 import type { ContextUsageInfo, ReasoningEffort } from '../providers/provider.js';
 import { RequestCounter } from './counter.js';
 import { Scheduler } from './scheduler.js';
-import { GrowthRunner, loadGrowthConfig } from './growth/runner.js';
-import type { GrowthChannels } from './growth/store.js';
+import { GrowthRunner, loadGrowthConfig } from '../growth/runner.js';
+import type { GrowthChannels } from '../growth/store.js';
 import type { IncomingMessage } from './messages.js';
 import type { Messenger } from './messenger.js';
 import fs from 'fs';

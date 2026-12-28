@@ -3,7 +3,7 @@ import path from 'node:path';
 import { validate as validCron } from 'node-cron';
 import { listBots, providers, validatePolicy } from '../core/config.js';
 import { chatSettings } from '../core/customization.js';
-import { acceptanceRules } from '../core/growth/review.js';
+import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
 import { locations, read, readSettings, safePath, validName, type Values } from './files.js';
 

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GrowthChannels, GrowthStore } from '../src/core/growth/store.js';
-import { createPlanner } from '../src/core/growth/planner.js';
+import { GrowthChannels, GrowthStore } from '../src/growth/store.js';
+import { createPlanner } from '../src/growth/planner.js';
 import { buildIncomingMessagePrompt } from '../src/core/prompt_helpers.js';
-import { type Planner, type Proposal } from '../src/core/growth/skills.js';
+import { type Planner, type Proposal } from '../src/growth/skills.js';
 
 function setup(t: TestContext, planner: Planner = createPlanner({ GROWTH_REFLECT_WITH_AI: '0' })) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-growth-'));

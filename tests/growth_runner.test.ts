@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as cron from 'node-cron';
-import { GrowthRunner, loadGrowthConfig } from '../src/core/growth/runner.js';
+import { GrowthRunner, loadGrowthConfig } from '../src/growth/runner.js';
 
 test('Growth alone schedules a single daily cycle, with optional manual-only operation', () => {
   const base = { GROWTH_ENABLED: '1' };

@@ -1,8 +1,8 @@
-import { botPaths } from '../config.js';
+import { botPaths } from '../core/config.js';
 import fs from 'node:fs';
-import { readText } from '../customization.js';
+import { readText } from '../core/customization.js';
 import { z } from 'zod';
-import { storageRoot, workspacePath } from '../workspace_paths.js';
+import { storageRoot, workspacePath } from '../core/workspace_paths.js';
 import { sensitive, unsafeLesson } from './review.js';
 
 // The workspace may describe these operations, but cannot add executable ones.
@@ -30,7 +30,7 @@ const limit = 16_384;
 const exerciseFile = /^growth\/exercises\/[\p{L}\p{N}_-]{1,64}\.json$/u;
 
 function template(file: string) {
-  return fs.readFileSync(new URL('../../../templates/default/' + file, import.meta.url), 'utf8');
+  return fs.readFileSync(new URL('../../templates/default/' + file, import.meta.url), 'utf8');
 }
 export const operations = Object.freeze(z.record(operationKey, text(100))
   .parse(JSON.parse(template('growth/procedures.json'))));

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { databasePath, type Control } from './control.js';
 import { isPaused } from './stop.js';
-import { storageRoot } from '../workspace_paths.js';
+import { storageRoot } from '../core/workspace_paths.js';
 
 function valid(file: string) {
   const db = new DatabaseSync(storageRoot(file, true), { readOnly: true });

@@ -1,8 +1,8 @@
-import { botPaths } from '../config.js';
+import { botPaths } from '../core/config.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { storageRoot } from '../workspace_paths.js';
+import { storageRoot } from '../core/workspace_paths.js';
 
 // Keep the emergency switch independent of the database, budget and scheduler.
 // Every transition invalidates outstanding work, even a quick pause/resume.

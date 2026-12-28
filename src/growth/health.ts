@@ -1,4 +1,4 @@
-import { botPaths } from '../config.js';
+import { botPaths } from '../core/config.js';
 import { validateGrowthMaterials } from './materials.js';
 import { acceptanceRules } from './review.js';
 import { execFile } from 'node:child_process';
@@ -10,7 +10,7 @@ import { Control, control, operationSignal } from './control.js';
 import { isPaused } from './stop.js';
 import { loadGrowthConfig } from './runner.js';
 import { workspace } from './workspace.js';
-import { storageRoot } from '../workspace_paths.js';
+import { storageRoot } from '../core/workspace_paths.js';
 
 const execute = promisify(execFile);
 

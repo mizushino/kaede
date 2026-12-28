@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { providerLaunch } from '../src/security/provider.js';
 import { discordMcp } from '../src/mcp/bridge.js';
-import { askModel } from '../src/core/growth/model.js';
+import { askModel } from '../src/growth/model.js';
 
 // Run the probe inside the first Landlock policy, using only synthetic data.
 async function probe() {

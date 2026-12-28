@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { Deliveries, type Consumer, skillImpact, WorkspaceImpact } from './outcomes.js';
-import { logger } from '../logger.js';
-import { storageRoot } from '../workspace_paths.js';
+import { logger } from '../core/logger.js';
+import { storageRoot } from '../core/workspace_paths.js';
 import { execute, normalize, excerpt, previewSchema, recall, replay, sensitive, validity, usable, conflict, type Experience, type Planner, type Skill } from './skills.js';
 
 const DAY = 86_400_000;

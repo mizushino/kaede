@@ -1,14 +1,14 @@
 import { isAdmin } from '../security/admin.js';
-import { monthly } from '../core/growth/report.js';
-import { progress } from '../core/growth/cycle.js';
-import { GrowthPaused, setPaused } from '../core/growth/stop.js';
-import { diagnosis } from '../core/growth/health.js';
-import { withControl, BudgetExceeded } from '../core/growth/control.js';
-import { activeRevision } from '../core/growth/workspace.js';
+import { monthly } from '../growth/report.js';
+import { progress } from '../growth/cycle.js';
+import { GrowthPaused, setPaused } from '../growth/stop.js';
+import { diagnosis } from '../growth/health.js';
+import { withControl, BudgetExceeded } from '../growth/control.js';
+import { activeRevision } from '../growth/workspace.js';
 import { MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction, type Client, type ClientEvents } from 'discord.js';
-import { GrowthChannels } from '../core/growth/store.js';
-import { growthAiOrigin, usesAiReflection } from '../core/growth/model.js';
-import { createPlanner } from '../core/growth/planner.js';
+import { GrowthChannels } from '../growth/store.js';
+import { growthAiOrigin, usesAiReflection } from '../growth/model.js';
+import { createPlanner } from '../growth/planner.js';
 import { logger } from '../core/logger.js';
 
 export const growthCommand = new SlashCommandBuilder()

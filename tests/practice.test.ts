@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BudgetExceeded, withControl } from '../src/core/growth/control.js';
-import { growthCycle, progress } from '../src/core/growth/cycle.js';
-import { GrowthChannels } from '../src/core/growth/store.js';
-import { loadGrowthConfig } from '../src/core/growth/runner.js';
-import { exercises, practice, studyHint } from '../src/core/growth/practice.js';
-import { setPaused } from '../src/core/growth/stop.js';
-import { remember, roadmap, week, weeklyGoal } from '../src/core/growth/strategy.js';
+import { BudgetExceeded, withControl } from '../src/growth/control.js';
+import { growthCycle, progress } from '../src/growth/cycle.js';
+import { GrowthChannels } from '../src/growth/store.js';
+import { loadGrowthConfig } from '../src/growth/runner.js';
+import { exercises, practice, studyHint } from '../src/growth/practice.js';
+import { setPaused } from '../src/growth/stop.js';
+import { remember, roadmap, week, weeklyGoal } from '../src/growth/strategy.js';
 
 function fixture(t: TestContext) {
   const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-training-'));

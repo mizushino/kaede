@@ -1,11 +1,11 @@
-import { botPaths } from '../config.js';
+import { botPaths } from '../core/config.js';
 import { GrowthPaused, StopGuard } from './stop.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { storageRoot } from '../workspace_paths.js';
+import { storageRoot } from '../core/workspace_paths.js';
 
 export class BudgetExceeded extends Error {}
 export class PermanentFailure extends Error {}

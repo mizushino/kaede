@@ -1,6 +1,6 @@
-import { botPaths } from '../config.js';
+import { botPaths } from '../core/config.js';
 import { timeout } from './control.js';
-import { storageRoot } from '../workspace_paths.js';
+import { storageRoot } from '../core/workspace_paths.js';
 import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { askModel, growthAiOrigin, usesAiReflection } from '../src/core/growth/model.js';
-import { createPlanner } from '../src/core/growth/planner.js';
+import { askModel, growthAiOrigin, usesAiReflection } from '../src/growth/model.js';
+import { createPlanner } from '../src/growth/planner.js';
 import { CopilotClientManager } from '../src/core/client.js';
 
 const cli = fileURLToPath(new URL('fixtures/growth-cli.mjs', import.meta.url));

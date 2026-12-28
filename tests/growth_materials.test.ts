@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { withControl } from '../src/core/growth/control.js';
-import { diagnosis } from '../src/core/growth/health.js';
-import { createPlanner } from '../src/core/growth/planner.js';
-import { validateGrowthMaterials, loadExercises, loadVocabulary, loadInterests } from '../src/core/growth/materials.js';
-import { research } from '../src/core/growth/project.js';
-import { exercises, practice, studyHint } from '../src/core/growth/practice.js';
-import { GrowthStore } from '../src/core/growth/store.js';
-import { selectedInterest, week, weeklyGoal } from '../src/core/growth/strategy.js';
-import { compete } from '../src/core/growth/verification.js';
+import { withControl } from '../src/growth/control.js';
+import { diagnosis } from '../src/growth/health.js';
+import { createPlanner } from '../src/growth/planner.js';
+import { validateGrowthMaterials, loadExercises, loadVocabulary, loadInterests } from '../src/growth/materials.js';
+import { research } from '../src/growth/project.js';
+import { exercises, practice, studyHint } from '../src/growth/practice.js';
+import { GrowthStore } from '../src/growth/store.js';
+import { selectedInterest, week, weeklyGoal } from '../src/growth/strategy.js';
+import { compete } from '../src/growth/verification.js';
 
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-materials-'));

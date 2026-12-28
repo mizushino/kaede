@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { BudgetExceeded, withControl } from '../src/core/growth/control.js';
-import { askModel } from '../src/core/growth/model.js';
-import { week, weeklyGoal } from '../src/core/growth/strategy.js';
+import { BudgetExceeded, withControl } from '../src/growth/control.js';
+import { askModel } from '../src/growth/model.js';
+import { week, weeklyGoal } from '../src/growth/strategy.js';
 
 function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-budget-'));
@@ -57,9 +57,9 @@ test('weekly focus responds to actual performance, persists, reviews, and honors
   });
 });
 
-import { isPaused, setPaused, GrowthPaused } from '../src/core/growth/stop.js';
-import { diagnosis } from '../src/core/growth/health.js';
-import { reviewProposal } from '../src/core/growth/review.js';
+import { isPaused, setPaused, GrowthPaused } from '../src/growth/stop.js';
+import { diagnosis } from '../src/growth/health.js';
+import { reviewProposal } from '../src/growth/review.js';
 
 test('a durable emergency stop aborts active requests and invalidates old work after resume', async t => {
   const env = fixture(t);
@@ -100,9 +100,9 @@ test('the static screen rejects dangerous proposals and tests before any executi
   }
 });
 
-import { backupControl, recoverControl } from '../src/core/growth/backup.js';
-import { databasePath } from '../src/core/growth/control.js';
-import { costs } from '../src/core/growth/report.js';
+import { backupControl, recoverControl } from '../src/growth/backup.js';
+import { databasePath } from '../src/growth/control.js';
+import { costs } from '../src/growth/report.js';
 
 test('provider token counts settle the reservation and monetary limits block the next call', async t => {
   const env = { ...fixture(t), GROWTH_OUTPUT_RESERVE:'10', GROWTH_MAX_TOKENS:'200',

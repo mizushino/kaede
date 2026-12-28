@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CopilotClientManager } from '../client.js';
+import { CopilotClientManager } from '../core/client.js';
 
 const count = z.number().int().nonnegative();
 export const metricsSchema = z.object({ requests: count, down: count, corrections: count, failures: count });
@@ -103,7 +103,7 @@ async function requestProvider(
   const provider = providerName(env);
   switch (provider) {
     case 'copilot': {
-      const { copilotProviderConfig } = await import('../../providers/copilot.js');
+      const { copilotProviderConfig } = await import('../providers/copilot.js');
       if (model) env.COPILOT_MODEL = model;
       const manager = new CopilotClientManager(env, cwd);
       try {
@@ -131,7 +131,7 @@ async function requestProvider(
       }
     }
     case 'claude': {
-      const { claudeLaunchOptions } = await import('../../providers/claude.js');
+      const { claudeLaunchOptions } = await import('../providers/claude.js');
       const { query } = await import('@anthropic-ai/claude-agent-sdk');
       const abortController = new AbortController();
       const abort = () => abortController.abort();
@@ -155,7 +155,7 @@ async function requestProvider(
       }
     }
     case 'codex': {
-      const { codexAuthOptions } = await import('../../providers/codex.js');
+      const { codexAuthOptions } = await import('../providers/codex.js');
       const { Codex } = await import('@openai/codex-sdk');
       const extra = JSON.parse(env.CODEX_CONFIG_JSON?.trim() || '{}') ?? {};
       const client = new Codex({
@@ -176,14 +176,14 @@ async function requestProvider(
     }
     case 'acp':
     case 'antigravity': {
-      const { requestAcpText } = await import('../../providers/acp.js');
+      const { requestAcpText } = await import('../providers/acp.js');
       if (provider === 'antigravity') {
-        const { resolveAntigravityCommand, buildAntigravityArgs } = await import('../../providers/antigravity.js');
+        const { resolveAntigravityCommand, buildAntigravityArgs } = await import('../providers/antigravity.js');
         return requestAcpText({
           command: resolveAntigravityCommand(env), args: buildAntigravityArgs(env), env, cwd,
         }, prompt, model, operationSignal(90_000));
       }
-      const { resolveCommand, buildArgs, collectAcpEnv } = await import('../../providers/acp_generic.js');
+      const { resolveCommand, buildArgs, collectAcpEnv } = await import('../providers/acp_generic.js');
       const command = resolveCommand(env);
       return requestAcpText({
         command: /[\\/]/.test(command) ? path.resolve(command) : command,

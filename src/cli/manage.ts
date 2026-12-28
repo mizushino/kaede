@@ -4,7 +4,7 @@ import {
   assertAvailableWorkspace, botPaths, isSecretKey, listBots, overlaps, resolveBotEnv, validatePolicy,
 } from '../core/config.js';
 import { chatSettings } from '../core/customization.js';
-import { git, initWorkspace } from '../core/growth/workspace.js';
+import { git, initWorkspace } from '../growth/workspace.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
 import {
   encodeSecrets, json, mkdir, read, readSettings, safePath, transaction, tree, write, type Paths, type Values,
