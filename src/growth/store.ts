@@ -137,7 +137,7 @@ export class GrowthStore {
     return storageRoot(path.join(this.dir, user + '.json'), true);
   }
 
-  private read(user: string): Profile | undefined {
+  private load(user: string) {
     const file = this.file(user);
     if (!fs.existsSync(file)) return;
     const p = JSON.parse(fs.readFileSync(file, 'utf8')) as Profile;
@@ -145,14 +145,24 @@ export class GrowthStore {
       throw new TypeError('Invalid growth profile');
     }
     const cutoff = Date.now() - 30 * DAY;
+    const count = p.events.length;
     p.events = p.events.filter(e => e.at >= cutoff);
-    if (p.pending && !p.events.some(e => e.id === p.pending!.source)) delete p.pending;
-    return p;
+    let pruned = count !== p.events.length;
+    if (p.pending && !p.events.some(e => e.id === p.pending!.source)) {
+      delete p.pending;
+      pruned = true;
+    }
+    return { profile: p, pruned };
   }
 
-  private save(user: string, p: Profile) {
+  private read(user: string): Profile | undefined {
+    return this.load(user)?.profile;
+  }
+
+  private save(user: string, p: Profile, mirror = true) {
     const file = this.file(user);
     atomic(file, p);
+    if (!mirror) return;
     // Mirror only approved procedures. Do not keep a second conversation log,
     // consent token, pending proposal or unresolved delivery.
     const backup = file + '.memory';
@@ -183,7 +193,7 @@ export class GrowthStore {
     if (!p) return this.status(user);
     if (enabled !== undefined) {
       p.compare = enabled;
-      this.save(user, p);
+      this.save(user, p, false);
     }
     return '手順の比較は' + (p.compare ? '有効' : '無効') + 'です。有効時は単独で一致した手順を約5回に1回使わず、評価と訂正の差を確認します。';
   }
@@ -270,7 +280,7 @@ export class GrowthStore {
           if (latest && event && !event.failure) {
             event.failure = kind;
             event.reviewed = false;
-            this.save(user, latest);
+            this.save(user, latest, false);
           }
         } catch { logger.warn('[Growth] Could not save failure'); }
       },
@@ -283,7 +293,7 @@ export class GrowthStore {
     if (!p || !e) return;
     e.replyId = replyId;
     e.answer = excerpt(content);
-    this.save(user, p);
+    this.save(user, p, false);
   }
 
   feedback(user: string, replyId: string, value: 'up' | 'down', remove = false) {
@@ -348,7 +358,7 @@ export class GrowthStore {
           report(p, '検証失敗', duplicate ? '習得済み・保管済み・却下済み' : full ? '固定済みの手順が上限です' : skill.goal, score);
         }
       }
-      this.save(user, p);
+      this.save(user, p, false);
       return summary(p);
     } finally {
       this.busy.delete(user);
@@ -411,10 +421,11 @@ export class GrowthStore {
       control()?.remaining();
       const user = file.slice(0, -5);
       try {
-        const p = this.read(user);
-        if (!p) continue;
+        const loaded = this.load(user);
+        if (!loaded) continue;
+        const p = loaded.profile;
         const fresh = deliveries.collect(p.events);
-        this.save(user, p);
+        if (loaded.pruned || Object.values(fresh).some(Boolean)) this.save(user, p, false);
         metrics.requests += fresh.requests;
         metrics.failures += fresh.failures;
         metrics.corrections += fresh.corrections;
@@ -428,9 +439,7 @@ export class GrowthStore {
             impact?.observe(current.events);
             deliveries.register(current.events, apply => {
               const latest = this.read(user);
-              if (!latest) return;
-              apply(latest.events);
-              this.save(user, latest);
+              if (latest && apply(latest.events)) this.save(user, latest, false);
             });
           }
         }

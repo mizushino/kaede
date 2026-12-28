@@ -155,7 +155,7 @@ export function addEvidence(to: Evidence, from: Evidence) {
 
 export class Deliveries {
   readonly totals = { source: counters(), issues: counters() };
-  private readonly receipts: ((kind: Consumer) => void)[] = [];
+  private readonly receipts: Record<Consumer, (() => void)[]> = { source: [], issues: [] };
   constructor(readonly enabled: Consumer[]) {}
 
   collect(events: Experience[]) {
@@ -173,26 +173,33 @@ export class Deliveries {
     return metrics;
   }
 
-  register(events: Experience[], apply: (done: (current: Experience[]) => void) => void) {
-    const batch = new Map(events.filter(e => e.pendingDelivery).map(e => [e.id, e.pendingDelivery!]));
-    if (!batch.size) return;
-    for (const pending of batch.values()) {
-      for (const kind of this.enabled) {
-        if (pending[kind]) addEvidence(this.totals[kind], pending[kind]);
+  register(events: Experience[], apply: (done: (current: Experience[]) => boolean) => void) {
+    for (const kind of this.enabled) {
+      const batch = new Map<string, Evidence>();
+      for (const event of events) {
+        const pending = event.pendingDelivery?.[kind];
+        if (!pending) continue;
+        batch.set(event.id, pending);
+        addEvidence(this.totals[kind], pending);
       }
+      if (!batch.size) continue;
+      this.receipts[kind].push(() => apply(current => {
+        let changed = false;
+        for (const event of current) {
+          const sent = batch.get(event.id);
+          const left = event.pendingDelivery?.[kind];
+          if (!sent || !left) continue;
+          for (const k of keys) left[k] = Math.max(0, left[k] - sent[k]);
+          if (keys.every(k => !left[k])) delete event.pendingDelivery![kind];
+          if (!Object.keys(event.pendingDelivery!).length) delete event.pendingDelivery;
+          changed = true;
+        }
+        return changed;
+      }));
     }
-    this.receipts.push(kind => apply(current => {
-      for (const event of current) {
-        const sent = batch.get(event.id)?.[kind];
-        const left = event.pendingDelivery?.[kind];
-        if (!sent || !left) continue;
-        for (const k of keys) left[k] = Math.max(0, left[k] - sent[k]);
-        if (keys.every(k => !left[k])) delete event.pendingDelivery![kind];
-      }
-    }));
   }
 
   acknowledge(kind: Consumer) {
-    for (const done of this.receipts) done(kind);
+    for (const done of this.receipts[kind].splice(0)) done();
   }
 }

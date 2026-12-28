@@ -284,6 +284,40 @@ test('durable delivery retains only failed consumers and respects late ratings a
   assert.equal(fs.existsSync(file), false);
 });
 
+test('idle profiles and approved procedures stay untouched, while retries and expiry still persist', async t => {
+  const { store, file } = setup(t);
+  const dir = path.resolve(path.dirname(file), '../../..');
+  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(['source', 'issues']);
+  store.record('3', '1', '今後は天気を箇条書きで');
+  await store.reflect('3');
+  store.review('3', 'approve');
+  assert.ok(fs.existsSync(file + '.memory'));
+  const renamed = t.mock.method(fs, 'renameSync');
+  const writes = () => renamed.mock.calls.map(call => call.arguments[1]);
+  const first = await cycle();
+  first.deliveries.acknowledge('issues');
+  assert.deepEqual(writes(), [file, file]);
+  renamed.mock.resetCalls();
+  const retry = await cycle();
+  retry.deliveries.acknowledge('issues');
+  assert.deepEqual(writes(), []);
+  retry.deliveries.acknowledge('source');
+  retry.deliveries.acknowledge('source');
+  assert.deepEqual(writes(), [file]);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].pendingDelivery, undefined);
+  renamed.mock.resetCalls();
+  const idle = await cycle();
+  idle.deliveries.acknowledge('issues');
+  idle.deliveries.acknowledge('source');
+  assert.deepEqual(writes(), []);
+  const expired = JSON.parse(fs.readFileSync(file, 'utf8'));
+  expired.events[0].at = 1;
+  fs.writeFileSync(file, JSON.stringify(expired));
+  await cycle();
+  assert.deepEqual(writes(), [file]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).events, []);
+});
+
 test('expired and disputed lessons require explicit individual confirmation and replay before reuse', async t => {
   const { store, file } = setup(t);
   store.record('3', '1', '今後は天気を箇条書きで');
