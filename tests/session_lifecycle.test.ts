@@ -227,8 +227,16 @@ for (const Provider of [GenericAcpProvider, AntigravityCodeProvider]) {
     await assert.rejects(open(), /peer unavailable/);
     error = acp.RequestError.sessionNotFound('unrelated');
     await assert.rejects(open(), error);
+    error = new acp.RequestError(-32002, 'Session not found: unrelated');
+    await assert.rejects(open(), error);
+    error = new acp.RequestError(-32002, 'Session not found: kept', { sessionId: 'unrelated' });
+    await assert.rejects(open(), error);
     assert.equal((await readSessionFile(file, 'sessionId'))?.id, 'kept');
-    error = acp.RequestError.sessionNotFound('kept');
+    error = new acp.RequestError(-32002, 'Session not found: kept');
+    if (Provider === GenericAcpProvider) {
+      await assert.rejects(open(), error);
+      error = acp.RequestError.sessionNotFound('kept');
+    }
     await open();
     assert.equal((await readSessionFile(file, 'sessionId'))?.id, 'fresh');
     provider['active'] = undefined;

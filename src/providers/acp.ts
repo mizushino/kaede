@@ -533,8 +533,11 @@ export abstract class AcpProvider extends BaseProvider {
         } catch (error) {
           // -32002 can refer to an unrelated resource. Replace a reference
           // only if the peer explicitly identifies this session as missing.
-          if (!(error instanceof acp.RequestError) || error.code !== -32002 ||
-              asJsonObject(error.data)?.sessionId !== persisted.sessionId) throw error;
+          if (!(error instanceof acp.RequestError) || error.code !== -32002) throw error;
+          // Antigravity CLI reports the ID in the message and omits JSON-RPC data.
+          const missing = this.name === 'antigravity' && error.data == null &&
+            error.message === `Session not found: ${persisted.sessionId}`;
+          if (!missing && asJsonObject(error.data)?.sessionId !== persisted.sessionId) throw error;
         }
       }
 
