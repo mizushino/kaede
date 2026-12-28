@@ -58,7 +58,7 @@ test('init prompts without echo, commits only workspace templates and works with
   const instructions = read(path.join(p.work, 'AGENTS.md'));
   assert.match(instructions, /prompts\/commands\//);
   assert.match(instructions, /growth\/interests\.json/);
-  assert.equal(fs.existsSync(path.join(p.work, 'docs', 'workspace.md')), false);
+  assert.equal(fs.existsSync(path.join(p.work, 'docs')), false);
   assert.equal(read(path.join(p.work, 'personality.md')), '短く答えます。\n');
   assert.deepEqual(JSON.parse(read(path.join(p.work, 'config.json'))), { language: 'ja', replyStyle: '簡潔' });
   for (const name of ['.env', 'policy.json']) assert.equal(fs.statSync(path.join(p.state, name)).mode & 0o777, 0o600);
@@ -142,11 +142,14 @@ test('legacy migration copies the workspace and preserves user files, secrets an
   const { p, root, cli } = fixture(t);
   const old = path.join(root, 'workspace-sakura');
   fs.mkdirSync(old);
+  fs.mkdirSync(path.join(old, 'docs'));
+  fs.writeFileSync(path.join(old, 'docs', 'guide.md'), 'custom guide');
   fs.writeFileSync(path.join(old, 'AGENTS.md'), 'custom');
   fs.mkdirSync(p.state, { recursive: true });
   fs.writeFileSync(path.join(p.state, 'watch.json'), '{}');
   fs.writeFileSync(path.join(root, '.env.sakura'), 'AGENT_NAME=sakura\nWORKSPACE_DIR=./workspace-sakura\nDISCORD_BOT_TOKEN=example\n');
   assert.match(cli(['migrate', p.id], ['y']), /移行が完了/);
+  assert.equal(read(path.join(p.work, 'docs', 'guide.md')), 'custom guide');
   assert.equal(read(path.join(p.work, 'AGENTS.md')), 'custom');
   assert.equal(read(path.join(old, 'AGENTS.md')), 'custom');
   assert.equal(read(path.join(p.state, 'watch.json')), '{}');
