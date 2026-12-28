@@ -1,0 +1,74 @@
+import { Control, pricing } from './control.js';
+import { chatCounts, type Counts, type WorkspaceImpact } from './outcomes.js';
+
+type Days = Record<string, Counts>;
+const read = (run: Control): Days => JSON.parse(run.get('conversations') || '{}');
+
+export function saveConversations(run: Control, impact: WorkspaceImpact, now: number) {
+  const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone });
+  const cutoff = dates.format(now - 30*86400000).replaceAll('-', '');
+  const oldest = dates.format(now - 395*86400000).replaceAll('-', '');
+  const days: Days = {};
+  // Recompute live days, so a reaction change or a second run never adds the
+  // same conversation twice. Freeze older aggregates without identifiers.
+  for (const [date, row] of Object.entries(read(run))) if (date >= oldest && date <= cutoff) days[date] = row;
+  for (const [date, row] of impact.conversations) if (String(date)>cutoff) days[date] = row;
+  run.set('conversations', JSON.stringify(days));
+}
+
+export function sum(rows: Counts[]) {
+  const result = chatCounts();
+  for (const row of rows) for (const k of Object.keys(result) as (keyof Counts)[]) result[k] += row[k];
+  return result;
+}
+
+const percent = (n: number, d: number) => d ? Math.round(n*100/d)+'%' : '未評価';
+export function costs(env: NodeJS.ProcessEnv, run: Control, month = run.day().slice(0,7)) {
+  const rows = run.db.prepare('SELECT kind,sum(n) AS n FROM usage WHERE substr(day,1,7)=? GROUP BY kind').all(month);
+  const n = (kind: string) => Number(rows.find(r => r.kind === kind)?.n ?? 0);
+  const unknown = Math.max(0,n('calls')-n('metered'));
+  const usage = n('metered') ? '入力 ' + n('input') + '・出力 ' + n('output') + 'トークン（推計・予約 ' +
+    n('estimated') + '回）　' + (pricing(env).input == null ? '単価未設定' : '推定 $' + (n('micros')/1e6).toFixed(6)) : '';
+  return 'AI ' + n('calls') + '回　' + usage + (unknown ? '　トークン計測前 ' + unknown + '回' : '') +
+    '　実験 ' + n('experiments') + '件・コミット ' + n('commits') + '件';
+}
+
+function summary(row: Counts) {
+  if (!row.requests) return 'この月の会話記録はありません。';
+  const ratings = row.up+row.down;
+  return [
+    '私は' + row.requests + '件の依頼を受け、' + row.replies + '件の返信を確認しました。手順を使った依頼は' + row.used + '件です。',
+    '訂正 ' + row.corrected + '件（依頼の' + percent(row.corrected,row.requests) + '）・実行失敗 ' + row.failures +
+      '件・好評 ' + percent(row.up, ratings) + '（評価' + ratings + '件）',
+    '不確かさを示す返信 ' + row.uncertain + '件・同じ依頼の繰り返し ' + row.repeated + '件',
+    row.rated >= 5 ? '単独手順の好評見込み ' + percent(row.predicted,row.rated) + '・実際 ' +
+      percent(row.positive,row.rated) + '（評価' + row.rated + '件）' : '手順の見込みと実際の評価を比較するには、単独使用の評価が5件必要です。',
+    row.corrected ? '次は訂正された条件を回答に反映できたか確認します。' :
+      row.uncertain ? '次は根拠が足りなかった回答を点検します。' : '',
+  ].filter(Boolean).join('\n');
+}
+
+export function monthly(env: NodeJS.ProcessEnv, month?: string, html = false) {
+  const run = new Control(env);
+  try {
+    month ||= run.day().slice(0,7);
+    if (!/^\d{4}-(0[1-9]|1[012])$/.test(month)) throw new Error('Use YYYY-MM');
+    const rows = Object.entries(read(run)).filter(([date]) => date.startsWith(month!.replace('-', ''))).sort();
+    const report = [month+' の成長記録', summary(sum(rows.map(([,row])=>row))), costs(env, run, month),
+      '直近の集計に基づく参考値です。評価のない返信は好評率に含みません。'].join('\n');
+    if (!html) return report;
+    const escape = (t: string) => t.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+    const peak = Math.max(1,...rows.map(([,r])=>r.requests));
+    return `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Kaede GROWTH</title><style>
+body{font:16px/1.8 system-ui;background:#f5f5ed;color:#193835;max-width:920px;margin:auto;padding:5vw}
+h1{font-size:2rem}p{background:white;padding:1.5em;border-left:5px solid #1b8069;white-space:pre-line}
+table{width:100%;border-collapse:collapse}td,th{padding:.5em;text-align:right;border-bottom:1px solid #bbcfc5}
+meter{accent-color:#1b8069;width:10vw;margin-right:1em}section{overflow-x:auto}th{white-space:nowrap}
+</style><h1>Kaede　会話の振り返り</h1><p>${escape(report)}</p>
+<section><table><thead><tr><th>日</th><th>依頼</th><th>返信</th><th>訂正</th><th>失敗</th><th>好評</th><th>低評価</th><th>手順使用</th></tr></thead>
+<tbody>${rows.map(([date,r])=>'<tr><td>'+escape(date.slice(-2))+'</td><td><meter max="'+peak+'" value="'+Number(r.requests)+'"></meter>'+Number(r.requests)+'</td>'+
+      [r.replies,r.corrected,r.failures,r.up,r.down,r.used].map(n=>'<td>'+Number(n)+'</td>').join('')+'</tr>').join('')}</tbody></table></section></html>`;
+  } finally { run.db.close(); }
+}

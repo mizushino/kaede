@@ -79,3 +79,28 @@ test('the static screen rejects dangerous proposals and tests before any executi
     assert.throws(() => reviewProposal(file, '{}'));
   }
 });
+
+import { costs } from '../src/core/growth/report.js';
+
+test('provider token counts settle the reservation and monetary limits block the next call', async t => {
+  const env = { ...fixture(t), GROWTH_OUTPUT_RESERVE:'10', GROWTH_MAX_TOKENS:'200',
+    GROWTH_INPUT_USD_PER_MILLION:'1', GROWTH_OUTPUT_USD_PER_MILLION:'2', GROWTH_MAX_COST_USD:'0.00013' };
+  const request = t.mock.method(globalThis,'fetch',async () => Response.json({
+    choices:[{message:{content:'null'}}], usage:{prompt_tokens:100,completion_tokens:10},
+  }));
+  await withControl(env,async run => {
+    await askModel(env,'a',{});
+    assert.equal(run.available('tokens'),90);
+    assert.match(costs(env,run),/入力 100・出力 10.*0.000120/);
+  });
+  await assert.rejects(withControl(env,() => askModel(env,'b',{})),/micros/);
+  assert.equal(request.mock.callCount(),1);
+});
+
+test('estimated tokens and overages persist even when the model sends an oversized answer', async t => {
+  const env = {...fixture(t), GROWTH_OUTPUT_RESERVE:'1',GROWTH_MAX_TOKENS:'10'};
+  const request = t.mock.method(globalThis,'fetch',async () => Response.json({choices:[{message:{content:JSON.stringify('abc'.repeat(50))}}]}));
+  await assert.rejects(withControl(env,() => askModel(env,'x',{})),/tokens/);
+  await assert.rejects(withControl(env,() => askModel(env,'x',{})),/tokens/);
+  assert.equal(request.mock.callCount(),1);
+});
