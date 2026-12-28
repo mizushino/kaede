@@ -8,7 +8,14 @@
     "start": "tsx src/index.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "growth": "tsx src/growth-cli.ts",
-    "mcp": "tsx src/mcp/server.ts"
+    "mcp": "tsx src/mcp/server.ts",
+    "init": "node --import tsx src/cli/index.ts init",
+    "setup": "node --import tsx src/cli/index.ts setup",
+    "list": "node --import tsx src/cli/index.ts list",
+    "doctor": "node --import tsx src/cli/index.ts doctor",
+    "migrate": "node --import tsx src/cli/index.ts migrate",
+    "backup": "node --import tsx src/cli/index.ts backup",
+    "restore": "node --import tsx src/cli/index.ts restore"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

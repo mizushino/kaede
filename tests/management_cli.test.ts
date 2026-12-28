@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { resolveBotEnv } from '../src/core/config.js';
+import { type ConsoleIO } from '../src/cli/dialog.js';
+import { locations, read, tree, transaction } from '../src/cli/files.js';
+import { backup, migrate, restore, saveWizard } from '../src/cli/manage.js';
+
+const script = path.resolve('src/cli/index.ts');
+const token = 'SAMPLE-token#with=META';
+const apiKey = 'private-test-key';
+const basic = ['codex', 'key', apiKey, '', token, '', '', '短く答えます。', 'ja', '簡潔', '', '', '', '123,456', 'y', '', 'y'];
+
+function fixture(t: TestContext) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-cli-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.cpSync('templates', path.join(root, 'templates'), { recursive: true });
+  const p = locations(root, 'sakura');
+  const cli = (args: string[], answers: string[] = [], status = 0) => {
+    const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), script, ...args], {
+      cwd: root, input: answers.join('\n') + '\n', encoding: 'utf8', timeout: 15000,
+      env: { PATH: process.env.PATH, HOME: root, DISCORD_BOT_TOKEN: 'other-token' },
+    });
+    const output = result.stdout + result.stderr;
+    assert.doesNotMatch(output, /SAMPLE-token|private-test-key|other-token/);
+    assert.equal(result.status, status, output);
+    return output;
+  };
+  return { root, p, cli };
+}
+
+function input(answers: string[] = ['y']): ConsoleIO {
+  const lines = [...answers];
+  return {
+    print: text => assert.doesNotMatch(text, /SAMPLE-token|private-test-key/),
+    read: async (prompt, hidden) => {
+      assert.doesNotMatch(prompt, /SAMPLE-token|private-test-key/);
+      const answer = lines.shift();
+      if (answer === apiKey || answer === token) assert.equal(hidden, true);
+      return answer;
+    },
+  };
+}
+
+test('init prompts without echo, commits only workspace templates and works with list and doctor', t => {
+  const { root, p, cli } = fixture(t);
+  assert.match(cli(['init'], ['../bad', 'sakura', ...basic]), /設定を保存しました/);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.DISCORD_BOT_TOKEN, token);
+  assert.equal(env.CODEX_API_KEY, apiKey);
+  assert.equal(env.BOT_ADMIN_IDS, '123,456');
+  assert.equal(env.RESPONSE_MODE, 'mention');
+  assert.equal(env.PERMISSION_AUTO_APPROVE, '');
+  assert.equal(read(path.join(p.work, 'personality.md')), '短く答えます。\n');
+  assert.deepEqual(JSON.parse(read(path.join(p.work, 'config.json'))), { language: 'ja', replyStyle: '簡潔' });
+  for (const name of ['.env', 'policy.json']) assert.equal(fs.statSync(path.join(p.state, name)).mode & 0o777, 0o600);
+  assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /SAMPLE-token|private-test-key/);
+  const files = execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }).trim().split('\n');
+  assert.deepEqual(files.sort(), tree(p.template).files.sort());
+  assert.match(cli(['list']), /sakura.*codex.*関数/);
+  if (process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch)) {
+    assert.match(cli(['doctor', p.id]), /✅ Discord トークン/);
+  }
+  fs.writeFileSync(path.join(p.work, 'config.json'), '{"unknown":"SAMPLE-token"}');
+  assert.match(cli(['doctor', p.id], [], 1), /⚠️ 会話設定/);
+});
+
+test('wizard supports retries, cancellation, EOF and safe name handling before writes', t => {
+  const { root, p, cli } = fixture(t);
+  const before = fs.readdirSync(root);
+  assert.match(cli(['init', p.id], ['claude', ':back', 'acp', ':cancel']), /中止/);
+  assert.match(cli(['init', p.id], ['copilot']), /中止/);
+  assert.match(cli(['init', p.id], [...basic.slice(0, -1), 'n']), /中止/);
+  cli(['init', '../unsafe'], [], 1);
+  assert.deepEqual(fs.readdirSync(root), before);
+});
+
+test('setup retains credentials and custom files, and never adds existing contents to Git', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(input([...basic.slice(0, -3), 'n', 'n', 'y']), root, p.id, false);
+  fs.writeFileSync(path.join(p.work, 'notes'), 'private');
+  await assert.rejects(saveWizard(input(basic), root, p.id, false));
+  await saveWizard(input(['', '', '', '', '', 'keyword', 'さくら', '', '', '', '見出し付き', '', '', '', '', 'y', '', 'y']), root, p.id, true);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.CODEX_API_KEY, apiKey);
+  assert.equal(env.DISCORD_BOT_TOKEN, token);
+  assert.equal(env.RESPONSE_KEYWORDS, 'さくら');
+  assert.equal(read(path.join(p.work, 'notes')), 'private');
+  assert.equal(JSON.parse(read(path.join(p.work, 'config.json'))).replyStyle, '見出し付き');
+  assert.equal(execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }), '');
+});
+
+test('detailed wizard separates AI credentials and records the selected Growth controls and budgets', async t => {
+  const { root, p } = fixture(t);
+  const detailed = [
+    ...basic.slice(0, 12), 'y', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'local', apiKey, 'n',
+    'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n', 'y', '11', '12',
+    'y', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '30', '3', '2', '15', '3', 'y',
+  ];
+  await saveWizard(input(detailed), root, p.id, false);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.GROWTH_API_KEY, apiKey);
+  assert.equal(env.GROWTH_ADMIN_IDS, '12');
+  assert.equal(env.GROWTH_MAX_AI_CALLS, '30');
+  assert.equal(env.GROWTH_CURIOSITY_ENABLED, '1');
+  assert.equal(env.GROWTH_TRAINING_ENABLED, '0');
+  assert.equal(env.GROWTH_SOURCE_ENABLED, '1');
+  assert.equal(env.GROWTH_AUTO_APPLY, '1');
+  assert.equal(env.GROWTH_PUSH, '0');
+  assert.equal(env.GROWTH_ISSUES_ENABLED, '1');
+  assert.equal(env.GROWTH_CRON, 'off');
+  assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /private-test-key/);
+});
+
+test('legacy migration copies the workspace and preserves user files, secrets and state', async t => {
+  const { p, root, cli } = fixture(t);
+  const old = path.join(root, 'workspace-sakura');
+  fs.mkdirSync(old);
+  fs.writeFileSync(path.join(old, 'AGENTS.md'), 'custom');
+  fs.mkdirSync(p.state, { recursive: true });
+  fs.writeFileSync(path.join(p.state, 'watch.json'), '{}');
+  fs.writeFileSync(path.join(root, '.env.sakura'), 'AGENT_NAME=sakura\nWORKSPACE_DIR=./workspace-sakura\nDISCORD_BOT_TOKEN=example\n');
+  assert.match(cli(['migrate', p.id], ['y']), /移行が完了/);
+  assert.equal(read(path.join(p.work, 'AGENTS.md')), 'custom');
+  assert.equal(read(path.join(old, 'AGENTS.md')), 'custom');
+  assert.equal(read(path.join(p.state, 'watch.json')), '{}');
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.DISCORD_BOT_TOKEN, 'example');
+  assert.equal(env.KAEDE_MANAGED, '1');
+  assert.equal(env.WORKSPACE_DIR, p.work);
+  await assert.rejects(migrate(input(), p, false, false));
+});
+
+test('parent workspace is never silently inherited by a new Bot, relocation requires explicit confirmation', async t => {
+  const { p, root } = fixture(t);
+  const old = path.join(root, 'workspace');
+  fs.mkdirSync(old);
+  fs.writeFileSync(path.join(old, 'notes.txt'), 'test');
+  fs.writeFileSync(path.join(root, '.env'), 'AGENT_NAME=sakura\nWORKSPACE_DIR=./workspace\nDISCORD_BOT_TOKEN=example\n');
+  await assert.rejects(saveWizard(input(basic), root, 'another', false), /重複/);
+  await assert.rejects(migrate(input(), p, true, false), /relocate-root/);
+  await assert.rejects(migrate(input(['n']), p, true, true));
+  assert.deepEqual(fs.readdirSync(old), ['notes.txt']);
+  await migrate(input(), p, true, true);
+  assert.equal(read(path.join(p.work, 'notes.txt')), 'test');
+  assert.equal(read(path.join(root, 'workspace-before-sakura', 'notes.txt')), 'test');
+  assert.equal(fs.existsSync(path.join(root, '.env')), false);
+  assert.equal(fs.existsSync(path.join(p.backups, 'legacy.env')), true);
+});
+
+test('authenticated backup scope, restore preview, integrity failure and prior-version rollback', async t => {
+  const { root, p, cli } = fixture(t);
+  await saveWizard(input(basic), root, p.id, false);
+  fs.writeFileSync(path.join(p.state, 'history'), 'private');
+  const result = cli(['backup', p.id]);
+  const id = fs.readdirSync(p.backups)[0];
+  const data = path.join(p.backups, id, 'data');
+  assert.ok(result.includes(id));
+  assert.deepEqual(fs.readdirSync(data).sort(), ['.env', 'policy.json', 'workspace']);
+  assert.equal(fs.statSync(path.join(data, '.env')).mode & 0o777, 0o600);
+  const file = path.join(p.work, 'personality.md');
+  fs.writeFileSync(file, 'new');
+  assert.match(cli(['restore', p.id, id], ['n']), /中止/);
+  assert.equal(read(file), 'new');
+  assert.match(cli(['restore', p.id], ['y']), /復元しました/);
+  assert.equal(read(file), '短く答えます。\n');
+  assert.equal(read(path.join(p.state, 'history')), 'private');
+  assert.equal(fs.readdirSync(p.backups).length, 2);
+  fs.writeFileSync(path.join(data, 'workspace', 'personality.md'), 'tampered');
+  await assert.rejects(restore(input(), p, id), /整合性/);
+  assert.equal(read(file), '短く答えます。\n');
+  await assert.rejects(restore(input(), p, '../outside'));
+});
+
+test('reject links, unsafe templates and conflicting storage domains, roll back partial publication', async t => {
+  const { root, p } = fixture(t);
+  fs.writeFileSync(path.join(p.template, '.env'), 'PRIVATE');
+  await assert.rejects(saveWizard(input(basic), root, p.id, false), /テンプレート/);
+  assert.equal(fs.existsSync(p.work), false);
+  fs.unlinkSync(path.join(p.template, '.env'));
+  await saveWizard(input(basic), root, p.id, false);
+  fs.symlinkSync(p.state, path.join(p.work, 'escape'));
+  await assert.rejects(backup(input(), p), /リンク/);
+  assert.equal(fs.existsSync(p.backups), false);
+  await assert.rejects(transaction(p, async (stage, move) => {
+    move(p.work, path.join(stage, 'original'));
+    move(path.join(stage, 'missing'), p.state);
+  }));
+  assert.equal(fs.existsSync(path.join(p.work, 'AGENTS.md')), true);
+});
+
+test('incomplete state survives recovery and backup preserves large binary files', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(input(basic), root, p.id, false);
+  const target = path.join(p.work, 'asset.bin');
+  const bytes = Buffer.alloc(200000, 0xfa);
+  fs.writeFileSync(target, bytes);
+  await backup(input(), p);
+  fs.unlinkSync(path.join(p.state, '.env'));
+  fs.writeFileSync(target, 'new');
+  await restore(input(), p);
+  const incomplete = fs.readdirSync(p.backups).find(v => v.startsWith('incomplete-'));
+  assert.ok(incomplete);
+  assert.equal(read(path.join(p.backups, incomplete, 'workspace', 'asset.bin')), 'new');
+  assert.deepEqual(fs.readFileSync(target), bytes);
+  assert.equal(resolveBotEnv(p.id, {}, root).DISCORD_BOT_TOKEN, token);
+});
+
+test('credential rotation and choice of provider cover BYOK, Claude, ACP and Antigravity', async t => {
+  const { root } = fixture(t);
+  for (const [provider, setup] of [
+    ['copilot', ['byok', 'https://api.invalid/v1', 'openai', apiKey, 'my-model']],
+    ['claude', ['key', apiKey, '']],
+    ['acp', ['example', '--acp', apiKey, '']],
+    ['antigravity', ['', '']],
+  ] as const) {
+    const answers = [provider, ...setup, ...basic.slice(4, -3), 'n', '', 'yes'];
+    await saveWizard(input(answers), root, provider, false);
+    const paths = locations(root, provider);
+    const env = resolveBotEnv(provider, {}, root);
+    assert.equal(env.AGENT_PROVIDER, provider);
+    assert.equal(env.DISCORD_BOT_TOKEN, token);
+    assert.doesNotMatch(read(path.join(paths.state, 'policy.json')), /private-test-key/);
+    if (provider === 'acp') assert.equal(env.ACP_ENV_API_KEY, apiKey);
+    if (provider === 'claude') assert.equal(env.ANTHROPIC_API_KEY, apiKey);
+    if (provider === 'copilot') assert.equal(env.COPILOT_PROVIDER_API_KEY, apiKey);
+  }
+});
