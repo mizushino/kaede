@@ -80,6 +80,8 @@ test('the static screen rejects dangerous proposals and tests before any executi
   }
 });
 
+import { backupControl, recoverControl } from '../src/core/growth/backup.js';
+import { databasePath } from '../src/core/growth/control.js';
 import { costs } from '../src/core/growth/report.js';
 
 test('provider token counts settle the reservation and monetary limits block the next call', async t => {
@@ -103,4 +105,22 @@ test('estimated tokens and overages persist even when the model sends an oversiz
   await assert.rejects(withControl(env,() => askModel(env,'x',{})),/tokens/);
   await assert.rejects(withControl(env,() => askModel(env,'x',{})),/tokens/);
   assert.equal(request.mock.callCount(),1);
+});
+
+test('control backup restores a corrupted DB only while stopped and freezes charges for the rest of the day', async t => {
+  const env = fixture(t);
+  await withControl(env,async run => {
+    run.set('goal','keep');
+    backupControl(env,run);
+  });
+  assert.throws(() => recoverControl(env),/停止/);
+  setPaused(env,true);
+  assert.throws(() => recoverControl(env),/正常/);
+  fs.writeFileSync(databasePath(env),'broken database');
+  recoverControl(env);
+  setPaused(env,false);
+  await withControl(env,async run => {
+    assert.equal(run.get('goal'),'keep');
+    assert.throws(() => run.charge({calls:1}),BudgetExceeded);
+  });
 });
