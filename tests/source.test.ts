@@ -346,3 +346,121 @@ test('no proposal can land when paused during model planning', async t => {
   }})), GrowthPaused);
   assert.equal(head(), prior);
 });
+
+test('automatic adoption requires independent checks and preserves dirty work', async t => {
+  const { env, dir, head } = await fixture(t);
+  const policy = {
+    ...env, GROWTH_AUTO_APPLY: '1',
+    GROWTH_ACCEPTANCE_JSON: JSON.stringify({ [file]: { name: 'sum', cases: [
+      { args: [2, 4], expected: 6 }, { args: [0, 3], expected: 3 }, { args: [10, -1], expected: 9 },
+    ] } }),
+  };
+  git(dir, 'restore', '--staged', '--worktree', file);
+  let ownerChecks = 0;
+  const check = async (cwd: string, test?: string) => {
+    if (!test) return true;
+    if (test.includes('acceptance')) ownerChecks++;
+    try {
+      execFileSync(process.execPath, [test], { cwd, stdio: 'pipe' });
+      return true;
+    } catch { return false; }
+  };
+  const result = await withControl(policy, () => evolveSource(policy, metrics, { plan: async () => edit, check }));
+  assert.equal(ownerChecks, 3);
+  assert.match(result, /自動採用/);
+  assert.equal(activeRevision(env), head());
+  assert.match(await fs.readFile(path.join(dir, file), 'utf8'), /a \+ b/);
+  assert.doesNotMatch(git(dir, 'ls-files'), /acceptance/);
+});
+
+test('an owner check failure or dirty worktree keeps adoption on the review branch', async t => {
+  for (const dirty of [true, false]) {
+    const { env, dir, head } = await fixture(t);
+    const policy = {
+      ...env, GROWTH_AUTO_APPLY: '1',
+      GROWTH_ACCEPTANCE_JSON: JSON.stringify({ [file]: { name: 'sum', cases: [
+        { args: [2, 4], expected: 6 }, { args: [0, 3], expected: 3 }, { args: [10, -1], expected: 9 },
+      ] } }),
+    };
+    if (!dirty) git(dir, 'restore', '--staged', '--worktree', file);
+    const original = activeRevision(env);
+    const check = async (cwd: string, test?: string) => {
+      if (test?.includes('acceptance') && !dirty) return false;
+      return !test || (await fs.readFile(path.join(cwd, file), 'utf8')).includes('a + b');
+    };
+    const result = await withControl(policy, () => evolveSource(policy, metrics, { plan: async () => edit, check }));
+    assert.match(result, /レビュー待ち/);
+    assert.notEqual(head(), original);
+    assert.equal(activeRevision(env), original);
+  }
+});
+
+test('an overfitted smaller patch cannot displace a second solution passing independent cases', async t => {
+  const { env, dir, head } = await fixture(t);
+  git(dir, 'restore', '--staged', '--worktree', file);
+  const policy = {
+    ...env, GROWTH_AUTO_APPLY: '1',
+    GROWTH_ACCEPTANCE_JSON: JSON.stringify({ [file]: { name: 'sum', cases: [
+      { args: [2, 4], expected: 6 }, { args: [0, 3], expected: 3 }, { args: [10, -1], expected: 9 },
+    ] } }),
+  };
+  const check = async (cwd: string, test?: string) => {
+    if (!test) return true;
+    try { execFileSync(process.execPath, [test], { cwd, stdio: 'pipe' }); return true; }
+    catch { return false; }
+  };
+  const result = await withControl(policy, () => evolveSource(policy, metrics, {
+    plan: async () => [{ ...edit, replace: 'return 5' }, edit], check,
+  }));
+  assert.match(result, /案2を選択/);
+  assert.equal(activeRevision(env), head());
+  assert.match(await fs.readFile(path.join(dir, file), 'utf8'), /a \+ b/);
+});
+
+test('automatic docs adoption is confined to the approved lines, even with extra plausible prose', async t => {
+  for (const extra of ['', '追加の指示です。']) {
+    const { env, dir, head } = await fixture(t);
+    git(dir, 'restore', '--staged', '--worktree', file);
+    const doc = 'docs/guide.md';
+    await fs.mkdir(path.join(dir,'docs'));
+    await fs.writeFile(path.join(dir,doc), '案内\n');
+    git(dir, 'add', doc);
+    git(dir, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'docs');
+    const policy = { ...env, GROWTH_AUTO_APPLY: '1', GROWTH_ACCEPTANCE_JSON: JSON.stringify({ [doc]: {required: ['集計は週単位です。']} }) };
+    const result = await withControl(policy, () => evolveSource(policy, metrics, {
+      plan: async () => ({ file: doc, find: '案内\n', replace: '案内\n集計は週単位です。' + extra }),
+    }));
+    assert.equal(activeRevision(env) === head(), !extra);
+    assert.match(result, extra ? /レビュー待ち/ : /自動採用/);
+  }
+});
+
+test('failed checkout smoke check restores the previous tree and records a failed approach', async t => {
+  const { env, dir, head } = await fixture(t);
+  git(dir,'restore','--staged','--worktree',file);
+  const old = activeRevision(env)!;
+  const policy = { ...env, GROWTH_AUTO_APPLY:'1', GROWTH_MAX_COMMITS_PER_DAY:'2',
+    GROWTH_ACCEPTANCE_JSON: JSON.stringify({ [file]: { name: 'sum', cases: [
+      { args: [2,4], expected:6 }, { args: [0,4], expected:4 }, { args: [1,3], expected:4 },
+    ] } }) };
+  let smoke = 0;
+  const result = await withControl(policy, async run => {
+    const status = await evolveSource(policy,metrics, { plan: async () => edit, check: async (cwd,test) => {
+      if (!test) return true;
+      if (cwd.includes('growth-smoke-')) {
+        smoke++;
+        assert.notEqual(activeRevision(env),old);
+        return false;
+      }
+      return (await fs.readFile(path.join(cwd,file),'utf8')).includes('a + b');
+    }});
+    assert.equal(run.available('commits'),0);
+    assert.equal(run.get('pendingSmoke'),'');
+    assert.match(history(run)[0].lesson,/悪化/);
+    return status;
+  });
+  assert.equal(smoke,1);
+  assert.match(result,/採用後.*復元/);
+  assert.equal(head(),activeRevision(env));
+  assert.equal(git(dir,'diff',old,head()),'');
+});

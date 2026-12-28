@@ -1,4 +1,4 @@
-import { reviewProposal } from './review.js';
+import { acceptance, adopt, reviewProposal } from './review.js';
 import { BudgetExceeded, control, limit, retry, timeout, withControl } from './control.js';
 import { actions, recordAction, digest, history, previouslyFailed, remember, urgent, weeklyGoal, week, type Task } from './strategy.js';
 import { archiveDir, audit } from './maintenance.js';
@@ -257,6 +257,8 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
   let tree: string;
   let title = 'Growth: improve workspace';
   let comparison = '', fingerprint = '';
+  let smoke: (() => Promise<boolean>) | undefined;
+  if (run?.get('pendingSmoke')) throw new Error('Pending adoption check');
   const task = options.task ?? 'owner';
   if (options.revert) {
     if (base !== head || await read('log', '-1', '--format=%s', head) !== title) throw new Error('No growth commit to revert');
@@ -341,7 +343,53 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
       const edits = z.array(editSchema).min(1).max(5).parse(Array.isArray(raw) ? raw : [raw]).slice(0, max);
       const result = await compete(dir, base, current, edits, options, env);
       const { results, tests } = result;
-      const winner = results[0];
+      let winner = results[0];
+      const selected = winner.edit.file;
+      if (base === main && modes.get(selected) === '100644') {
+        // Keep the configured ranking among eligible candidates. A shorter,
+        // overfitted patch must not hide a correct runner-up.
+        for (const candidate of results) {
+          const rule = acceptance(env, selected, sources[selected], candidate.content, [...tests.values()]);
+          if (!rule) continue;
+          if (rule.kind === 'function') {
+            const work = await fs.mkdtemp(path.join(dir, '.git', 'growth-owner-'));
+            try {
+              const check = options.check ?? checkInContainer;
+              const harness = 'tests/acceptance.test.ts';
+              const before = path.join(work, 'before');
+              const after = path.join(work, 'after');
+              for (const folder of [before, after]) await writeFile(folder, harness, rule.harness);
+              await writeFile(before, selected, sources[selected]);
+              await writeFile(after, selected, candidate.content);
+              if (await retry(() => check(before, harness))) break;
+              if (!await retry(() => check(after, harness))) {
+                remember(base, candidate.fingerprint, task, 'ownerCheck');
+                continue;
+              }
+            } finally {
+              await fs.rm(work, { recursive: true, force: true });
+            }
+          }
+          winner = candidate;
+          // Read back the actual checkout. Never execute deployed code on the host.
+          smoke = async () => {
+            await validatePath(dir, selected);
+            const live = await fs.readFile(path.join(dir,selected), 'utf8');
+            if (live !== candidate.content) return false;
+            if (rule.kind === 'document') return true;
+            const work = await fs.mkdtemp(path.join(dir, '.git', 'growth-smoke-'));
+            try {
+              const app = path.join(work,'app');
+              const test = 'tests/acceptance.test.ts';
+              await writeFile(app, selected, live);
+              await writeFile(app, test, rule.harness);
+              const check = options.check ?? checkInContainer;
+              return await retry(() => check(app, test));
+            } finally { await fs.rm(work,{ recursive: true, force: true }); }
+          };
+          break;
+        }
+      }
       fingerprint = winner.fingerprint;
       comparison = maintenance + '\n' + result.summary(winner);
       tree = await buildTree(dir, base, modes, new Map([[winner.edit.file, winner.content], ...tests]));
@@ -354,6 +402,21 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
   if (fingerprint) run?.db.prepare('INSERT OR REPLACE INTO changes VALUES (?,?,?,?)').run(sha, base, fingerprint, task);
   await git(dir, ['update-ref', '--no-deref', ref, sha, head]);
   let status = '';
+  if (env.GROWTH_AUTO_APPLY === '1' && !options.revert) {
+    status = '（レビュー待ち）';
+    if (run && smoke && run.available('commits')) {
+      const day = run.charge({ commits: 1 });
+      run.set('pendingSmoke', sha);
+      if (await adopt(env, sha, base)) {
+        const ok = await smoke().catch(() => false);
+        run.remaining();
+        if (!ok) return await recoverAdoption(env) ?? '採用後の確認に失敗しました。';
+        status = '（独立検証後に自動採用・採用後確認済み）';
+      }
+      run.set('pendingSmoke','');
+      run.adjust(day, { commits: -1 });
+    }
+  }
   if (push) {
     try { await publishWorkspace(env); }
     catch {
@@ -379,6 +442,19 @@ export async function automaticRollback(env: NodeJS.ProcessEnv, impact: Workspac
   return undoRevision(env,main,false);
 }
 
+async function recoverAdoption(env: NodeJS.ProcessEnv) {
+  const run = control();
+  const pending = run?.get('pendingSmoke');
+  if (!run || !pending) return;
+  const { main } = await workspace(env);
+  if (main !== pending) {
+    run.set('pendingSmoke','');
+    return '採用後の確認対象が現在の版と異なるため、作業中のファイルを保持しました。';
+  }
+  const result = await undoRevision(env,main,true);
+  if ((await workspace(env)).main !== pending) run.set('pendingSmoke','');
+  return result;
+}
 
 async function undoRevision(env: NodeJS.ProcessEnv, expected: string, immediate: boolean) {
   const run = control()!;
@@ -409,7 +485,7 @@ async function undoRevision(env: NodeJS.ProcessEnv, expected: string, immediate:
 export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Evidence, now = Date.now(), impact = new WorkspaceImpact()) {
   return withControl(env, async run => {
     const goal = weeklyGoal(run, env, impact.recent, now);
-    const rollback = await automaticRollback(env, impact);
+    const rollback = await recoverAdoption(env) ?? await automaticRollback(env, impact);
     if (rollback) return goal.report + '\n' + rollback;
     let sync = '';
     if (env.GROWTH_PUSH === '1' && run.get('pendingPush')) {
