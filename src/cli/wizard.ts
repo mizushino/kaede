@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { validate as validCron } from 'node-cron';
 import { listBots, providers, validatePolicy } from '../core/config.js';
-import { chatSettings } from '../core/customization.js';
+import { chatSettings, readConversation } from '../core/customization.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
-import { locations, read, readSettings, safePath, validName, type Values } from './files.js';
+import { locations, readSettings, safePath, validName, type Values } from './files.js';
 
 const enabled = (value: string) => /^(1|yes|true|on|enabled)$/i.test(value);
 const nonempty = (value: string) => !!value && !/[\x00-\x1f\x7f]/.test(value);
@@ -51,8 +51,28 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       if (keys.some(key => secrets[key])) io.print('接続先を変更したため、以前の認証情報は引き継ぎません。');
       for (const key of keys) delete secrets[key];
     };
-    const config = chatSettings.parse(JSON.parse(read(path.join(base, 'config.json'))));
-    const oldPersonality = read(path.join(base, 'personality.md'));
+    const chat = readConversation(base, { KAEDE_MANAGED: '1' });
+    const repairs: string[] = [];
+    for (const { file, kind, detail } of chat.issues) {
+      const message = file + '　' + detail;
+      if (!setup) throw new OperatorError('テンプレートを確認してください。' + message);
+      if (file === 'AGENTS.md' || file === 'prompts/chat.md') {
+        io.print('⚠️ ' + message + '。このファイルは変更しません。');
+      } else {
+        if (kind === 'unsafe') throw new OperatorError(message);
+        io.print('⚠️ ' + message + '。保存時に修復し、既存の原本はワークスペース外に退避します。');
+        repairs.push(file);
+      }
+    }
+    const fallback = repairs.length ? readConversation(p.template, { KAEDE_MANAGED: '1' }) : chat;
+    if (!fallback.config || fallback.personality === undefined) throw new OperatorError('会話設定のテンプレートを確認してください。');
+    const values = chat.decoded && typeof chat.decoded === 'object' ? chat.decoded as Record<string, unknown> : {};
+    const config = chat.config ?? {
+      language: chatSettings.shape.language.safeParse(values.language).data ?? fallback.config.language,
+      replyStyle: chatSettings.shape.replyStyle.safeParse(values.replyStyle).data ?? fallback.config.replyStyle,
+      clarification: chatSettings.shape.clarification.safeParse(values.clarification).data ?? fallback.config.clarification,
+    };
+    const oldPersonality = chat.personality ?? fallback.personality;
     const field = async (key: string, label: string, fallback = '', check?: (value: string) => boolean) =>
       policy[key] = await ask(label, { initial: policy[key] ?? fallback, check, clearable: !check || check === ids || key === 'GROWTH_REPOSITORY' });
     const choose = async (key: string, label: string, choices: string[]) =>
@@ -122,8 +142,14 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     if (mode === 'keyword') await field('RESPONSE_KEYWORDS', 'キーワード（カンマ区切り）', '', nonempty);
     await choose('SESSION_SCOPE', '会話履歴の共有範囲', ['channel', 'server']);
     const personality = await ask('性格と話し方（公開可能な内容のみ、空で維持）', { check: v => v.length <= 2000 });
-    config.language = await ask('回答の言語', { initial: config.language, check: v => nonempty(v) && v.length <= 40 });
-    config.replyStyle = await ask('回答形式', { initial: config.replyStyle, check: v => nonempty(v) && v.length <= 160 });
+    config.language = await ask('回答の言語', { initial: config.language, hidden: setup, check: v => nonempty(v) && v.length <= 40 });
+    config.replyStyle = await ask('回答形式', { initial: config.replyStyle, hidden: setup, check: v => nonempty(v) && v.length <= 160 });
+    if (repairs.includes('config.json')) {
+      const mode = await ask('不明点への対応（ask は先に質問、suggest は軽微なら仮定して回答）', {
+        choices: ['auto', 'ask', 'suggest'], initial: config.clarification ?? 'auto',
+      });
+      config.clarification = mode === 'ask' || mode === 'suggest' ? mode : undefined;
+    }
     await toggle('ENABLE_FUNCTION_TOOLS', '関数管理を有効化', true);
     await toggle('ENABLE_SCHEDULE_TOOLS', '定期タスク管理を有効化', true);
     let source = false;
@@ -195,6 +221,6 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     io.print('Bot ' + id + ' / ' + provider + ' / ' + mode + ' / ' + policy.SESSION_SCOPE);
     io.print('workspace/' + id + ' / Git ' + (git || existingGit ? 'あり' : 'なし') + ' / ' + featureSummary(policy));
     if (!await yesNo(ask, '設定を保存しますか')) throw new Cancelled();
-    return { p, policy, previous: setup ? previous : undefined, secrets, config, personality: personality ? personality + '\n' : oldPersonality, git };
+    return { p, policy, previous: setup ? previous : undefined, secrets, config, personality: personality ? personality + '\n' : oldPersonality, git, repairs };
   });
 }

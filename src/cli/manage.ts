@@ -64,7 +64,9 @@ function installTemplates(p: Paths, draft: string, policy: Values, previous?: Va
 }
 
 export async function saveWizard(io: ConsoleIO, root: string, name: string | undefined, setup: boolean) {
-  const { p, policy, previous, secrets, config, personality, git: createRepo } = await configure(io, root, name, setup);
+  const { p, policy, previous, secrets, config, personality, git: createRepo, repairs } = await configure(io, root, name, setup);
+  const recovery = 'repair-' + Date.now();
+  let savedOriginal = false;
   await transaction(p, async (stage, move) => {
     checkPaths(p, setup ? p.id : undefined);
     if (!setup && (existsSync(p.state) || listBots(root).includes(p.id))) {
@@ -94,10 +96,17 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
     else {
       if (createRepo) move(path.join(draft, '.git'), path.join(p.work, '.git'));
       for (const file of templates) move(path.join(draft, file), path.join(p.work, file));
+      for (const file of repairs) {
+        const original = safePath(path.join(p.work, file));
+        if (!existsSync(original)) continue;
+        move(original, path.join(p.backups, recovery, file));
+        savedOriginal = true;
+      }
       for (const f of ['config.json', 'personality.md']) move(path.join(draft, f), path.join(p.work, f), true);
     }
     for (const f of ['.env', 'policy.json']) move(path.join(stage, f), path.join(p.state, f), setup);
   });
+  if (savedOriginal) io.print('修復前の原本を .kaede/.backups/' + p.id + '/' + recovery + '/ に保管しました。');
   io.print('設定を保存しました。CLI ログイン先を確認するには AGENT=' + p.id + ' npm run growth -- home');
   if (loadGrowthConfig(policy).source) {
     try {

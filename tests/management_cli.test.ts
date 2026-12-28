@@ -300,6 +300,55 @@ test('doctor reports the same oversized conversation files that runtime skips, w
   }
   assert.doesNotMatch(lines.join('\n'), /SAMPLE-token|old-style/);
   assert.doesNotMatch(chatInstructions(p.work, {}), /SAMPLE-token|old-style/);
+  await saveWizard(choose({ '性格と話し方': '新しい口調' }), root, p.id, true);
+  assert.equal(read(path.join(p.work, 'personality.md')), '新しい口調\n');
+  assert.equal(read(path.join(p.work, 'AGENTS.md')), oversized);
+  assert.equal(read(path.join(p.work, 'prompts/chat.md')), oversized);
+});
+
+test('setup repairs invalid chat settings on save, preserves valid fields and stores the original outside the workspace', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  const file = path.join(p.work, 'config.json');
+  const personality = path.join(p.work, 'personality.md');
+  const original = JSON.stringify({ language: 'ja', replyStyle: 'SAMPLE-token', clarification: 'invalid' });
+  fs.writeFileSync(file, original);
+  fs.unlinkSync(personality);
+  const lines: string[] = [];
+  await doctor({ ...input(), print: text => lines.push(text) }, root, p.id);
+  assert.match(lines.join('\n'), /config\.json.*clarification.*setup/);
+  assert.match(lines.join('\n'), /personality\.md.*setup/);
+  assert.doesNotMatch(lines.join('\n'), /SAMPLE-token/);
+  await assert.rejects(saveWizard(input([':cancel']), root, p.id, true));
+  assert.equal(read(file), original);
+  assert.equal(fs.existsSync(p.backups), false);
+  await saveWizard(choose({ '不明点への対応': 'suggest' }), root, p.id, true);
+  assert.deepEqual(JSON.parse(read(file)), { language: 'ja', replyStyle: 'SAMPLE-token', clarification: 'suggest' });
+  assert.equal(read(personality), read(path.join(p.template, 'personality.md')));
+  const [recovery] = fs.readdirSync(p.backups);
+  assert.match(recovery, /^repair-/);
+  assert.equal(read(path.join(p.backups, recovery, 'config.json')), original);
+  assert.deepEqual(readConversation(p.work, { KAEDE_MANAGED: '1' }).issues, []);
+  fs.writeFileSync(file, '{bad JSON');
+  await saveWizard(choose({ '回答の言語': 'ja' }), root, p.id, true);
+  assert.equal(JSON.parse(read(file)).language, 'ja');
+});
+
+test('setup never follows or replaces unsafe required or optional conversation files', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  const external = path.join(root, 'secret');
+  const config = path.join(p.work, 'config.json');
+  const optional = path.join(p.work, 'prompts/chat.md');
+  fs.writeFileSync(external, 'SAMPLE-token');
+  fs.symlinkSync(external, optional);
+  await saveWizard(choose({}), root, p.id, true);
+  assert.equal(fs.readlinkSync(optional), external);
+  fs.unlinkSync(config);
+  fs.linkSync(external, config);
+  await assert.rejects(saveWizard(choose({}), root, p.id, true), /config\.json.*リンク/);
+  assert.equal(fs.statSync(config).nlink, 2);
+  assert.equal(fs.readFileSync(external, 'utf8'), 'SAMPLE-token');
 });
 
 test('setup and doctor count eligible sources separately from local changes without disclosing or adding them', async t => {
