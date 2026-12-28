@@ -40,7 +40,7 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
     const enabled: Consumer[] = [];
     if (config.source) enabled.push('source');
     if (config.issues) enabled.push('issues');
-    const { deliveries, report, impact, metrics, failed, pending } = await channels.nightly(enabled);
+    const { deliveries, report, impact, metrics, failed } = await channels.nightly(enabled);
     run.remaining();
     const now = Date.now();
     const date = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone }).format(now);
@@ -64,7 +64,7 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
     let deferred = 0;
     function postpone(error: unknown, label: string) {
       if (error instanceof GrowthPaused || run.guard?.signal.aborted) throw new GrowthPaused();
-      const reason = error instanceof BudgetExceeded ? '予算上限' : '処理失敗';
+      const reason = error instanceof BudgetExceeded ? '実行上限' : '処理失敗';
       lines.push(label + 'は' + reason + 'のため次回に持ち越します。');
       deferred++;
     }
@@ -93,7 +93,6 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
     const text = [
       metrics.requests ? '私は新しい依頼を' + metrics.requests + '件集計しました。' : '新しい依頼はありませんでした。',
       '失敗' + metrics.failures + '件、訂正' + metrics.corrections + '件、低評価' + metrics.down + '件を新たに記録しました。',
-      pending ? pending + '件の提案が確認待ちです。' : '',
       failed + deferred ? '次回は持ち越した処理を再確認します。' :
         curious ? '次は「' + run.get('objective') + '」に取り組みます。' : '',
     ].join('');

@@ -16,7 +16,7 @@ export const proposalSchema = z.strictObject({
   steps: z.array(operationKey).max(5),
 });
 // A proposal from an AI must first pass proposalSchema. Only the local
-// planner can attach the exact step wording shown to the participant.
+// planner can attach the exact step wording stored with the procedure.
 export const previewSchema = proposalSchema.extend({
   descriptions: z.array(description).max(5).optional(),
 }).refine(p => !p.descriptions || p.descriptions.length === p.steps.length);
@@ -56,37 +56,52 @@ function falseEquality(text: string) {
 
 export function excerpt(text: string): string {
   if (sensitive(text) || unsafeLesson(text)) return '';
-  return text.replace(/<[@#][!&]?\d+>/g, '').replace(/\s+/g, ' ').trim().slice(0, 320);
+  return text.replace(/<[@#][!&]?\d+>/g, '').replace(/\s+/g, ' ').trim();
 }
 
 export const normalize = (s: string) => s.normalize('NFKC').toLowerCase();
 
 const day = 86_400_000;
 
-export function conflict(a: Skill, b: Skill) {
-  // A newer approval shadows the same topic. Keep the old version for undo.
-  const topics = (s: Skill) => [...new Set(s.triggers.map(normalize))].sort();
-  return JSON.stringify(topics(a)) === JSON.stringify(topics(b));
+function topic(skill: Skill) {
+  return JSON.stringify([...new Set(skill.triggers.map(normalize))].sort());
 }
 
-export function validity(skill: Skill, all: Skill[], now = Date.now()) {
+function validity(skill: Skill, now: number) {
   const text = [skill.goal, skill.lesson, ...skill.triggers, ...(skill.descriptions ?? [])].join(' ');
   if (unsafeLesson(text) || sensitive(text) || falseEquality(text)) return '安全上の理由で停止';
-  if (all.slice(all.indexOf(skill)+1).some(s => conflict(skill, s))) return '新版に置換';
-  if (skill.disputed) return '訂正または低評価のため要確認';
+  if (skill.disputed) return '訂正または低評価で停止';
   const duration = /最新|今日|現在|時点|ニュース|天気|価格|料金|バージョン|current|latest/i.test(text) ? 7 : 90;
   const verified = skill.confirmed ?? skill.adopted ?? skill.created;
   if (now < verified || now - verified >= duration*day) return '期限切れ';
   return '';
 }
 
+// Walk newest first once. Even a suspended replacement must keep an
+// obsolete version out of replies until the replacement is rolled back.
+export function skillStates(all: Skill[], now = Date.now()) {
+  const seen = new Set<string>();
+  const states = new Map<Skill, string>();
+  for (let i = all.length - 1; i >= 0; i--) {
+    const skill = all[i], key = topic(skill);
+    states.set(skill, seen.has(key) ? '新版に置換' : validity(skill, now));
+    seen.add(key);
+  }
+  return states;
+}
+
 export function usable(all: Skill[]) {
-  return all.filter(s => !validity(s, all));
+  const states = skillStates(all);
+  return all.filter(s => !states.get(s));
 }
 
 export function recall(skills: Skill[], question: string): Skill[] {
+  return match(usable(skills), question);
+}
+
+function match(skills: Skill[], question: string) {
   const text = normalize(question);
-  return usable(skills).map(skill => ({
+  return skills.map(skill => ({
     skill,
     match: Math.max(0, ...skill.triggers.map(t => text.includes(normalize(t)) ? t.length : 0)),
   })).filter(row => row.match)
@@ -111,24 +126,26 @@ export function execute(skill: Proposal, question: string) {
 }
 
 export function replay(all: Skill[], candidate: Skill) {
-  const active = usable(all).filter(s => !conflict(s, candidate));
-  const next = [...active, candidate];
+  const key = topic(candidate);
+  const active = usable(all).filter(s => topic(s) !== key);
+  // Check validity once per replay, not once per stored example.
+  const next = validity(candidate, Date.now()) ? active : [...active, candidate];
   const tests: Array<(skills: Skill[]) => boolean> = [];
   // Expectations are fixed outside the planner. A new match must not displace
   // an accepted procedure or fire on the unrelated controls.
   for (const old of active) {
-    tests.push(skills => recall(skills, old.example).includes(old));
+    tests.push(skills => match(skills, old.example).includes(old));
   }
   for (const control of ['おはようございます', 'ありがとう', '自己紹介をお願いします', 'Hello there']) {
-    tests.push(skills => recall(skills, control).length === 0);
+    tests.push(skills => match(skills, control).length === 0);
   }
-  tests.push(skills => recall(skills, candidate.example).includes(candidate));
+  tests.push(skills => match(skills, candidate.example).includes(candidate));
   for (const [key, input, expected] of [
     ['sum', '合計 3 5 -1', '合計=7'], ['mean', '平均 3 5 -2', '平均=2'],
   ] as const) {
     if (candidate.steps.includes(key)) {
       const example = candidate.triggers.some(t => normalize(t) === key) ? input.replace(/^\S+/, key) : input;
-      tests.push(skills => recall(skills, example).includes(candidate) && execute(candidate, example).results.includes(expected));
+      tests.push(skills => match(skills, example).includes(candidate) && execute(candidate, example).results.includes(expected));
     }
   }
   const before = tests.map(test => test(active));

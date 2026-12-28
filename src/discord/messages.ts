@@ -36,8 +36,8 @@ export async function receive(ctx: MessageContext, message: Message) {
   if (!ctx.filter.shouldRespond(message, message.client.user.id)) return;
 
   const images: string[] = [], files: string[] = [];
-  // Take the consent snapshot synchronously, before any downloads, SDK startup or other awaits.
-  const agentPromise = ctx.agent(message.channelId, message.guildId ?? undefined, message.author.id);
+  // First contact can create a personal session. Resolve the agent only
+  // after recording, before any downloads can reorder incoming messages.
   let growth: ReturnType<GrowthStore['record']>;
   if (message.guildId && ctx.growth) {
     try {
@@ -45,7 +45,7 @@ export async function receive(ctx: MessageContext, message: Message) {
     } catch { logger.warn('[Growth] Failed to record experience'); }
   }
   try {
-    const agent = await agentPromise;
+    const agent = await ctx.agent(message.channelId, message.guildId ?? undefined, message.author.id);
     const useStudyHints = agent.model === ctx.model;
     const prepare = async () => {
       if (growth && !growth.withheld && growth.hints.length < 3 && useStudyHints) {

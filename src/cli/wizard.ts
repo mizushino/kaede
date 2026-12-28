@@ -161,15 +161,15 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     await toggle('ENABLE_FUNCTION_TOOLS', '関数管理を有効化', true);
     await toggle('ENABLE_SCHEDULE_TOOLS', '定期タスク管理を有効化', true);
     let source = false;
-    if (await toggle('GROWTH_ENABLED', '参加者の会話から学ぶ GROWTH を有効化')) {
+    if (await toggle('GROWTH_ENABLED', 'GROWTH を有効化（全サーバーの応答対象の会話を自動学習・期限なしで保存）')) {
       const curious = await toggle('GROWTH_CURIOSITY_ENABLED', '好奇心による提案と目標設定', true);
-      const ai = await ask('振り返り用 AI（chat は通常会話の認証、custom は専用 URL、local は AI 送信なし）', {
+      const ai = await ask('振り返り用 AI（対象の会話本文を自動送信。chat は通常会話の認証、custom は専用 URL、local は AI 送信なし）', {
         choices: ['chat', 'custom', 'local'],
         initial: policy.GROWTH_REFLECT_WITH_AI === '0' ? 'local' : policy.GROWTH_CHAT_URL ? 'custom' : 'chat',
       });
       policy.GROWTH_REFLECT_WITH_AI = ai === 'local' ? '0' : '1';
       if (ai === 'custom') {
-        const url = await field('GROWTH_CHAT_URL', '振り返り先 URL（会話の抜粋を送信）', '', validUrl);
+        const url = await field('GROWTH_CHAT_URL', '振り返り先 URL（対象の会話本文を送信）', '', validUrl);
         if (url !== previous.GROWTH_CHAT_URL) {
           clearCredentials('GROWTH_API_KEY');
           delete policy.GROWTH_MODEL;

@@ -4,53 +4,105 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { ChatInputCommandInteraction, Client } from 'discord.js';
+import { TextChannel, type ChatInputCommandInteraction, type Client } from 'discord.js';
+import type { ActiveRequest } from '../src/core/queue_state.js';
+import { DiscordBot } from '../src/discord/bot.js';
+import { sendDiscordMessage } from '../src/discord/delivery.js';
 import { handleGrowthCommand, setupGrowth } from '../src/discord/growth.js';
 
-test('one gateway listener routes commands, replies and ratings to the current guild channel', async t => {
+test('automatic learning routes complete replies and ratings to the right user and guild channel', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-discord-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const gateway = Object.assign(new EventEmitter(), { user: { id: '1' } });
+  const channel = Object.create(TextChannel.prototype);
+  let id = 21;
+  channel.send = async () => ({ id: String(++id) });
+  const gateway = Object.assign(new EventEmitter(), {
+    user: { id: '1' }, channels: { fetch: async () => channel },
+  }) as unknown as Client;
   const reset = t.mock.fn(() => {});
-  const channels = setupGrowth(gateway as unknown as Client, dir, reset);
+  const channels = setupGrowth(gateway, dir, reset);
   const user = { id: '2', bot: false };
   const command = async (channelId: string, action: string, guildId: string | null = '3') => {
     let reply = '';
     const interaction = {
       guildId, channelId, user, options: { getSubcommand: () => action },
-      deferReply: async () => {}, editReply: async (text: { content: string }) => { reply = text.content; },
+      deferReply: async () => {}, editReply: async (text: string | { content: string }) => {
+        reply = typeof text === 'string' ? text : text.content;
+      },
     };
     await handleGrowthCommand(interaction as unknown as ChatInputCommandInteraction, channels, reset);
     return reply;
   };
-  await command('10', 'join');
-  await command('20', 'join');
-  await command('30', 'join', null);
+  assert.match(await command('30', 'status', null), /利用できません/);
   assert.equal(channels.forChannel('30').session(user.id), undefined);
   const first = channels.forChannel('10');
   const second = channels.forChannel('20');
+  await command('10', 'status');
+  assert.equal(first.session(user.id), undefined);
   first.record(user.id, '11', '服装');
-  second.record(user.id, '21', '交通');
-  gateway.emit('messageCreate', {
-    guildId: '3', channelId: '20', author: gateway.user, id: '22', content: '電車',
-    reference: { messageId: '21' }, mentions: { repliedUser: user },
-  });
+  const question = '交通'.repeat(600);
+  const content = '電車'.repeat(2200) + '終点';
+  second.record(user.id, '21', question);
+  const send = (requesterId: string, answer: string) => sendDiscordMessage(gateway,
+    { channelId: '20', messageId: '21', content: answer },
+    { channelId: '20', requesterId, meter: { sentMessages() {} } } as unknown as ActiveRequest);
+  assert.deepEqual(await send(user.id, content), { id: '22', count: 3 });
+  await send('99', '別の人への返信');
+  let partial = false;
+  channel.send = async () => {
+    if (partial) throw new Error('failed to send the rest');
+    partial = true;
+    return { id: String(++id) };
+  };
+  await assert.rejects(send(user.id, '途中'.repeat(1100)), /failed to send/);
+  const file = path.join(dir, 'growth/1/20/2.json');
+  const [record] = JSON.parse(fs.readFileSync(file, 'utf8')).events;
+  assert.equal(record.question, question);
+  assert.equal(record.answer, content);
+  assert.equal(second.session('99'), undefined);
   const rating = { message: { guildId: '3', id: '22', channelId: '20' }, emoji: { name: '👍' } };
-  gateway.emit('messageReactionAdd', rating, user);
+  const reactions = gateway as unknown as EventEmitter;
+  reactions.emit('messageReactionAdd', rating, user);
   assert.match(first.status(user.id), /👍 0/);
   assert.match(second.status(user.id), /👍 1/);
-  gateway.emit('messageReactionRemove', rating, user);
+  reactions.emit('messageReactionRemove', rating, user);
   assert.match(second.status(user.id), /👍 0/);
   const session = second.session(user.id);
-  await command('20', 'forget');
+  assert.match(await command('20', 'forget'), /次の依頼/);
   assert.equal(second.session(user.id), undefined);
   assert.ok(first.session(user.id));
   assert.deepEqual(reset.mock.calls[0].arguments, [session, '20']);
+  second.record(user.id, '30', '新規の依頼');
+  assert.notEqual(second.session(user.id), session);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).events.map((e: { id: string }) => e.id), ['30']);
   reset.mock.mockImplementation(() => { throw new Error('private detail'); });
   const reply = await command('10', 'forget');
   assert.equal(first.session(user.id), undefined);
   assert.match(reply, /会話履歴が残っている/);
   assert.doesNotMatch(reply, /private detail/);
+});
+
+test('GROWTH always uses private sessions, including commands before the first stored message', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-discord-personal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const client = Object.assign(new EventEmitter(), { user: { id: '1' } });
+  const channels = setupGrowth(client as unknown as Client, dir, () => {});
+  const bot: DiscordBot = Object.assign(Object.create(DiscordBot.prototype), {
+    growth: { channels }, sessionScope: 'server', agentName: 'test',
+  });
+  const key = (channel = '10', user = '2') => bot['resolveSessionKey'](channel, '3', user);
+  const initial = key();
+  assert.notEqual(key('10', '4'), initial);
+  assert.notEqual(key('20'), initial);
+  assert.notEqual(bot['resolveSessionKey']('10', '3'), initial);
+  const store = channels.forChannel('10');
+  store.record('2', '1', 'https://example.com');
+  assert.equal(key(), initial);
+  assert.equal(fs.existsSync(path.join(dir, 'growth/1/10/2.json')), false);
+  store.record('2', '2', '今日の献立');
+  assert.equal(key(), initial);
+  store.forget('2');
+  assert.notEqual(key(), initial);
 });
 
 test('only configured bot administrators may pause all guilds', async t => {

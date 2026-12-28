@@ -12,6 +12,7 @@ import type { Commands } from '../src/discord/commands/types.js';
 import { choices } from '../src/discord/commands/restart.js';
 import { receive, textWatch, type MessageContext } from '../src/discord/messages.js';
 import { ResponseFilter } from '../src/discord/response_filter.js';
+import { GrowthChannels } from '../src/growth/store.js';
 
 function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'discord-commands-'));
@@ -25,7 +26,7 @@ function fixture(t: TestContext) {
   return dir;
 }
 
-test('Discord command catalog keeps built-ins, provider options and opt-in GROWTH reserved', async t => {
+test('Discord command catalog keeps built-ins, provider options and automatic GROWTH reserved', async t => {
   const dir = fixture(t);
   const commands = path.join(dir, 'prompts', 'commands');
   fs.mkdirSync(commands,{recursive:true});
@@ -36,8 +37,16 @@ test('Discord command catalog keeps built-ins, provider options and opt-in GROWT
   const items = await definitions(ctx);
   assert.deepEqual(items.map(x => x.name), ['clear','watch','stats','context','model','restart','schedule','function','growth','summary']);
   const subcommands = (name:string) => items.find(x => x.name === name)?.options?.map(o => o.name);
-  assert.deepEqual(subcommands('growth'), ['join','status','run','recheck','approve','reject','rollback',
+  assert.deepEqual(subcommands('growth'), ['status','run','rollback',
     'compare','memory','recover','monthly','dashboard','progress','pause','resume','doctor','forget']);
+  const memory = items.find(x => x.name === 'growth')!.options!.find(o => o.name === 'memory')!;
+  assert.ok('options' in memory);
+  const options = memory.options!;
+  const action = options.find(o => o.name === 'action')!;
+  const page = options.find(o => o.name === 'page')!;
+  assert.ok('choices' in action);
+  assert.deepEqual(action.choices?.map(c => c.value), ['list','archive','restore']);
+  assert.equal('max_value' in page && page.max_value != null, false);
   assert.deepEqual(subcommands('model'), ['get','list','set']);
   assert.deepEqual(subcommands('function'), ['list','info','delete']);
   assert.deepEqual(subcommands('schedule'), ['add','list','remove']);
@@ -166,23 +175,29 @@ test('text watch is standalone, admin-only, and never accepts bots or webhooks',
 });
 
 test('ignored messages never reach the agent, downloads or learning store', async t => {
-  const filter = new ResponseFilter(fixture(t));
+  const dir = fixture(t);
+  const filter = new ResponseFilter(dir);
+  const growth = new GrowthChannels(dir, '1', async () => null);
+  const record = t.mock.method(growth.forChannel('1'), 'record');
   let calls = 0;
   const seen = new Set<string>();
   const ctx = {
-    filter, model:'test', temp:'', download:async () => assert.fail('unexpected download'),
+    filter, growth, model:'test', temp:'', download:async () => assert.fail('unexpected download'),
     duplicate(id:string) { if (seen.has(id)) return true; seen.add(id); return false; },
     agent: async () => ({processMessage:async () => {calls++;}}),
   } as unknown as MessageContext;
-  const message = {id:'1',author:{id:'123'},content:'hello', client:{user:{id:'1'}},
+  const message = {id:'1',guildId:'4',author:{id:'123'},content:'hello', client:{user:{id:'1'}},
     channel:{id:'1'},channelId:'1', attachments:new Map()} as unknown as Message;
   for (const extra of [{author:{bot:true}},{webhookId:'7'},{system:true},{interactionMetadata:{}}]) {
     await receive(ctx, {...message,...extra} as Message);
   }
   assert.equal(calls,0);
+  await receive(ctx,{...message, guildId:null, id:'3'} as Message);
+  assert.equal(record.mock.callCount(),0);
   await receive(ctx,message);
   await receive(ctx,message);
   filter.setOverride('1','off');
   await receive(ctx,{...message,id:'2'} as Message);
-  assert.equal(calls,1);
+  assert.equal(calls,2);
+  assert.equal(record.mock.callCount(),1);
 });

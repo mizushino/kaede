@@ -163,7 +163,7 @@ test('workers have bounded lifetime and output, and exceptions do not forward fu
   }), { message: 'Isolated function failed' });
 });
 
-test('function results are scoped to an opted-in turn and never contain arguments or file names', linux, async t => {
+test('function results are scoped to a recorded turn and never contain arguments or file names', linux, async t => {
   const { functions, filename } = await fixture(t);
   const config = await mkdtemp(path.join(tmpdir(), 'kaede-outcomes-'));
   const previous = process.env;

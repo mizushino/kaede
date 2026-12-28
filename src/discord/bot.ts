@@ -57,7 +57,7 @@ export class DiscordBot extends Bot {
     return {
       responseFilter: this.responseFilter, promptLoader: this.promptLoader, functions: this.functions,
       scheduler: this.scheduler, counter: this.counter, providerType: this.providerType, model: this.model,
-      sessionScope: i => !i.guildId || this.growth?.channels.forChannel(i.channelId).session(i.user.id) ? 'personal' : this.sessionScope,
+      sessionScope: i => !i.guildId || this.growth ? 'personal' : this.sessionScope,
       learning: !!this.growth, growth: async i => this.growth?.handle(i),
       agent: i => this.getOrCreateAgent(i.channelId, i.guildId ?? undefined, i.user.id),
       current: i => this.sessions.get(this.resolveSessionKey(i.channelId, i.guildId ?? undefined, i.user.id)),
@@ -86,15 +86,14 @@ export class DiscordBot extends Bot {
   }
 
   private resetGrowthSession = async (session: string, channelId: string) => {
-    // Resolve the old private key directly. The member may have already
-    // switched to a shared session, or the bot may have restarted.
+    // The old session may have been replaced or forgotten already.
     await this.clearSession(this.agentName + '_growth_' + session, channelId);
   };
 
   protected override resolveSessionKey(channelId: string, guildId?: string, userId?: string) {
     if (guildId && userId && this.growth) {
-      const session = this.growth.channels.forChannel(channelId).session(userId);
-      if (session) return this.agentName + '_growth_' + session;
+      const session = this.growth.channels.forChannel(channelId).conversation(userId);
+      return this.agentName + '_growth_' + session;
     }
     return super.resolveSessionKey(channelId, guildId, userId);
   }

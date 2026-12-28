@@ -105,7 +105,7 @@ test('independent counters survive interleaved sends and a retry is suppressed o
   assert.deepEqual(counter.getLogs().map(row => [row.model, row.sent]), [['test:default', 1], ['other', 2]]);
 });
 
-test('attachment download cannot reorder turns or retroactively opt a user into learning', async t => {
+test('automatic learning starts before session routing and attachment downloads cannot reorder turns', async t => {
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   t.mock.method(globalThis, 'fetch', async () => {
@@ -123,8 +123,12 @@ test('attachment download cannot reorder turns or retroactively opt a user into 
     }
   });
   const growth = new GrowthChannels(root, '1', async () => null);
+  const sessions: (string | undefined)[] = [];
   const ctx = {
-    growth, agent: async () => agent, filter: { shouldRespond: () => true },
+    growth, agent: async () => {
+      sessions.push(growth.forChannel('2').session('3'));
+      return agent;
+    }, filter: { shouldRespond: () => true },
     duplicate: () => false, model: 'default', temp: root,
   } as unknown as MessageContext;
   const msg = {
@@ -133,13 +137,13 @@ test('attachment download cannot reorder turns or retroactively opt a user into 
   };
   const first = receive(ctx, msg as unknown as Message);
   await started.promise;
-  growth.forChannel('2').join('3');
   const second = receive(ctx, { ...msg, id: '12', content: '次の質問', attachments: new Map() } as unknown as Message);
   finish.resolve();
   await Promise.all([first, second]);
   assert.deepEqual(seen, ['質問', '次の質問']);
   const profile = JSON.parse(fs.readFileSync(path.join(root, 'growth/1/2/3.json'), 'utf8'));
-  assert.deepEqual(profile.events.map((e: {id:string}) => e.id), ['12']);
+  assert.deepEqual(sessions, [profile.session, profile.session]);
+  assert.deepEqual(profile.events.map((e: {id:string}) => e.id), ['11','12']);
   assert.equal(fs.readdirSync(root).some(name => name.startsWith('kaede-incoming-')), false);
 });
 

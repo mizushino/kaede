@@ -282,7 +282,6 @@ test('pending deployment recovery preserves fresh source evidence until a later 
   });
   const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null);
   const store = open().forChannel('2');
-  store.join('3');
   store.record('3', '1', 'リクエスト')!.failure('tool');
   const reviewed: number[] = [], issues: number[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
@@ -729,13 +728,13 @@ test('only matching function executions can trigger rollback, including after a 
   assert.equal(git(dir, 'diff', before, head()), '');
 });
 
-test('function evidence is bounded by the participating request and its active revision', async t => {
+test('function evidence is scoped to the first eligible request and its active revision', async t => {
   const { env } = await fixture(t);
   let revision = 'before';
-  const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null, undefined, () => revision);
+  const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null, () => revision);
   const store = open().forChannel('2');
-  assert.equal(store.record('3','0','test'), undefined);
-  store.join('3');
+  assert.equal(store.record('3','0','token = private'), undefined);
+  assert.equal(store.session('3'), undefined);
   const turn = store.record('3','1','test')!;
   const key = digest(file);
   turn.functionResult(key, false);

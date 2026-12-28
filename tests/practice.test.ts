@@ -104,7 +104,6 @@ test('nightly cycle isolates failed work, reports counts without personal data, 
     GROWTH_OBJECTIVES: 'sensitiveObjective', GROWTH_REFLECT_WITH_AI: '0' };
   const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null);
   const store = open().forChannel('2');
-  store.join('3');
   store.record('3','1','private text')!.failure('tool');
   const sources: number[] = [], issues: number[] = [];
   const actions = {

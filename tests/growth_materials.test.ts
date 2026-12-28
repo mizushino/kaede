@@ -123,16 +123,14 @@ test('a literal keyword proposes an editable step and the reviewed wording survi
   write('procedures.json', { bullets: '三項目に分けて整理する' });
   const open = () => new GrowthStore(env.CONFIG_DIR, '1', '2', createPlanner({ ...env, GROWTH_REFLECT_WITH_AI: '0' }));
   const store = open();
-  store.join('3');
   store.record('3', '1', 'まとめて A');
   store.record('3', '2', 'まとめて B');
-  assert.doesNotMatch(await store.reflect('3'), /確認待ち/);
+  assert.match(await store.reflect('3'), /習得 0/);
   store.record('3', '3', 'まとめ.* A');
   store.record('3', '4', 'まとめ.* B');
   assert.match(await store.reflect('3'), /三項目に分けて整理する/);
   write('procedures.json', { bullets: '五項目にまとめる' });
   assert.match(open().status('3'), /三項目に分けて整理する/);
-  open().review('3', 'approve');
   assert.deepEqual(open().record('3', '5', 'まとめ.* C')?.hints[0].steps, ['三項目に分けて整理する']);
   assert.equal(loadVocabulary(env).procedures.bullets, '五項目にまとめる');
 });

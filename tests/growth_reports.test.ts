@@ -20,7 +20,6 @@ function setup(t: TestContext) {
   const env={CONFIG_DIR:dir,GROWTH_ENABLED:'1',GROWTH_REFLECT_WITH_AI:'0',GROWTH_REPORT_CHANNEL_ID:'555'};
   const channels=new GrowthChannels(dir,'1',async()=>null);
   const store=channels.forChannel('2');
-  store.join('3');
   return { env,channels,store };
 }
 
@@ -101,7 +100,7 @@ test('research accepts only approved static sources, rejects redirection and ung
   await assert.rejects(research(env,'context',docs,async()=>({approach:'function',reference:111})));
 });
 
-test('unresolved questions reflect current consent and late feedback without retaining user text', async t => {
+test('unresolved questions reflect deletions and late feedback without retaining user text', async t => {
   const { env, channels, store } = setup(t);
   const cycle = (settings: NodeJS.ProcessEnv = env) => growthCycle(settings, loadGrowthConfig(settings), channels);
   store.record('3', '01', 'private-case-A')!.failure('provider');

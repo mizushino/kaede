@@ -3,6 +3,12 @@ import { AttachmentBuilder, type Client, TextChannel, ThreadChannel } from 'disc
 import type { ActiveRequest, Reply } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
 
+type ReplyObserver = (channel: string, user: string, source: string, id: string, content: string) => void;
+const observers = new WeakMap<Client, ReplyObserver>();
+export function observeReplies(client: Client, observer: ReplyObserver) {
+  observers.set(client, observer);
+}
+
 function* chunks(text: string) {
   while (text.length > 2000) {
     let end = text.lastIndexOf('\n', 1999) + 1;
@@ -47,6 +53,11 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
       request?.meter.sentMessages();
     } while (count < parts.length);
     if (request) request.sendFailed = false;
+    // Only the first chunk has a Discord reply reference. Capture the whole
+    // acknowledged answer once, tied to the requester of this specific turn.
+    if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && messageId && id) {
+      observers.get(client)?.(channelId, request.requesterId, messageId, id, parts.join(''));
+    }
     return { id, count };
   } catch (error) {
     if (request) {
