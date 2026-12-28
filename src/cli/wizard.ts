@@ -5,7 +5,7 @@ import { listBots, providers, validatePolicy } from '../core/config.js';
 import { chatSettings, readConversation } from '../core/customization.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
-import { locations, managementWarning, readSettings, safePath, validName, type Values } from './files.js';
+import { locations, managementWarning, readSettings, safePath, validName, watchSettings, type Values } from './files.js';
 
 const enabled = (value: string) => /^(1|yes|true|on|enabled)$/i.test(value);
 const nonempty = (value: string) => !!value && !/[\x00-\x1f\x7f]/.test(value);
@@ -35,12 +35,17 @@ export function featureSummary(policy: NodeJS.ProcessEnv) {
 }
 
 export async function configure(io: ConsoleIO, root: string, name: string | undefined, setup: boolean) {
+  // :back replays earlier answers. Keep the original revision across replays.
+  let checkSettings: (() => void) | undefined;
   return dialog(io, async ask => {
     const id = name ?? await ask('Bot 名（英数字、_、-）', { check: validName });
     const p = locations(root, id);
     const warning = managementWarning(root, id);
     if (warning) throw new OperatorError(warning);
-
+    if (setup) {
+      if (checkSettings) checkSettings();
+      else checkSettings = watchSettings(p);
+    }
     const exists = existsSync(safePath(path.join(p.state, 'policy.json')));
     if (setup && !exists) throw new OperatorError('対象の設定がありません。旧構成なら migrate を実行してください。');
     if (!setup && (exists || existsSync(safePath(p.work)) || existsSync(safePath(p.state)) || listBots(root).includes(id))) {
@@ -224,6 +229,6 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     io.print('Bot ' + id + ' / ' + provider + ' / ' + mode + ' / ' + policy.SESSION_SCOPE);
     io.print('workspace/' + id + ' / Git ' + (git || existingGit ? 'あり' : 'なし') + ' / ' + featureSummary(policy));
     if (!await yesNo(ask, '設定を保存しますか')) throw new Cancelled();
-    return { p, policy, previous: setup ? previous : undefined, secrets, config, personality: personality ? personality + '\n' : oldPersonality, git, repairs };
+    return { p, policy, previous: setup ? previous : undefined, secrets, config, personality: personality ? personality + '\n' : oldPersonality, git, repairs, checkSettings };
   });
 }

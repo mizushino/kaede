@@ -105,6 +105,32 @@ export function copyAndHash(from: string, to?: string) {
   }
 }
 
+// Only track the four files setup can replace. Do not read arbitrarily large
+// broken conversation files just to check whether they changed during a dialog.
+export function watchSettings(p: Paths) {
+  const files = [[p.state, '.env'], [p.state, 'policy.json'], [p.work, 'config.json'], [p.work, 'personality.md']];
+  function revision() {
+    return files.map(([dir, name]) => {
+      try {
+        const file = safePath(path.join(dir, name));
+        const info = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (!info) return;
+        if (!info.isFile()) throw new Error();
+        const hash = info.size <= 65536n ? copyAndHash(file) : '';
+        return [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs, hash].join('/');
+      } catch {
+        throw new OperatorError(name + ' の読み取り権限、リンク、ファイルの種類を確認してください。');
+      }
+    });
+  }
+  const initial = revision();
+  return () => {
+    if (revision().some((value, i) => value !== initial[i])) {
+      throw new OperatorError('対話中に設定が変更されたため保存を中止しました。最新の設定で setup をやり直してください。');
+    }
+  };
+}
+
 // Return a deterministic digest of the directory as well as its regular file
 // names. Staging and verifying copies use the same strict filesystem rules.
 export function tree(source: string, destination?: string) {

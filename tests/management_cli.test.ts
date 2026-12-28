@@ -344,6 +344,40 @@ function choose(overrides: Record<string, string | undefined>): ConsoleIO {
   };
 }
 
+test('setup rejects stale answers after a concurrent change, including repairs and going back', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token, '回答の言語': 'ja' }), root, p.id, false);
+  const settings = path.join(p.work, 'config.json');
+  const personality = path.join(p.work, 'personality.md');
+  const policy = path.join(p.state, 'policy.json');
+  const credentials = path.join(p.state, '.env');
+  for (const [file, replacement, back] of [
+    [credentials, 'DISCORD_BOT_TOKEN=rotated\n', false],
+    [policy, '{"AGENT_PROVIDER":"codex"}', false],
+    [settings, '{"language":"ja","replyStyle":"updated"}', false],
+    [personality, 'edited during setup', true],
+    [personality, undefined, false],
+    [personality, 'created during repair', false],
+  ] as const) {
+    const io = choose({ '回答の言語': 'en', '性格と話し方': 'proposed' });
+    let changed = false;
+    const concurrent = { ...io, read: async (prompt: string, hidden?: boolean) => {
+      if (!changed && prompt.startsWith('設定を保存')) {
+        changed = true;
+        if (replacement === undefined) fs.unlinkSync(file);
+        else fs.writeFileSync(file, replacement);
+        if (back) return ':back';
+      }
+      return io.read(prompt, hidden);
+    } };
+    await assert.rejects(saveWizard(concurrent, root, p.id, true), /対話中.*変更/);
+    assert.equal(fs.existsSync(file) ? read(file) : undefined, replacement);
+    assert.equal(JSON.parse(read(settings)).language, 'ja');
+    assert.equal(read(credentials), 'DISCORD_BOT_TOKEN=rotated\n');
+    assert.equal(fs.existsSync(p.backups), false);
+  }
+});
+
 test('doctor reports the same oversized conversation files that runtime skips, without their contents', async t => {
   const { root, p } = fixture(t);
   await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);

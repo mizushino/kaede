@@ -64,7 +64,7 @@ function installTemplates(p: Paths, draft: string, policy: Values, previous?: Va
 }
 
 export async function saveWizard(io: ConsoleIO, root: string, name: string | undefined, setup: boolean) {
-  const { p, policy, previous, secrets, config, personality, git: createRepo, repairs } = await configure(io, root, name, setup);
+  const { p, policy, previous, secrets, config, personality, git: createRepo, repairs, checkSettings } = await configure(io, root, name, setup);
   const recovery = 'repair-' + Date.now();
   let savedOriginal = false;
   await transaction(p, async (stage, move) => {
@@ -94,6 +94,7 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
     }
     if (!setup) move(draft, p.work);
     else {
+      checkSettings!();
       if (createRepo) move(path.join(draft, '.git'), path.join(p.work, '.git'));
       for (const file of templates) move(path.join(draft, file), path.join(p.work, file));
       for (const file of repairs) {
