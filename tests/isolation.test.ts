@@ -67,3 +67,22 @@ test('Linux launch policy is inherited by subprocesses and protects files outsid
   assert.deepEqual(fs.readdirSync(core), ['file']);
   assert.equal(fs.readFileSync(path.join(core, 'file'), 'utf8'), 'original');
 });
+
+test('restricted CLI trains through the local provider and shares the daily limit with a new process', {
+  skip: process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch),
+}, t => {
+  const { dir, workspace } = fixture(t);
+  const env = {
+    PATH: process.env.PATH, HOME: dir, AGENT: 'growth-cli-test-' + process.pid, KAEDE_SESSION_KEY: 'fixture',
+    WORKSPACE_DIR: workspace, CONFIG_DIR: path.join(dir, 'state'), TEMPORARY_DIR: path.join(dir, 'temp'),
+    AGENT_PROVIDER: 'codex', AGENT_MODEL: 'growth-model', CODEX_API_KEY: 'test-codex',
+    CODEX_BASE_URL: 'https://codex.invalid', CODEX_PATH: path.resolve('tests/fixtures/growth-cli.mjs'),
+    GROWTH_MAX_RETRIES: '0', GROWTH_MAX_AI_CALLS: '2', GROWTH_MAX_EXPERIMENTS: '1',
+  };
+  const cli = (command: string) => execFileSync(process.execPath, ['--import', 'tsx', 'src/growth-cli.ts', command],
+    { env, encoding: 'utf8', timeout: 25000 });
+  assert.match(cli('train'), /採用見送り/);
+  assert.match(cli('train'), /本日は実施済み/);
+  assert.match(cli('progress'), /会話の確認テスト/);
+  assert.match(cli('doctor'), /AI 0回・実験 0件/);
+});

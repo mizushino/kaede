@@ -7,6 +7,7 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "test": "node --import tsx --test tests/*.test.ts",
+    "growth": "tsx src/growth-cli.ts",
     "mcp": "tsx src/mcp/server.ts"
   },
   "dependencies": {

@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BudgetExceeded, withControl } from '../src/core/growth/control.js';
+import { growthCycle, progress } from '../src/core/growth/cycle.js';
+import { GrowthChannels } from '../src/core/growth/store.js';
+import { loadGrowthConfig } from '../src/core/growth/runner.js';
 import { exercises, practice, studyHint } from '../src/core/growth/practice.js';
 import { setPaused } from '../src/core/growth/stop.js';
 import { remember, roadmap, week, weeklyGoal } from '../src/core/growth/strategy.js';
@@ -43,6 +46,7 @@ test('study on held-out tasks grades locally, scopes the tactic to model/topic/t
   assert.equal(studyHint(env, '訂正', now + week), undefined);
   setPaused(env, true);
   assert.equal(studyHint(env, '訂正', now), undefined);
+  assert.match(progress(env), /手順を採用/);
 });
 
 test('incomplete evaluation can retry, losing a previous answer prevents adoption, and budgets apply', async t => {
@@ -79,6 +83,34 @@ test('four-week plan uses new observations only, detects stagnation, reviews and
     for (let i=0; i<3; i++) remember('base', 'test', 'owner', 'regression');
     assert.match(roadmap(run, current, Date.now()), /停滞/);
   });
+});
+
+test('nightly cycle isolates failed work, reports counts without personal data, and retries exactly that consumer', async t => {
+  const env = { ...fixture(t), GROWTH_ENABLED: '1', GROWTH_SOURCE_ENABLED: '1', GROWTH_ISSUES_ENABLED: '1',
+    GROWTH_OBJECTIVES: 'sensitiveObjective', GROWTH_REFLECT_WITH_AI: '0' };
+  const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null);
+  const store = open().forChannel('2');
+  store.join('3');
+  store.record('3','1','private text')!.failure('tool');
+  const sources: number[] = [], issues: number[] = [];
+  const actions = {
+    source: async (_: unknown, e: { failures: number }) => {
+      sources.push(e.failures);
+      if (sources.length === 1) throw new Error('sensitiveFailure');
+      return 'ok';
+    },
+    issues: async (_: unknown, e: { failures: number }) => { issues.push(e.failures); return 'ok'; },
+    practice,
+  };
+  for (let i=0; i<3; i++) {
+    const message = await growthCycle(env, loadGrowthConfig(env), open(), actions);
+    assert.doesNotMatch(message, /private|sensitive/);
+    if (!i) assert.match(message, /持ち越し/);
+  }
+  assert.deepEqual(sources, [1,1,0]);
+  assert.deepEqual(issues, [1,0,0]);
+  assert.doesNotMatch(progress(env), /private|sensitive/);
+  assert.match(progress(env), /失敗1件/);
 });
 
 test('simultaneous starts share one exercise, a perfect result saves a call and unlocks harder transfer tasks', async t => {
