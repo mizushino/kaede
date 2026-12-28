@@ -30,8 +30,7 @@ function startAgent() {
     }))
     .onRequest(agent.session.load, ({ params }) => {
       assert.equal(params.sessionId, 'saved');
-      assert.ok(params.additionalDirectories?.length);
-      assert.ok(!params.additionalDirectories.includes(params.cwd));
+      assert.deepEqual(params.additionalDirectories ?? [], []);
       assert.equal(params.mcpServers[0]?.name, 'discord');
       return { configOptions: [model] };
     })
@@ -133,6 +132,9 @@ if (process.argv[2] === '--stdio') {
     const messenger = { requestUserInput, clearStatus() {}, stopTyping() {} } as unknown as Messenger;
     const provider = new TestProvider({ workspaceDir, messenger, channelId: 'test', sessionKey: 'test' });
     try {
+      await assert.rejects(provider.writeTextFile({
+        sessionId: 'test-session', path: path.resolve(workspaceDir, '.git', 'probe'), content: 'blocked',
+      }), /outside the allowed workspace/);
       await provider.sendPrompt('hello', { model: 'large' });
       assert.equal(requestUserInput.mock.callCount(), 1);
       assert.deepEqual(await provider.getContextUsage(), {

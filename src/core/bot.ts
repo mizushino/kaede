@@ -1,3 +1,4 @@
+import { functionsPath, storageRoot } from './workspace_paths.js';
 import type { ModelListing } from '../providers/base_agent.js';
 import type { ContextUsageInfo, ReasoningEffort } from '../providers/provider.js';
 import { RequestCounter } from './counter.js';
@@ -65,9 +66,9 @@ export abstract class Bot {
   private processedMessages = new Set<string>();
 
   constructor() {
-    this.workspaceDir = process.env.WORKSPACE_DIR || 'workspace';
+    this.workspaceDir = storageRoot(process.env.WORKSPACE_DIR || 'workspace');
     this.temporaryDir = getConfiguredTemporaryDir();
-    this.functionsDir = process.env.FUNCTIONS_DIR || path.join(this.workspaceDir, 'functions');
+    this.functionsDir = functionsPath(this.workspaceDir);
     this.agentName = process.env.AGENT_NAME || 'agent';
     this.configDir = path.resolve(process.env.CONFIG_DIR || path.join('.kaede', this.agentName));
     this.providerType = this.normalizeProvider(process.env.AGENT_PROVIDER);

@@ -1,3 +1,4 @@
+import { workspacePath } from '../core/workspace_paths.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
@@ -32,25 +33,6 @@ export interface ToolSnapshot {
   rawOutput?: unknown;
   status?: acp.ToolCallStatus | null;
   title?: string | null;
-}
-
-function isWithinRoot(targetPath: string, rootPath: string): boolean {
-  const normalizedTarget = path.resolve(targetPath);
-  const normalizedRoot = path.resolve(rootPath);
-  if (normalizedTarget === normalizedRoot) return true;
-  return normalizedTarget.startsWith(`${normalizedRoot}${path.sep}`);
-}
-
-function uniquePaths(paths: string[]): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const entry of paths.map(value => path.resolve(value))) {
-    if (!seen.has(entry)) {
-      seen.add(entry);
-      result.push(entry);
-    }
-  }
-  return result;
 }
 
 function truncate(value: string, max = 120): string {
@@ -129,13 +111,6 @@ function detectToolNameFromPayload(value: unknown, depth = 0): string | null {
     }
   }
   return null;
-}
-
-function buildAdditionalDirectories(cwd: string): string[] {
-  return uniquePaths([
-    path.resolve(process.cwd()),
-    DEFAULT_TEMPORARY_DIR,
-  ]).filter(entry => entry !== cwd);
 }
 
 function buildDiscordMcpServer(sessionKey: string): acp.McpServerStdio {
@@ -346,8 +321,6 @@ export abstract class AcpProvider extends BaseProvider {
   protected currentAbort = false;
 
   protected readonly cwd = path.resolve(this.context.workspaceDir);
-  protected readonly additionalDirectories = buildAdditionalDirectories(this.cwd);
-  protected readonly allowedRoots = uniquePaths([this.cwd, ...this.additionalDirectories]);
   protected readonly toolSnapshots = new Map<string, ToolSnapshot>();
   protected readonly permissionConfig: PermissionConfig = loadPermissionConfig();
 
@@ -610,8 +583,6 @@ export abstract class AcpProvider extends BaseProvider {
       const params: acp.NewSessionRequest = {
         cwd: this.cwd,
         mcpServers: this.getMcpServers(),
-        ...(capabilities.sessionCapabilities?.additionalDirectories
-          ? { additionalDirectories: this.additionalDirectories } : {}),
       };
 
       if (persisted?.sessionId) {
@@ -780,12 +751,11 @@ export abstract class AcpProvider extends BaseProvider {
     if (!path.isAbsolute(targetPath)) {
       throw new acp.RequestError(-32602, `ACP file paths must be absolute: ${targetPath}`);
     }
-    const resolved = path.resolve(targetPath);
-    const allowed = this.allowedRoots.some(root => isWithinRoot(resolved, root));
-    if (!allowed) {
-      throw new acp.RequestError(-32602, `Path is outside the allowed workspace roots: ${resolved}`);
+    try {
+      return workspacePath(this.cwd, targetPath);
+    } catch {
+      throw new acp.RequestError(-32602, 'Path outside the allowed workspace');
     }
-    return resolved;
   }
 
   protected async loadPersistedSessionState(): Promise<PersistedSessionState | null> {
@@ -831,8 +801,6 @@ export async function listAcpModels(
     }, config);
     const response = await active.connection.agent.request(sessionMethods.new, {
       cwd: config.cwd,
-      ...(active.capabilities.sessionCapabilities?.additionalDirectories
-        ? { additionalDirectories: buildAdditionalDirectories(config.cwd) } : {}),
       mcpServers: [],
     });
     const options = modelSelector(response)?.options ?? [];

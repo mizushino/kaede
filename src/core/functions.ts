@@ -1,3 +1,4 @@
+import { workspacePath } from './workspace_paths.js';
 import { defineTool } from '@github/copilot-sdk';
 import type { Tool } from '@github/copilot-sdk';
 import { z, type ZodType } from 'zod';
@@ -25,7 +26,7 @@ export class FunctionLoader {
 
   /** Import a function file and return its raw tools. Always loads fresh (no cache). */
   private async importFunction(file: string, ctx: unknown): Promise<RawTool[]> {
-    const filePath = path.join(this.functionsDir, file);
+    const filePath = workspacePath(this.functionsDir, file);
     // Use dynamic import with cache busting for fresh loads
     const mod = await import(`${filePath}?t=${Date.now()}`);
     if (typeof mod.createTools !== 'function') return [];
@@ -73,7 +74,7 @@ export class FunctionLoader {
           for (const file of files) {
             const meta: typeof functions[number] = { file };
             try {
-              const src = await readFile(path.join(this.functionsDir, file), 'utf-8');
+              const src = await readFile(workspacePath(this.functionsDir, file), 'utf-8');
               meta.name = src.match(/export\s+const\s+name\s*=\s*['"`]([^'"`]+)['"`]/)?.[1];
               meta.description = src.match(/export\s+const\s+description\s*=\s*['"`]([^'"`]+)['"`]/)?.[1];
             } catch { /* skip unreadable files */ }
@@ -89,7 +90,7 @@ export class FunctionLoader {
         skipPermission: true,
         handler: async ({ filename }) => {
           try {
-            return { content: await readFile(path.join(this.functionsDir, this.sanitize(filename)), 'utf-8') };
+            return { content: await readFile(workspacePath(this.functionsDir, this.sanitize(filename)), 'utf-8') };
           } catch (err: unknown) {
             return { error: (err as Error).message };
           }
@@ -107,7 +108,7 @@ export class FunctionLoader {
           try {
             const safe = this.sanitize(filename);
             if (!/\.(ts|js|mjs)$/.test(safe)) return { error: 'Must end in .ts/.js/.mjs' };
-            const p = path.join(this.functionsDir, safe);
+            const p = workspacePath(this.functionsDir, safe);
             await writeFile(p, content, 'utf-8');
             return { success: true, path: p };
           } catch (err: unknown) {
@@ -122,7 +123,7 @@ export class FunctionLoader {
         skipPermission: true,
         handler: async ({ filename }) => {
           try {
-            await unlink(path.join(this.functionsDir, this.sanitize(filename)));
+            await unlink(workspacePath(this.functionsDir, this.sanitize(filename)));
             return { success: true };
           } catch (err: unknown) {
             return { error: (err as Error).message };

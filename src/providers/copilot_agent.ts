@@ -1,4 +1,4 @@
-import path from 'path';
+import { functionsPath } from '../core/workspace_paths.js';
 import { CopilotClientManager } from '../core/client.js';
 import { FunctionLoader } from '../core/functions.js';
 import type { QueuedMessage } from '../core/messages.js';
@@ -225,7 +225,7 @@ export class CopilotAgent extends BaseAgent {
 		super(messenger, workspaceDir, model, counter, scheduler, sessionKey, botUserId);
 		this.reasoningEffort = DEFAULT_REASONING_EFFORT;
 		this.clientManager = CopilotAgent.getClientManager();
-		const functionsDir = process.env.FUNCTIONS_DIR || path.join(workspaceDir, 'functions');
+		const functionsDir = functionsPath(workspaceDir);
 		this.functionLoader = new FunctionLoader(functionsDir);
 		this.provider = new CopilotCodeProvider({
 			channelId: messenger.channelId,

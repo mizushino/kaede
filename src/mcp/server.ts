@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import '../load-env.js';
+import { functionsPath, storageRoot, workspacePath } from '../core/workspace_paths.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
@@ -13,8 +14,8 @@ import { enqueueDeferredReply, readPendingQueueSnapshot } from '../core/queue_st
 import { logger } from '../core/logger.js';
 import { getConfiguredTemporaryDir } from '../core/temporary_dir.js';
 
-const WORKSPACE_DIR = path.resolve(process.env.WORKSPACE_DIR || 'workspace');
-const FUNCTIONS_DIR = path.resolve(process.env.FUNCTIONS_DIR || path.join(WORKSPACE_DIR, 'functions'));
+const WORKSPACE_DIR = storageRoot(process.env.WORKSPACE_DIR || 'workspace');
+const FUNCTIONS_DIR = functionsPath(WORKSPACE_DIR);
 const AGENT_NAME = process.env.AGENT_NAME || 'agent';
 const CONFIG_DIR = path.resolve(process.env.CONFIG_DIR || path.join('.kaede', AGENT_NAME));
 const SCHEDULES_PATH = path.join(CONFIG_DIR, 'schedules.json');
@@ -523,7 +524,7 @@ class KaedeMcpServer {
     for (const file of files) {
       const meta: { file: string; name?: string; description?: string } = { file };
       try {
-        const source = await fs.readFile(path.join(FUNCTIONS_DIR, file), 'utf-8');
+        const source = await fs.readFile(workspacePath(FUNCTIONS_DIR, file), 'utf-8');
         meta.name = source.match(/export\s+const\s+name\s*=\s*['"`]([^'"`]+)['"`]/)?.[1];
         meta.description = source.match(/export\s+const\s+description\s*=\s*['"`]([^'"`]+)['"`]/)?.[1];
       } catch {}
@@ -538,7 +539,7 @@ class KaedeMcpServer {
   private async readFunc(args: unknown) {
     const parsed = FunctionFilenameSchema.parse(args);
     const filename = this.sanitizeFilename(parsed.filename);
-    const content = await fs.readFile(path.join(FUNCTIONS_DIR, filename), 'utf-8');
+    const content = await fs.readFile(workspacePath(FUNCTIONS_DIR, filename), 'utf-8');
     return {
       content: [{ type: 'text' as const, text: JSON.stringify({ content }, null, 2) }],
     };
@@ -552,7 +553,7 @@ class KaedeMcpServer {
     }
 
     await fs.mkdir(FUNCTIONS_DIR, { recursive: true });
-    const filePath = path.join(FUNCTIONS_DIR, filename);
+    const filePath = workspacePath(FUNCTIONS_DIR, filename);
     await fs.writeFile(filePath, parsed.content, 'utf-8');
     return {
       content: [{ type: 'text' as const, text: JSON.stringify({ success: true, path: filePath }, null, 2) }],
@@ -562,7 +563,7 @@ class KaedeMcpServer {
   private async deleteFunc(args: unknown) {
     const parsed = FunctionFilenameSchema.parse(args);
     const filename = this.sanitizeFilename(parsed.filename);
-    await fs.unlink(path.join(FUNCTIONS_DIR, filename));
+    await fs.unlink(workspacePath(FUNCTIONS_DIR, filename));
     return {
       content: [{ type: 'text' as const, text: JSON.stringify({ success: true }, null, 2) }],
     };
@@ -628,7 +629,7 @@ class KaedeMcpServer {
   }
 
   private async importFunctionTools(file: string): Promise<RawTool[]> {
-    const filePath = path.join(FUNCTIONS_DIR, file);
+    const filePath = workspacePath(FUNCTIONS_DIR, file);
     const mod = await import(`${filePath}?t=${Date.now()}`);
     if (typeof mod.createTools !== 'function') return [];
     const tools = mod.createTools({});

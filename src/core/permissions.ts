@@ -1,3 +1,4 @@
+import { workspacePath } from './workspace_paths.js';
 import type { PermissionRequest, PermissionRequestResult, PermissionHandler } from '@github/copilot-sdk';
 import type { Messenger } from './messenger.js';
 import { logger } from './logger.js';
@@ -95,8 +96,24 @@ function describeRequest(request: PermissionRequest): string {
 export function createPermissionHandler(
   messenger: Messenger,
   config: PermissionConfig,
+  workspaceDir: string,
 ): PermissionHandler {
   return async (request: PermissionRequest): Promise<PermissionRequestResult> => {
+    if ('requestSandboxBypass' in request && request.requestSandboxBypass) {
+      return { kind: 'reject', feedback: 'Sandbox bypass is disabled' };
+    }
+    if (request.kind === 'write') {
+      try {
+        workspacePath(workspaceDir, request.fileName);
+        if (request.resolvedPath) workspacePath(workspaceDir, request.resolvedPath);
+        for (const edit of request.fileEdits ?? []) {
+          if (edit.before) workspacePath(workspaceDir, edit.before.path);
+          if (edit.after) workspacePath(workspaceDir, edit.after.path);
+        }
+      } catch {
+        return { kind: 'reject', feedback: 'Path outside workspace' };
+      }
+    }
     // Auto-approve if wildcard or this kind is in the allow list
     if (config.approveAll || config.autoApprove.has(request.kind)) {
       return { kind: 'approve-once' };

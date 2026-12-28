@@ -1,3 +1,4 @@
+import { workspacePath } from '../core/workspace_paths.js';
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { createRequire } from 'module';
@@ -90,8 +91,7 @@ export class ClaudeCodeProvider extends BaseProvider {
         abortController,
         cwd,
         env: { ...process.env } as Record<string, string>,
-        permissionMode: 'bypassPermissions',
-        allowDangerouslySkipPermissions: true,
+        permissionMode: 'dontAsk',
         ...(claudeCommand ? { pathToClaudeCodeExecutable: claudeCommand } : {}),
       },
     });
@@ -507,14 +507,12 @@ export class ClaudeCodeProvider extends BaseProvider {
       model: modelOverride,
       ...(effort ? { effort } : {}),
       permissionMode,
-      ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
       ...(claudeCommand ? { pathToClaudeCodeExecutable: claudeCommand } : {}),
       ...(process.env.CLAUDE_ARGS ? { extraArgs: this.parseExtraArgs(process.env.CLAUDE_ARGS) } : {}),
       ...this.buildSystemPromptOption(),
       tools: { type: 'preset', preset: 'claude_code' },
       allowedTools: this.getAllowedTools(),
       disallowedTools: this.getDisallowedTools(),
-      additionalDirectories: this.getAdditionalDirectories(),
       mcpServers: this.getMcpServers(),
       canUseTool: async (toolName, input, toolOptions): Promise<PermissionResult> => {
         const normalizedToolName = this.normalizeToolName(toolName);
@@ -527,7 +525,16 @@ export class ClaudeCodeProvider extends BaseProvider {
 
         this.context.messenger.setStatus(this.formatToolStatus(normalizedToolName, detail || undefined));
 
-        if (permissionMode === 'bypassPermissions' || permissionMode === 'acceptEdits') {
+        if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(toolName)) {
+          try {
+            const target = input.file_path ?? input.notebook_path;
+            if (typeof target !== 'string') throw new Error();
+            workspacePath(workspaceDir, target);
+          } catch {
+            return { behavior: 'deny', message: 'Path outside workspace', toolUseID: toolOptions.toolUseID };
+          }
+        }
+        if (permissionMode === 'acceptEdits') {
           return {
             behavior: 'allow',
             toolUseID: toolOptions.toolUseID,
@@ -600,26 +607,18 @@ export class ClaudeCodeProvider extends BaseProvider {
   }
 
   private getPermissionMode(): PermissionMode {
-    const raw = process.env.CLAUDE_PERMISSION_MODE || 'bypassPermissions';
+    const raw = process.env.CLAUDE_PERMISSION_MODE || 'default';
     switch (raw) {
       case 'default':
       case 'acceptEdits':
-      case 'bypassPermissions':
       case 'plan':
       case 'dontAsk':
       case 'auto':
         return raw;
       default:
-        logger.log(`[${this.name}] Unknown CLAUDE_PERMISSION_MODE ${raw}, falling back to bypassPermissions`);
-        return 'bypassPermissions';
+        logger.log(`[${this.name}] Unknown CLAUDE_PERMISSION_MODE ${raw}, falling back to default`);
+        return 'default';
     }
-  }
-
-  private getAdditionalDirectories(): string[] {
-    const directories = new Set<string>();
-    directories.add(path.resolve(this.context.workspaceDir));
-    directories.add(path.resolve(process.cwd()));
-    return [...directories];
   }
 
   private getMcpServers(): NonNullable<Options['mcpServers']> {
@@ -628,7 +627,7 @@ export class ClaudeCodeProvider extends BaseProvider {
     return {
       discord: {
         command: 'npm',
-        args: ['run', '--silent', 'mcp'],
+        args: ['run', '--silent', '--prefix', process.cwd(), 'mcp'],
         env: {
           ...(agent ? { AGENT: agent } : {}),
           KAEDE_SESSION_KEY: this.context.sessionKey,

@@ -324,10 +324,6 @@ export class CodexCodeProvider extends BaseProvider {
 
   private buildThreadOptions(options: ProviderOptions | undefined): ThreadOptions {
     const workspaceDir = path.resolve(this.context.workspaceDir);
-    const additionalDirectories = new Set<string>();
-    additionalDirectories.add(workspaceDir);
-    additionalDirectories.add(path.resolve(process.cwd()));
-
     const model = (options?.model || process.env.AGENT_MODEL || '').trim();
     const effort = this.resolveEffort(options);
     const sandboxMode = this.resolveSandboxMode();
@@ -342,7 +338,6 @@ export class CodexCodeProvider extends BaseProvider {
       skipGitRepoCheck: true,
       networkAccessEnabled: process.env.CODEX_NETWORK_DISABLED ? false : true,
       webSearchEnabled: process.env.CODEX_WEB_SEARCH_DISABLED ? false : true,
-      additionalDirectories: [...additionalDirectories],
     };
   }
 
@@ -354,7 +349,7 @@ export class CodexCodeProvider extends BaseProvider {
 
   private resolveSandboxMode(): SandboxMode {
     const raw = (process.env.CODEX_SANDBOX_MODE || 'workspace-write').trim();
-    if (raw === 'read-only' || raw === 'workspace-write' || raw === 'danger-full-access') return raw;
+    if (raw === 'read-only' || raw === 'workspace-write') return raw;
     return 'workspace-write';
   }
 

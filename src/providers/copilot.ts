@@ -278,7 +278,7 @@ export class CopilotCodeProvider extends BaseProvider {
 			...(reasoningEffort ? { reasoningEffort } : {}),
 			...(modelCapabilities ? { modelCapabilities } : {}),
 			...(infiniteSessions ? { infiniteSessions } : {}),
-			onPermissionRequest: createPermissionHandler(this.context.messenger, this.context.permissionConfig),
+			onPermissionRequest: createPermissionHandler(this.context.messenger, this.context.permissionConfig, this.context.workspaceDir),
 			onElicitationRequest: async (context: ElicitationContext): Promise<ElicitationResult> => {
 				const { message, requestedSchema } = context;
 				const outcome = await this.runElicitation(message, requestedSchema ?? {}, USER_RESPONSE_TIMEOUT);
