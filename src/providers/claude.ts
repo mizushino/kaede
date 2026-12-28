@@ -53,14 +53,9 @@ export function claudeLaunchOptions(env: NodeJS.ProcessEnv, override?: string, g
 
 const USER_RESPONSE_TIMEOUT = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
 
-interface QueryState {
-  sentDiscordMessage: boolean;
-}
-
 interface PendingTurn {
   resolve: () => void;
   reject: (err: Error) => void;
-  state: QueryState;
   authError: string | null;
   resultError: string | null;
   sawResult: boolean;
@@ -324,7 +319,6 @@ export class ClaudeCodeProvider extends BaseProvider {
       this.currentTurn = {
         resolve,
         reject,
-        state: { sentDiscordMessage: false },
         authError: null,
         resultError: null,
         sawResult: false,
@@ -423,7 +417,7 @@ export class ClaudeCodeProvider extends BaseProvider {
           return;
         }
         if (this.currentTurn) {
-          this.handleAssistantToolUses(message, this.currentTurn.state);
+          this.handleAssistantToolUses(message);
         }
         return;
 
@@ -479,8 +473,6 @@ export class ClaudeCodeProvider extends BaseProvider {
 
     if (message.subtype !== 'success') {
       turn.resultError = this.formatResultError(message.errors);
-    } else if (!turn.state.sentDiscordMessage && message.result.trim()) {
-      logger.log(`[${this.name}] Result completed without discord send_message tool usage`);
     }
 
     this.currentTurn = undefined;
@@ -523,11 +515,11 @@ export class ClaudeCodeProvider extends BaseProvider {
       disallowedTools: this.getDisallowedTools(),
       mcpServers: this.getMcpServers(),
       canUseTool: async (toolName, input, toolOptions): Promise<PermissionResult> => {
+        this.markToolStarted();
         const normalizedToolName = this.normalizeToolName(toolName);
         const detail = this.formatToolDetail(normalizedToolName, input);
 
         if (normalizedToolName === 'send_message' && this.currentTurn) {
-          this.currentTurn.state.sentDiscordMessage = true;
           this.context.messenger.stopTyping();
         }
 
@@ -766,7 +758,7 @@ export class ClaudeCodeProvider extends BaseProvider {
     };
   }
 
-  private handleAssistantToolUses(message: { message?: { content?: unknown } }, state: QueryState): void {
+  private handleAssistantToolUses(message: { message?: { content?: unknown } }): void {
     const content = message.message?.content;
     if (!Array.isArray(content)) return;
 
@@ -774,13 +766,13 @@ export class ClaudeCodeProvider extends BaseProvider {
       if (!block || typeof block !== 'object') continue;
       const b = block as { type?: string; name?: string; input?: Record<string, unknown> };
       if (b.type !== 'tool_use' || typeof b.name !== 'string') continue;
+      this.markToolStarted();
 
       const normalized = this.normalizeToolName(b.name);
       const detail = this.formatToolDetail(normalized, b.input ?? {});
       logger.log(`[${this.name}] tool: ${b.name}${detail ? ` | ${detail}` : ''}`);
 
       if (normalized === 'send_message') {
-        state.sentDiscordMessage = true;
         this.context.messenger.stopTyping();
         continue;
       }

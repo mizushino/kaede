@@ -2,6 +2,7 @@ import type { Client } from 'discord.js';
 import { z } from 'zod';
 import type { FunctionService } from '../core/function_service.js';
 import { getDiscordToolContracts } from '../core/tool_contract.js';
+import { activeRequest } from '../core/queue_state.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { DiscordTools } from './discord_tools.js';
 import { askUser } from './questions.js';
@@ -26,6 +27,9 @@ export function createTools(discord: Client, scheduler: Scheduler | undefined, f
   };
   return async (name: string, args: unknown, sessionKey: string) => {
     if (!getDiscordToolContracts().some(t => t.name === name)) throw new Error('Unknown tool');
+    const request = activeRequest(sessionKey);
+    request?.signal?.throwIfAborted();
+    if (request) request.toolStarted = true;
     const text = (result: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(result) }] });
     switch (name) {
       case 'send_message': return messages.sendMessage(args, sessionKey);

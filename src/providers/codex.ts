@@ -52,10 +52,6 @@ function getThreadStateFilePath(sessionKey: string): string {
   return path.join(DEFAULT_TEMPORARY_DIR, THREAD_STATE_DIRNAME, `${safe}.json`);
 }
 
-interface QueryState {
-  sentDiscordMessage: boolean;
-}
-
 export class CodexCodeProvider extends BaseProvider {
   readonly name = 'codex';
 
@@ -137,7 +133,6 @@ export class CodexCodeProvider extends BaseProvider {
     const abort = new AbortController();
     this.currentAbort = abort;
 
-    const state: QueryState = { sentDiscordMessage: false };
     let turnFailed: string | null = null;
 
     try {
@@ -145,7 +140,7 @@ export class CodexCodeProvider extends BaseProvider {
       const { events } = await thread.runStreamed(prompt, { signal: abort.signal });
 
       for await (const event of events) {
-        const stop = this.handleEvent(event, state);
+        const stop = this.handleEvent(event);
         if (stop) {
           turnFailed = stop;
           break;
@@ -164,7 +159,7 @@ export class CodexCodeProvider extends BaseProvider {
     }
   }
 
-  private handleEvent(event: ThreadEvent, state: QueryState): string | null {
+  private handleEvent(event: ThreadEvent): string | null {
     switch (event.type) {
       case 'thread.started':
         this.threadId = event.thread_id;
@@ -187,16 +182,17 @@ export class CodexCodeProvider extends BaseProvider {
       case 'item.started':
       case 'item.updated':
       case 'item.completed':
-        this.handleItem(event.item, event.type, state);
+        this.handleItem(event.item, event.type);
         return null;
     }
 
     return null;
   }
 
-  private handleItem(item: ThreadItem, phase: 'item.started' | 'item.updated' | 'item.completed', state: QueryState): void {
+  private handleItem(item: ThreadItem, phase: 'item.started' | 'item.updated' | 'item.completed'): void {
     switch (item.type) {
       case 'command_execution': {
+        this.markToolStarted();
         const cmd = item as CommandExecutionItem;
         this.context.messenger.setStatus(this.formatToolStatus('bash', cmd.command));
         if (phase === 'item.completed' && typeof cmd.exit_code === 'number' && cmd.exit_code !== 0) {
@@ -206,6 +202,7 @@ export class CodexCodeProvider extends BaseProvider {
       }
 
       case 'file_change': {
+        this.markToolStarted();
         const fc = item as FileChangeItem;
         const detail = fc.changes.map(c => `${c.kind}:${c.path}`).slice(0, 2).join(', ');
         this.context.messenger.setStatus(this.formatToolStatus('edit', detail));
@@ -213,6 +210,7 @@ export class CodexCodeProvider extends BaseProvider {
       }
 
       case 'mcp_tool_call': {
+        this.markToolStarted();
         const call = item as McpToolCallItem;
         if (phase === 'item.completed' && call.status === 'failed') this.context.messenger.onToolFailure?.();
         const normalized = this.normalizeToolName(call.tool);
@@ -223,7 +221,6 @@ export class CodexCodeProvider extends BaseProvider {
         }
 
         if (normalized === 'send_message') {
-          state.sentDiscordMessage = true;
           this.context.messenger.stopTyping();
         }
 

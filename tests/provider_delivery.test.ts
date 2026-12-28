@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import type { RequestCounter } from '../src/core/counter.js';
+import type { Messenger } from '../src/core/messenger.js';
+import type { ActiveRequest } from '../src/core/queue_state.js';
+import type { BaseAgent } from '../src/providers/base_agent.js';
+import { McpAgent } from '../src/providers/mcp_agent.js';
+import { ClaudeAgent } from '../src/providers/claude_agent.js';
+import { CodexAgent } from '../src/providers/codex_agent.js';
+import { CopilotAgent } from '../src/providers/copilot_agent.js';
+import { AntigravityAgent } from '../src/providers/antigravity_agent.js';
+import { GenericAcpAgent } from '../src/providers/acp_generic_agent.js';
+
+for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, GenericAcpAgent]) {
+  test(Agent.name + ' checks delivery and never retries after observable effects', async t => {
+    const original = process.env;
+    process.env = { ENABLE_FUNCTION_TOOLS: '0', ENABLE_SCHEDULE_TOOLS: '0' };
+    t.after(() => { process.env = original; });
+    const errors: string[] = [];
+    const messenger = {
+      channelId: '2', async startTyping() {}, stopTyping() {}, setStatus() {}, clearStatus() {}, setIdle() {}, dispose() {},
+      async sendError(text: string) { errors.push(text); },
+    } as unknown as Messenger;
+    const counter = {
+      startRequest() { return { sent: 0, sentMessages(n = 1) { this.sent += n; } }; },
+    } as unknown as RequestCounter;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-delivery-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const agent: BaseAgent = new Agent(messenger, root, 'model', counter, undefined, 'chat');
+    const provider = agent['provider'];
+    // Never launch an SDK, even if a regression causes another attempt.
+    if (agent instanceof McpAgent) agent['spawnProvider'] = () => provider;
+    provider.dispose = () => {};
+    t.after(() => agent.dispose());
+
+    async function run(simulate: (request: ActiveRequest) => void, succeeded: boolean) {
+      const failures: string[] = [];
+      errors.length = 0;
+      const attempts: ActiveRequest[] = [];
+      provider.sendPrompt = async () => {
+        const request = messenger.activeRequest!;
+        attempts.push(request);
+        simulate(request);
+      };
+      await agent.processMessage({
+        id: '1', channelId: '2', requesterId: '3', author: 'person', content: 'message',
+        growth: { hints: [], failure: reason => failures.push(reason) },
+      }, []);
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0].signal?.aborted, true);
+      assert.equal(messenger.activeRequest, undefined);
+      assert.equal(errors.length, succeeded ? 0 : 1);
+      assert.deepEqual(failures, succeeded ? [] : ['provider']);
+    }
+
+    const disconnected = () => { throw new Error('Connection is closed'); };
+    await run(() => {}, false);
+    await run(request => { request.meter.sentMessages(); disconnected(); }, true);
+    await run(request => { request.deferred = true; disconnected(); }, true);
+    await run(request => { request.questionAsked = true; }, true);
+    await run(request => { request.sendFailed = true; disconnected(); }, false);
+    await run(request => { request.meter.sentMessages(); request.partialSend = request.sendFailed = true; }, false);
+    assert.match(errors[0], /一部/);
+    await run(() => { provider['markToolStarted'](); disconnected(); }, false);
+  });
+}

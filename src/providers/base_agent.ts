@@ -8,6 +8,23 @@ import { logger } from '../core/logger.js';
 import type { BaseProvider, ContextUsageInfo, ReasoningEffort } from './provider.js';
 
 const DEFAULT_MAX_RETRIES = Number(process.env.MAX_RETRIES) || 5;
+const DELIVERY_GRACE_MS = 10_000;
+
+// A provider error can arrive while one or more Discord sends are still in
+// progress. Give the entire group a single deadline and stop on disposal.
+async function waitForDelivery(request: ActiveRequest, signal: AbortSignal) {
+  if (!request.delivery || signal.aborted) return;
+  const stop = Promise.withResolvers<void>();
+  const cancel = () => stop.resolve();
+  const timer = setTimeout(cancel, DELIVERY_GRACE_MS);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    await Promise.race([request.delivery.finished.promise, stop.promise]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+  }
+}
 
 export type ModelRow = Record<string, string> & { id: string; autocompleteLabel: string };
 export type ModelListing = {
@@ -152,7 +169,25 @@ export abstract class BaseAgent implements Agent {
       this.messenger.activeRequest = this.request = request;
       try {
         const outcome = await this.attemptSend(items, attempt);
-        if (outcome !== 'retry') return outcome === 'done';
+        if (this.disposed || outcome === 'fatal') return false;
+        if (request.delivery) {
+          await waitForDelivery(request, controller.signal);
+          if (this.disposed) return false;
+          if (request.delivery) {
+            // A request already submitted to Discord cannot safely be replayed.
+            controller.abort();
+            await this.messenger.sendError('返信の送信を確認できませんでした。重複を避けるため再送していません。').catch(() => {});
+            return false;
+          }
+        }
+        if (!request.partialSend && !request.sendFailed && (request.deferred || request.meter.sent || request.questionAsked)) return true;
+        // A completed AI turn is not a Discord receipt. Replaying it can repeat side effects.
+        if (outcome === 'done' || request.toolStarted || request.sendFailed || attempt === this.maxRetries) {
+          await this.messenger.sendError(request.partialSend
+            ? '返信の一部しか送信できませんでした。'
+            : '返信を送信できませんでした。').catch(() => {});
+          return false;
+        }
       } finally {
         controller.abort();
         this.attemptController = undefined;

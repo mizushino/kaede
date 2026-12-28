@@ -121,13 +121,13 @@ test('MCP returns only a count and passes the draft and new input to the next tu
     readonly name = 'test';
     async sendPrompt(prompt: string) {
       prompts.push(prompt);
-      if (prompts.length !== 1) return;
+      if (prompts.length !== 1) return activeRequest(this.context.sessionKey)!.meter.sentMessages();
       followup = agent.processMessage(pending, ['private-url'], ['private-file']);
       const send = () => discord.sendMessage(draft, this.context.sessionKey);
       for (const result of await Promise.all([send(), send()])) results.push(JSON.parse(result.content[0].text));
     }
   }
-  const counter = { startRequest() {}, finalizeRequest() {} } as unknown as RequestCounter;
+  const counter = { startRequest() { return { sent: 0, sentMessages() { this.sent++; } }; } } as unknown as RequestCounter;
   const agent = new McpAgent({
     providerName: 'test', createProvider: args => new Provider(args), fatalAuthErrorMatch: '',
   }, messenger, workspace, 'model', counter, {} as Scheduler, 'chat');

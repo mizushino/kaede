@@ -477,6 +477,7 @@ export abstract class AcpProvider extends BaseProvider {
 
   async writeTextFile(params: acp.WriteTextFileRequest): Promise<acp.WriteTextFileResponse> {
     const targetPath = this.validateFilePath(params.path);
+    this.markToolStarted();
     await fs.mkdir(path.dirname(targetPath), { recursive: true });
     await fs.writeFile(targetPath, params.content, 'utf8');
     return {};
@@ -599,6 +600,7 @@ export abstract class AcpProvider extends BaseProvider {
   }
 
   protected handleToolProgress(update: ToolSnapshot): void {
+    this.markToolStarted();
     if (update.status === 'failed') this.context.messenger.onToolFailure?.();
     const toolName = this.describeToolName(update);
     const detail = this.describeToolDetail(toolName, update);

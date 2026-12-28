@@ -85,7 +85,9 @@ export class McpAgent extends BaseAgent {
       logger.log(`[${tag}] Prompt completed`);
       return 'done';
     } catch (err) {
-      if (this.request?.meter.sent) return 'done';
+      const request = this.request!;
+      if (request.signal?.aborted) return 'fatal';
+      if (request.delivery || request.meter.sent || request.deferred || request.sendFailed) return 'done';
       const msg = (err as Error).message || '';
       logger.log(`[${tag}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 
@@ -93,9 +95,13 @@ export class McpAgent extends BaseAgent {
       const isFatal = msg.toLowerCase().includes(this.config.fatalAuthErrorMatch.toLowerCase()) || attempt >= this.maxRetries;
       this.provider = this.spawnProvider();
 
+      if (request.toolStarted || request.questionAsked) {
+        await this.messenger.sendError('処理が中断されました。操作の重複を避けるため再実行していません。');
+        return 'fatal';
+      }
       if (isFatal) {
         logger.error(`[${tag}] Error:`, err);
-        await this.messenger.sendError(msg);
+        await this.messenger.sendError('AI の応答を取得できませんでした。');
         return 'fatal';
       }
 

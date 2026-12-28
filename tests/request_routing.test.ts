@@ -81,7 +81,7 @@ test('shared sessions keep the active channel, author and command model until th
   assert.equal(agent.messenger.requesterId, '3');
   resume.resolve();
   await Promise.all([first, other, second, third]);
-  assert.deepEqual(errors, ['2:fatal test']);
+  assert.deepEqual(errors, ['2:AI の応答を取得できませんでした。']);
   assert.deepEqual(seen, [
     ['2', '3', 'special', ['要約']], ['2', '3', 'default', ['質問']],
     ['2', '9', 'default', ['質問']], ['4', '3', 'default', ['質問']], ['4', '3', 'next', ['質問']],
@@ -114,7 +114,8 @@ test('attachment download cannot reorder turns or retroactively opt a user into 
     return new Response('local attachment');
   });
   const seen: string[] = [];
-  const { agent, root } = fixture(t, async (_, data) => {
+  const { agent, root } = fixture(t, async (req, data) => {
+    req.meter.sentMessages();
     seen.push(data[0].content);
     if (seen.length === 1) {
       const [file] = data[0].files!;
@@ -163,6 +164,7 @@ test('invalid attachments do not discard other queued messages or mix users in t
   const finish = Promise.withResolvers<void>();
   const seen: string[][] = [];
   const { agent, errors } = fixture(t, async (req, data) => {
+    req.meter.sentMessages();
     seen.push(data.map(item => item.content));
     if (seen.length === 1) {
       started.resolve();
@@ -180,6 +182,36 @@ test('invalid attachments do not discard other queued messages or mix users in t
   await Promise.all([first, invalid, valid, last]);
   assert.deepEqual(errors, ['2:invalid attachment']);
   assert.deepEqual(seen, [['質問'], ['質問2'], ['質問3']]);
+});
+
+test('an empty provider completion without a delivery, draft or question fails the turn', async t => {
+  const failures: string[] = [];
+  const { agent, errors } = fixture(t, async () => {});
+  await agent.processMessage({ ...input, growth: { hints: [], failure: reason => failures.push(reason) } }, []);
+  assert.deepEqual(failures, ['provider']);
+  assert.deepEqual(errors, ['2:返信を送信できませんでした。']);
+});
+
+test('a partial Discord delivery is counted once, cannot be replayed and fails the turn', async t => {
+  const channel = Object.create(TextChannel.prototype);
+  let sends = 0;
+  channel.send = async () => {
+    if (++sends === 2) throw new Error('failed part 2');
+    return { id: '999' };
+  };
+  const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
+  const failures: string[] = [];
+  const { agent, errors, counter } = fixture(t, async req => {
+    const send = () => discord.sendMessage({ channelId: req.channelId, content: 'x'.repeat(2100) }, 'server');
+    await assert.rejects(send(), /failed part/);
+    await assert.rejects(send(), /Partial reply/);
+    throw new Error('stream closed');
+  });
+  await agent.processMessage({ ...input, growth: { hints: [], failure: reason => failures.push(reason) } }, []);
+  assert.equal(sends, 2);
+  assert.equal(counter.getLogs()[0].sent, 1);
+  assert.deepEqual(failures, ['provider']);
+  assert.deepEqual(errors, ['2:返信の一部しか送信できませんでした。']);
 });
 
 test('Discord native and MCP replies share UTF-16 safe splitting, references and image handling', async t => {
@@ -220,3 +252,101 @@ test('Discord native and MCP replies share UTF-16 safe splitting, references and
   }
   assert.equal(sent[4].files?.length, 1);
 });
+
+test('a corrected reply that gets deferred clears the earlier failed send and is delivered once', async t => {
+  const channel = Object.create(TextChannel.prototype);
+  const sent: string[] = [], failures: string[] = [];
+  channel.send = async ({ content }: { content: string }) => {
+    sent.push(content);
+    return { id: '123' };
+  };
+  const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
+  let turns = 0;
+  const { agent, errors, counter } = fixture(t, async request => {
+    if (++turns === 1) {
+      await assert.rejects(discord.sendMessage({ channelId: '9', content: 'answer' }, 'server'), /channel/);
+      assert.equal(request.sendFailed, true);
+      void agent.processMessage({ ...input, id: '12', content: 'follow-up' }, []);
+    }
+    await discord.sendMessage({ channelId: '2', content: 'answer' }, 'server');
+  });
+  await agent.processMessage({ ...input, growth: { hints: [], failure: reason => failures.push(reason) } }, []);
+  assert.equal(turns, 2);
+  assert.deepEqual(sent, ['answer']);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(failures, []);
+  assert.deepEqual(counter.getLogs().map(log => log.sent), [0, 1]);
+});
+
+test('a provider disconnect waits for all in-flight Discord receipts before reporting success', async t => {
+  const channel = Object.create(TextChannel.prototype);
+  const started = Promise.withResolvers<void>();
+  const receipts = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let calls = 0;
+  channel.send = async () => {
+    const index = calls++;
+    if (calls === 2) started.resolve();
+    await receipts[index].promise;
+    return { id: String(index) };
+  };
+  const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
+  const sends: Promise<unknown>[] = [];
+  const failures: string[] = [];
+  const { agent, errors, counter } = fixture(t, async request => {
+    request.toolStarted = true;
+    for (const content of ['one', 'two']) sends.push(discord.sendMessage({ content, channelId: '2' }, 'server'));
+    await started.promise;
+    throw new Error('stream disconnected');
+  });
+  let complete = false;
+  const turn = agent.processMessage({ ...input, growth: { hints: [], failure: reason => failures.push(reason) } }, [])
+    .then(() => { complete = true; });
+  await started.promise;
+  receipts[1].resolve();
+  await sends[1];
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(complete, false);
+  assert.deepEqual(errors, []);
+  receipts[0].resolve();
+  await Promise.all([turn, ...sends]);
+  assert.deepEqual(failures, []);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(counter.getLogs().map(log => log.sent), [2]);
+});
+
+for (const end of ['timeout', 'dispose']) {
+  test('a stalled Discord receipt stops waiting on ' + end + ' without replaying the reply', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const channel = Object.create(TextChannel.prototype);
+    const started = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<void>();
+    let calls = 0;
+    channel.send = async () => {
+      calls++;
+      started.resolve();
+      await receipt.promise;
+      return { id: '123' };
+    };
+    const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
+    let delivery: Promise<unknown>;
+    const { agent, errors, counter } = fixture(t, async () => {
+      delivery = discord.sendMessage({ channelId: '2', content: 'x'.repeat(2100) }, 'server');
+      await started.promise;
+    });
+    const turn = agent.processMessage(input, []);
+    await started.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(errors, []);
+    if (end === 'dispose') await agent.dispose();
+    else t.mock.timers.tick(10_000);
+    await turn;
+    if (end === 'dispose') assert.deepEqual(errors, []);
+    else assert.match(errors[0], /送信を確認できません/);
+    assert.equal(counter.getLogs().length, 1);
+    assert.equal(counter.getLogs()[0].sent, 0);
+    receipt.resolve();
+    await assert.rejects(delivery!, /abort/i);
+    assert.equal(calls, 1);
+    assert.equal(counter.getLogs()[0].sent, 1);
+  });
+}
