@@ -184,6 +184,34 @@ test('invalid attachments do not discard other queued messages or mix users in t
   assert.deepEqual(seen, [['質問'], ['質問2'], ['質問3']]);
 });
 
+test('a deferred reply keeps its attachment until re-evaluated even if all follow-ups fail', async t => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const seen: string[][] = [];
+  let released = 0;
+  const { agent, errors, counter } = fixture(t, async (req, data) => {
+    seen.push(data.map(item => item.content));
+    if (seen.length === 1) {
+      started.resolve();
+      await finish.promise;
+      deferReplyIfPending(req, { channelId: '2', content: 'held answer', imagePath: 'held.png' });
+    } else {
+      assert.equal(released, 0);
+      req.meter.sentMessages();
+    }
+  });
+  const first = agent.processMessage(input, ['held.png'], [], async () => async () => { released++; });
+  await started.promise;
+  const second = agent.processMessage(input, [], [], async () => { throw new Error('invalid attachment'); });
+  finish.resolve();
+  await Promise.all([first, second]);
+  assert.equal(seen.length, 2);
+  assert.match(seen[1][0], /imagePath: held.png\nheld answer/);
+  assert.equal(released, 1);
+  assert.deepEqual(errors, ['2:invalid attachment']);
+  assert.equal(counter.getLogs().reduce((n, row) => n + row.recv, 0), 1);
+});
+
 test('an empty provider completion without a delivery, draft or question fails the turn', async t => {
   const failures: string[] = [];
   const { agent, errors } = fixture(t, async () => {});
@@ -350,3 +378,24 @@ for (const end of ['timeout', 'dispose']) {
     assert.equal(counter.getLogs()[0].sent, 1);
   });
 }
+
+test('a failed draft delivery reports the original request once, without retaining later users', async t => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const failures: string[] = [];
+  const { agent, errors } = fixture(t, async req => {
+    if (req.kind === 'draft') return;
+    if (req.requesterId !== '3') return req.meter.sentMessages();
+    started.resolve();
+    await finish.promise;
+    deferReplyIfPending(req, { channelId: '2', content: 'held answer' });
+  });
+  const first = agent.processMessage({ ...input, growth: { hints: [], failure: reason => failures.push(reason) } }, []);
+  await started.promise;
+  const second = agent.processMessage(input, [], [], async () => { throw new Error('unavailable'); });
+  const third = agent.processMessage({ ...input, requesterId: '4' }, []);
+  finish.resolve();
+  await Promise.all([first, second, third]);
+  assert.deepEqual(errors, ['2:unavailable', '2:返信を送信できませんでした。']);
+  assert.deepEqual(failures, ['provider']);
+});

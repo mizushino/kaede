@@ -106,6 +106,11 @@ export abstract class BaseAgent implements Agent {
   }
 
   private async runProcessingLoop(): Promise<void> {
+    // Hold only cleanup and failure callbacks across deferrals. A draft
+    // can still use the downloaded image and finish the original request.
+    const cleanups: (() => Promise<void>)[] = [];
+    const failures = new Set<NonNullable<IncomingMessage['growth']>['failure']>();
+    const failed = (reason: 'tool' | 'provider') => failures.forEach(notify => notify(reason));
     try {
       while (this.queue.length && !this.disposed) {
         const first = this.queue.shift()!;
@@ -115,9 +120,7 @@ export abstract class BaseAgent implements Agent {
         while (this.queue.length && sameConversation(turn, this.queue[0])) batch.push(this.queue.shift()!);
         if (this.messenger.channelId !== channelId) this.messenger.setActiveChannel(channelId);
         this.messenger.requesterId = requesterId;
-        const cleanups: (() => Promise<void>)[] = [];
         const items: QueuedMessage[] = [];
-        const failed = (reason: 'tool' | 'provider') => items.forEach(item => item.message.growth?.failure(reason));
         try {
           await this.messenger.startTyping();
           this.messenger.setStatus('👀 check_message');
@@ -127,6 +130,7 @@ export abstract class BaseAgent implements Agent {
               const cleanup = await item.prepare?.();
               if (cleanup) cleanups.push(cleanup);
               items.push(item);
+              if (item.message.growth) failures.add(item.message.growth.failure);
             } catch (error) {
               // One failed download must not discard unrelated follow-ups.
               item.message.growth?.failure('tool');
@@ -134,8 +138,8 @@ export abstract class BaseAgent implements Agent {
             }
           }
           if (this.disposed) break;
-          if (!items.some(item => item.message.kind !== 'draft')) continue;
-          if (items.some(item => item.message.growth)) this.messenger.onToolFailure = () => failed('tool');
+          if (!items.length) continue;
+          if (failures.size) this.messenger.onToolFailure = () => failed('tool');
           if (this.applied && (this.applied.model !== turn.model || this.applied.effort !== turn.effort)) {
             await this.provider.setModel();
           }
@@ -148,7 +152,10 @@ export abstract class BaseAgent implements Agent {
         } finally {
           this.messenger.onToolFailure = undefined;
           this.messenger.requesterId = undefined;
-          for (const release of cleanups) await release().catch(() => logger.warn('[BOT] Failed to remove temporary attachments'));
+          if (this.queue[0]?.message.kind !== 'draft') {
+            failures.clear();
+            for (const release of cleanups.splice(0)) await release().catch(() => logger.warn('[BOT] Failed to remove temporary attachments'));
+          }
         }
       }
     } finally {
