@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validate } from 'node-cron';
 import { z } from 'zod';
+import { acquireFileLock } from './file_lock.js';
 import { storageRoot } from './workspace_paths.js';
 
 const schedule = z.strictObject({
@@ -39,13 +40,13 @@ export class ScheduleStore {
   /** Serialize bot and standalone MCP writers, always merging against the latest snapshot. */
   private update(edit: (items: ScheduleEntry[]) => boolean) {
     const target = storageRoot(this.file, true);
-    const lock = target + '.lock';
     const temp = target + '.' + randomUUID() + '.tmp';
+    let release: () => void;
     try {
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-      fs.mkdirSync(lock, { mode: 0o700 });
+      release = acquireFileLock(target + '.lock');
     } catch {
-      throw new Error('Schedule storage is busy or unavailable. Retry later.');
+      throw new Error('Schedule storage is busy or unavailable. Retry later or check the lock with doctor.');
     }
     try {
       const items = this.read();
@@ -55,7 +56,7 @@ export class ScheduleStore {
       return true;
     } finally {
       try { fs.rmSync(temp, { force: true }); }
-      finally { fs.rmdirSync(lock); }
+      finally { release(); }
     }
   }
 

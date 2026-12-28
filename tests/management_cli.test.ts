@@ -235,6 +235,64 @@ test('reject links, unsafe templates and conflicting storage domains, roll back 
   assert.equal(fs.existsSync(path.join(p.work, 'AGENTS.md')), true);
 });
 
+test('management recovers a crashed lock but preserves interrupted file moves for review', async t => {
+  const { root, p } = fixture(t);
+  const crash = (publish: boolean) => spawnSync(process.execPath, [
+    '--import', 'tsx', '--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import { locations, transaction } from './src/cli/files.ts';
+      const p = locations(process.argv[1], process.argv[2]);
+      await transaction(p, async (stage, move) => {
+        const draft = path.join(stage, 'draft');
+        fs.writeFileSync(draft, 'new');
+        if (process.argv[3] === 'true') move(draft, path.join(p.work, 'personality.md'), true);
+        process.exit(76);
+      }).catch(() => process.exit(77));
+    `, root, p.id, String(publish),
+  ], { timeout: 10000 }).status;
+  await transaction(p, async () => {
+    assert.equal(crash(false), 77);
+    await assert.rejects(transaction(p, async () => {}), /他の管理処理/);
+  });
+  assert.equal(crash(false), 76);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  const file = path.join(p.work, 'personality.md');
+  const original = read(file);
+  assert.equal(crash(true), 76);
+  assert.equal(read(file), 'new');
+  const stage = fs.readdirSync(root).find(name => fs.existsSync(path.join(root, name, 'moves.jsonl')))!;
+  const saved = path.join(root, stage, 'prior-0');
+  assert.equal(read(saved), original);
+  const journal = read(path.join(root, stage, 'moves.jsonl'));
+  assert.match(journal, /prior-0/);
+  assert.doesNotMatch(journal, /SAMPLE-token/);
+  const messages: string[] = [];
+  assert.equal(await doctor({ ...input(), print: line => messages.push(line) }, root, p.id), false);
+  assert.ok(messages.some(line => line.includes(stage)));
+  await assert.rejects(transaction(p, async () => {}), /moves\.jsonl/);
+  await assert.rejects(saveWizard(choose({}), root, p.id, true), /moves\.jsonl/);
+  await transaction(locations(root, 'other'), async () => {});
+  assert.equal(read(saved), original);
+  assert.equal(read(file), 'new');
+});
+
+test('legacy lock directories are reported without guessing whether their owners are alive', async t => {
+  const { root, p } = fixture(t);
+  const old = path.join(root, '.kaede', '.manage.lock');
+  fs.mkdirSync(old, { recursive: true });
+  await assert.rejects(transaction(p, async () => {}), /旧形式/);
+  assert.ok(fs.statSync(old).isDirectory());
+  fs.rmdirSync(old);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  const schedules = path.join(p.state, 'schedules.json.lock');
+  fs.mkdirSync(schedules);
+  const messages: string[] = [];
+  assert.equal(await doctor({ ...input(), print: line => messages.push(line) }, root, p.id), false);
+  assert.ok(messages.some(line => line.includes('schedules.json.lock')));
+  assert.ok(fs.statSync(schedules).isDirectory());
+});
+
 test('incomplete state survives recovery and backup preserves large binary files', async t => {
   const { root, p } = fixture(t);
   await saveWizard(input(basic), root, p.id, false);

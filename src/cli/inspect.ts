@@ -9,7 +9,7 @@ import { validateGrowthMaterials } from '../growth/materials.js';
 import { loadGrowthConfig } from '../growth/runner.js';
 import { workspaceSummary } from '../growth/health.js';
 import { type ConsoleIO, OperatorError } from './dialog.js';
-import { safePath } from './files.js';
+import { managementWarning, safePath } from './files.js';
 import { featureSummary } from './wizard.js';
 
 function providerName(env: NodeJS.ProcessEnv) {
@@ -42,6 +42,11 @@ const sdk = {
 };
 
 export async function doctor(io: ConsoleIO, root: string, id: string) {
+  const warning = managementWarning(root, id);
+  if (warning) {
+    io.print('⚠️ ' + warning);
+    return false;
+  }
   if (!listBots(root).includes(id)) throw new OperatorError('Bot 名を確認してください。');
   const env = resolveBotEnv(id, {}, root);
   const provider = providerName(env);
@@ -65,6 +70,10 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
     for (const dir of Object.values(paths)) assertAvailableWorkspace(dir, id, root, dir !== paths.workspace);
     return statSync(paths.workspace).isDirectory();
   });
+  if (statSync(safePath(path.join(paths.config, 'schedules.json.lock')), { throwIfNoEntry: false })?.isDirectory()) {
+    io.print('⚠️ 旧形式の schedules.json.lock があります。Bot と関連する CLI の停止を確認後、ロックディレクトリを退避してください。');
+    ok = false;
+  }
   await check('Discord トークンの設定', () => !!env.DISCORD_BOT_TOKEN && env.DISCORD_BOT_TOKEN !== 'your_bot_token_here');
   await check('プロバイダーの SDK', () => provider !== 'unknown' && !!import.meta.resolve(sdk[provider]));
   const home = path.join(paths.config, 'home');

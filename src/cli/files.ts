@@ -1,11 +1,12 @@
 import {
-  closeSync, constants, fstatSync, openSync, readSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+  appendFileSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
   readdirSync, renameSync, rmSync, rmdirSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { createHash } from 'node:crypto';
 import { botId, isSecretKey, validatePolicy } from '../core/config.js';
+import { acquireFileLock } from '../core/file_lock.js';
 import { OperatorError } from './dialog.js';
 
 export const validName = (value: string) => botId.test(value);
@@ -128,19 +129,46 @@ export function tree(source: string, destination?: string) {
   return { files, digest: digest.digest('hex') };
 }
 
+export function managementWarning(root: string, id: string) {
+  const legacy = safePath(path.join(root, '.kaede', '.manage.lock'));
+  if (lstatSync(legacy, { throwIfNoEntry: false })?.isDirectory()) {
+    return '旧形式の .kaede/.manage.lock があります。管理処理の停止と workspace-staging-* の原本を確認後、ロックディレクトリを退避してください。';
+  }
+  if (!validName(id)) return;
+  const prefix = 'workspace-staging-' + id + '.';
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith(prefix) && /^[a-zA-Z0-9]{6}$/.test(entry.name.slice(prefix.length)) &&
+        existsSync(safePath(path.join(root, entry.name, 'moves.jsonl')))) {
+      return '管理処理が実行中または中断されています。停止を確認し、' + entry.name +
+        '/moves.jsonl と原本を照合して復旧後、作業ディレクトリを退避してください。';
+    }
+  }
+}
+
 export async function transaction(p: Paths, perform: (
   stage: string, move: (from: string, to: string, replace?: boolean) => void,
 ) => Promise<void>) {
   const base = path.join(p.root, '.kaede');
   mkdir(base);
-  const lock = path.join(base, '.manage.lock');
-  try { mkdirSync(lock, { mode: 0o700 }); }
-  catch { throw new OperatorError('他の管理処理が実行中か、.kaede に書き込めません。'); }
+  let release: () => void;
+  try { release = acquireFileLock(path.join(base, '.manage.lock')); }
+  catch { throw new OperatorError(managementWarning(p.root, p.id) ?? '他の管理処理が実行中か、.kaede に書き込めません。'); }
   const undo: (() => void)[] = [];
   let stage: string | undefined;
   let preserve = false;
   try {
-    stage = mkdtempSync(path.join(p.root, 'workspace-staging-'));
+    const warning = managementWarning(p.root, p.id);
+    if (warning) throw new OperatorError(warning);
+    stage = mkdtempSync(path.join(p.root, 'workspace-staging-' + p.id + '.'));
+    // Record intent before each move. A crash can leave either path in
+    // place, so never replay, discard or overwrite the originals blindly.
+    const journal = path.join(stage, 'moves.jsonl');
+    function transfer(from: string, to: string) {
+      const record = { from: path.relative(p.root, from), to: path.relative(p.root, to) };
+      appendFileSync(journal, JSON.stringify(record) + '\n', { mode: 0o600, flush: true });
+      renameSync(from, to);
+      undo.push(() => renameSync(to, from));
+    }
     function move(from: string, to: string, replace = false) {
       safePath(from);
       safePath(to);
@@ -152,11 +180,9 @@ export async function transaction(p: Paths, perform: (
       if (existsSync(to)) {
         if (!replace) throw new OperatorError('保存先は既に存在します。上書きせず中止しました。');
         const saved = path.join(stage!, 'prior-' + undo.length);
-        renameSync(to, saved);
-        undo.push(() => renameSync(saved, to));
+        transfer(to, saved);
       }
-      renameSync(from, to);
-      undo.push(() => renameSync(to, from));
+      transfer(from, to);
     }
     await perform(stage, move);
   } catch (error) {
@@ -166,7 +192,8 @@ export async function transaction(p: Paths, perform: (
     if (preserve) throw new OperatorError('復旧を完了できませんでした。workspace-staging-* に原本を保管しています。');
     throw error;
   } finally {
-    if (stage && !preserve) rmSync(stage, { recursive: true, force: true });
-    rmdirSync(lock);
+    try {
+      if (stage && !preserve) rmSync(stage, { recursive: true, force: true });
+    } finally { release(); }
   }
 }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { getTasks } from 'node-cron';
+import { acquireFileLock } from '../src/core/file_lock.js';
 import { Scheduler, type ScheduleEntry } from '../src/core/scheduler.js';
 import { logger } from '../src/core/logger.js';
 
@@ -91,14 +93,19 @@ test('cron and template checks are identical across callers, including unsafe fi
 
 test('corruption and contending writers never cause schedule loss or an unpersisted timer', t => {
   const { runtime, standalone, file } = fixture(t);
+  fs.mkdirSync(file + '.lock', { recursive: true });
+  assert.throws(() => runtime.add(sample), /busy/);
+  assert.ok(fs.statSync(file + '.lock').isDirectory());
+  fs.rmdirSync(file + '.lock');
   const entry = standalone.add(sample);
   const original = fs.readFileSync(file, 'utf8');
-  fs.mkdirSync(file + '.lock');
-  assert.throws(() => runtime.add(sample), /busy/);
-  assert.throws(() => standalone.remove(entry.id), /busy/);
+  const release = acquireFileLock(file + '.lock');
+  try {
+    assert.throws(() => runtime.add(sample), /busy/);
+    assert.throws(() => standalone.remove(entry.id), /busy/);
+  } finally { release(); }
   assert.equal(getTasks().size, 0);
   assert.equal(fs.readFileSync(file, 'utf8'), original);
-  fs.rmdirSync(file + '.lock');
   for (const damaged of ['private text', '{}', JSON.stringify([{...entry, cron: 'bad'}]), JSON.stringify([entry, entry])]) {
     fs.writeFileSync(file, damaged);
     assert.throws(() => runtime.add(sample), /Cannot read schedules/);
@@ -106,8 +113,23 @@ test('corruption and contending writers never cause schedule loss or an unpersis
     assert.throws(() => runtime.list(), /Cannot read schedules/);
     assert.equal(fs.readFileSync(file, 'utf8'), damaged);
     assert.equal(getTasks().size, 0);
-    assert.ok(!fs.existsSync(file + '.lock'));
+    assert.equal(fs.statSync(file + '.lock').size, 0);
   }
+});
+
+test('a crashed schedule writer releases its OS lock without losing the last saved entries', t => {
+  const { standalone, file } = fixture(t);
+  const entry = standalone.add(sample);
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import { ScheduleStore } from './src/core/schedule_store.ts';
+    const store = new ScheduleStore(process.argv[1]);
+    store.read = () => process.exit(76); // after acquire, before finally
+    store.remove(process.argv[2]);
+  `, file, entry.id], { timeout: 10000 });
+  assert.equal(child.status, 76);
+  const next = standalone.add(sample);
+  assert.deepEqual(standalone.list(), [entry, next]);
+  assert.equal(fs.statSync(file + '.lock').size, 0);
 });
 
 test('scheduler logs do not include prompts or callback error details', async t => {

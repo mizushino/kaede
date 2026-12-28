@@ -5,7 +5,7 @@ import { listBots, providers, validatePolicy } from '../core/config.js';
 import { chatSettings, readConversation } from '../core/customization.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
-import { locations, readSettings, safePath, validName, type Values } from './files.js';
+import { locations, managementWarning, readSettings, safePath, validName, type Values } from './files.js';
 
 const enabled = (value: string) => /^(1|yes|true|on|enabled)$/i.test(value);
 const nonempty = (value: string) => !!value && !/[\x00-\x1f\x7f]/.test(value);
@@ -38,6 +38,9 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
   return dialog(io, async ask => {
     const id = name ?? await ask('Bot 名（英数字、_、-）', { check: validName });
     const p = locations(root, id);
+    const warning = managementWarning(root, id);
+    if (warning) throw new OperatorError(warning);
+
     const exists = existsSync(safePath(path.join(p.state, 'policy.json')));
     if (setup && !exists) throw new OperatorError('対象の設定がありません。旧構成なら migrate を実行してください。');
     if (!setup && (exists || existsSync(safePath(p.work)) || existsSync(safePath(p.state)) || listBots(root).includes(id))) {
