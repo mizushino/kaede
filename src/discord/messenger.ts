@@ -1,4 +1,4 @@
-import { askDiscordQuestion, canApprove } from './questions.js';
+import { askDiscordQuestion } from './questions.js';
 import { Client, ActivityType, TextChannel, ThreadChannel, AttachmentBuilder } from 'discord.js';
 import { attachmentBytes } from '../security/attachments.js';
 import path from 'path';
@@ -100,57 +100,19 @@ export class DiscordMessenger extends Messenger {
     } catch { /* ignore */ }
   }
 
+  private questionTarget() {
+    return this.activeRequest ?? { channelId: this.channelId, requesterId: this.requesterId };
+  }
+
   async requestApproval(prompt: string, timeoutMs: number): Promise<boolean> {
-    const channel = await this.client.channels.fetch(this.channelId);
-    if (!channel || !(channel instanceof TextChannel || channel instanceof ThreadChannel)) {
-      throw new Error('Channel not found');
-    }
-
-    const msg = await channel.send(prompt);
-    await msg.react('✅');
-    await msg.react('❌');
-
-    const botId = this.client.user?.id;
-
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const collector = msg.createReactionCollector({
-        filter: (reaction, user) => {
-          if (user.bot || user.id === botId) return false;
-          if (!canApprove(user.id)) return false;
-          return reaction.emoji.name === '✅' || reaction.emoji.name === '❌';
-        },
-        max: 1,
-        time: timeoutMs,
-      });
-
-      const finalize = (approved: boolean, suffix: string) => {
-        if (settled) return;
-        settled = true;
-        collector.stop('settled');
-        void msg.reactions.removeAll().catch(() => {});
-        void msg.edit(prompt + suffix).catch(() => {});
-        resolve(approved);
-      };
-
-      collector.on('collect', (reaction) => {
-        const approved = reaction.emoji.name === '✅';
-        finalize(approved, approved ? '\n**→ ✅ 許可されました**' : '\n**→ ❌ 拒否されました**');
-      });
-
-      collector.on('end', (collected) => {
-        if (settled) return;
-        if (collected.size === 0) {
-          finalize(false, '\n**→ ⏰ タイムアウト（拒否扱い）**');
-        }
-      });
-    });
+    const result = await askDiscordQuestion(this.client, this.questionTarget(), { question: prompt },
+      { mode: 'confirm', timeoutMs, pause: this.pauseForInput });
+    return result.answer === '✅';
   }
 
   async requestUserInput(question: string, choices?: string[], allowFreeform?: boolean, mode?: 'approval') {
-    const { answer, wasFreeform } = await askDiscordQuestion(this.client, {
-      channelId: this.channelId, requesterId: this.requesterId, mode,
-    }, { question, options: choices?.map(label => ({ label })), allowFreeform });
+    const { answer, wasFreeform } = await askDiscordQuestion(this.client, this.questionTarget(),
+      { question, options: choices?.map(label => ({ label })), allowFreeform }, { mode, pause: this.pauseForInput });
     return { answer, wasFreeform };
   }
 }

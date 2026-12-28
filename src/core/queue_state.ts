@@ -5,6 +5,13 @@ import type { QueuedMessage } from './messages.js';
 type Reply = { channelId: string; content?: string; messageId?: string; imagePath?: string };
 
 export interface ActiveRequest {
+  signal?: AbortSignal;
+  deferred?: boolean;
+  questionAsked?: boolean;
+  toolStarted?: boolean;
+  sendFailed?: boolean;
+  partialSend?: boolean;
+  delivery?: { count: number; finished: PromiseWithResolvers<void> };
   channelId: string;
   requesterId?: string;
   model: string;

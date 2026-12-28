@@ -268,21 +268,19 @@ export class CopilotAgent extends BaseAgent {
 			return 'done';
 		} catch (err) {
 			const msg = (err as Error).message || '';
-			if (this.request?.meter.sent) {
-				logger.log(`[${this.activeModel}] Processing complete`);
-				return 'done';
-			}
+			const request = this.request!;
+			if (request.signal?.aborted) return 'fatal';
+			if (request.delivery || request.meter.sent || request.deferred || request.sendFailed) return 'done';
 			logger.log(`[${this.activeModel}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
-			const action = await this.provider.handleSendError(err as Error);
-			if (action === 'stop') return 'fatal';
-			if (this.shouldRetry(action, attempt)) return 'retry';
-			if (action === 'connection') {
-				logger.error(`[${this.activeModel}] Connection failed after ${this.maxRetries} retries, message dropped`);
+			if (request.toolStarted || request.questionAsked) {
+				await this.messenger.sendError('処理が中断されました。操作の重複を避けるため再実行していません。');
 				return 'fatal';
 			}
+			const action = await this.provider.handleSendError(err as Error);
+			if (this.shouldRetry(action, attempt)) return 'retry';
 
 			logger.error(`[${this.activeModel}] Error:`, err);
-			await this.messenger.sendError(msg);
+			await this.messenger.sendError('Copilot の応答を取得できませんでした。');
 			return 'fatal';
 		}
 	}

@@ -11,7 +11,7 @@ import { asJsonObject, BaseProvider } from './provider.js';
 import type { ContextUsageInfo, ProviderContext, ProviderOptions, ReasoningEffort as BaseReasoningEffort } from './provider.js';
 
 export type ReasoningEffort = BaseReasoningEffort;
-export type CopilotSendErrorAction = 'retry' | 'stop' | 'connection' | 'fail';
+export type CopilotSendErrorAction = 'retry' | 'connection' | 'fail';
 
 const USER_RESPONSE_TIMEOUT = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
 export const DEFAULT_REASONING_EFFORT = (process.env.AGENT_REASONING_EFFORT || '') as ReasoningEffort | '';
@@ -46,8 +46,7 @@ export class CopilotCodeProvider extends BaseProvider {
 	readonly name = 'copilot';
 
 	private currentSession: CopilotSession | null = null;
-	private readonly sendMessageToolCalls = new Set<string>();
-	private lastSendMessageCompletedAt = 0;
+	private cancelTurn?: () => void;
 	private lastUsageInfo: {
 		currentTokens: number;
 		tokenLimit: number;
@@ -101,75 +100,69 @@ export class CopilotCodeProvider extends BaseProvider {
 	}
 
 	private async sendAndWaitForDiscordReply(session: CopilotSession, options: MessageOptions, timeoutMs = 60_000): Promise<void> {
-		let timeoutId: ReturnType<typeof setTimeout> | undefined;
-		let unsubscribe: (() => void) | undefined;
+		const { messenger } = this.context;
+		const request = messenger.activeRequest;
+		const signal = request?.signal;
+		signal?.throwIfAborted();
 
-		const waitForCompletion = new Promise<void>((resolve, reject) => {
-			const finish = (fn: () => void) => {
-				if (timeoutId) clearTimeout(timeoutId);
-				unsubscribe?.();
-				fn();
-			};
-
-			timeoutId = setTimeout(() => {
-				finish(() => reject(new Error(`Timeout after ${timeoutMs}ms waiting for session.idle`)));
-			}, timeoutMs);
-
-			unsubscribe = session.on((event: SessionEvent) => {
-				if (event.type === 'tool.execution_start') {
-					const data = event.data;
-					if (data.toolName === 'send_message') {
-						this.sendMessageToolCalls.add(data.toolCallId);
-					}
-					return;
-				}
-
-				if (event.type === 'tool.execution_complete') {
-					const data = event.data;
-					if (!data.success) this.context.messenger.onToolFailure?.();
-					if (this.sendMessageToolCalls.delete(data.toolCallId)) {
-						this.lastSendMessageCompletedAt = Date.now();
-						finish(resolve);
-					}
-					return;
-				}
-
-				if (event.type === 'session.idle') {
-					finish(resolve);
-					return;
-				}
-
-				if (event.type === 'session.error') {
-					if (this.isPostSendMessageQueryError(event.data?.message)) {
-						finish(resolve);
-						return;
-					}
-					const error = new Error(event.data.message);
-					error.stack = event.data.stack;
-					finish(() => reject(error));
-				}
-			});
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		let remaining = timeoutMs;
+		let started = 0;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let waiting = 0;
+		let ended = false;
+		const interrupt = (reason: string) => {
+			if (!this.cancelTurn) return;
+			this.cancelTurn = undefined;
+			reject(new Error(reason));
+			void session.abort().catch(() => {});
+			this.disconnectCurrentSession();
+		};
+		const cancel = () => interrupt('Discord request cancelled');
+		const startTimer = () => {
+			started = Date.now();
+			timer = setTimeout(() => interrupt('Timeout waiting for Copilot session.idle'), remaining);
+		};
+		const unsubscribe = session.on((event: SessionEvent) => {
+			if (event.type === 'tool.execution_start' && request) request.toolStarted = true;
+			if (event.type === 'tool.execution_complete' && !event.data.success) messenger.onToolFailure?.();
+			// send_message may fail, defer, or be one of several tool calls.
+			// Only the Discord adapter knows which messages were delivered.
+			if (event.type === 'session.idle') resolve();
+			if (event.type === 'session.error') reject(new Error(event.data.message));
 		});
 
+		// A question has its own Discord timeout. Overlapping questions must
+		// neither consume inference time nor grant another full minute each.
+		messenger.pauseForInput = () => {
+			if (ended) return () => {};
+			if (++waiting === 1) {
+				clearTimeout(timer);
+				remaining = Math.max(0, remaining - (Date.now() - started));
+			}
+			return () => {
+				if (!ended && --waiting === 0) startTimer();
+			};
+		};
+		this.cancelTurn = cancel;
+		signal?.addEventListener('abort', cancel, { once: true });
+		startTimer();
 		try {
-			await session.send(options);
-			await waitForCompletion;
-		} catch (error) {
-			if (this.isPostSendMessageQueryError((error as Error).message)) return;
-			throw error;
+			// The send RPC itself can stall. Its response is not a delivery receipt.
+			void session.send(options).catch(reject);
+			await promise;
 		} finally {
-			if (timeoutId) clearTimeout(timeoutId);
-			unsubscribe?.();
+			ended = true;
+			clearTimeout(timer);
+			unsubscribe();
+			this.cancelTurn = undefined;
+			messenger.pauseForInput = undefined;
+			signal?.removeEventListener('abort', cancel);
 		}
 	}
 
 	async handleSendError(error: Error): Promise<CopilotSendErrorAction> {
 		const message = error.message || '';
-
-		if (message.includes('Timeout') && message.includes('session.idle')) {
-			logger.log(`[${this.context.getModel()}] Session expired after timeout, ending normally`);
-			return 'stop';
-		}
 
 		if (message.includes('No tool output found for function call')) {
 			logger.log(`[${this.context.getModel()}] Discarding corrupted session after interrupted tool call`);
@@ -192,13 +185,8 @@ export class CopilotCodeProvider extends BaseProvider {
 		return 'fail';
 	}
 
-	private isPostSendMessageQueryError(message?: string): boolean {
-		if (!message) return false;
-		if (Date.now() - this.lastSendMessageCompletedAt > 10_000) return false;
-		return message.includes("Cannot read properties of null") || message.includes("Cannot read properties of undefined");
-	}
-
 	dispose(): void {
+		this.cancelTurn?.();
 		this.disconnectCurrentSession();
 		super.dispose();
 	}

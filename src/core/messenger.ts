@@ -1,4 +1,5 @@
 import { logger } from './logger.js';
+import type { ActiveRequest } from './queue_state.js';
 export interface MessageInfo {
   id: string;
   author: string;
@@ -20,6 +21,9 @@ export abstract class Messenger {
   protected _channelId: string;
   /** Discord user for the current request. Never supplied by the model. */
   public requesterId?: string;
+  activeRequest?: ActiveRequest;
+  /** Suspend provider time only while Discord is waiting for a human. */
+  pauseForInput?: () => () => void;
   onToolFailure?: () => void;
 
   constructor(channelId: string) {

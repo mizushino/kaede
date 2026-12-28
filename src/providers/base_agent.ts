@@ -33,6 +33,7 @@ export abstract class BaseAgent implements Agent {
   readonly queue: QueuedMessage[] = [];
 
   protected request?: ActiveRequest;
+  private attemptController?: AbortController;
   private applied?: { model: string; effort?: ReasoningEffort | '' };
   private disposed = false;
   protected get activeModel() { return this.applied?.model ?? this.model; }
@@ -63,7 +64,7 @@ export abstract class BaseAgent implements Agent {
   protected abstract buildPrompt(items: QueuedMessage[]): string;
   /**
    * Execute one send attempt. Return:
-   * - `done`: stop the retry loop with success
+   * - `done`: provider finished, check actual Discord delivery
    * - `retry`: schedule another attempt (loop will sleep then retry)
    * - `fatal`: stop and report the error to the user
    */
@@ -144,12 +145,18 @@ export abstract class BaseAgent implements Agent {
   private async sendMessages(items: QueuedMessage[], turn: Omit<ActiveRequest, 'queue' | 'meter'>): Promise<boolean> {
     const received = items.filter(item => item.message.kind !== 'draft').length;
     for (let attempt = 1; attempt <= this.maxRetries && !this.disposed; attempt++) {
-      this.request = { ...turn, queue: this.queue, meter: this.counter.startRequest(this.logTag(), received) };
+      const controller = this.attemptController = new AbortController();
+      const request: ActiveRequest = {
+        ...turn, queue: this.queue, meter: this.counter.startRequest(this.logTag(), received), signal: controller.signal,
+      };
+      this.messenger.activeRequest = this.request = request;
       try {
         const outcome = await this.attemptSend(items, attempt);
         if (outcome !== 'retry') return outcome === 'done';
       } finally {
-        this.request = undefined;
+        controller.abort();
+        this.attemptController = undefined;
+        this.messenger.activeRequest = this.request = undefined;
       }
       if (attempt < this.maxRetries) await new Promise(r => setTimeout(r, attempt * 2_000));
     }
@@ -158,6 +165,7 @@ export abstract class BaseAgent implements Agent {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.attemptController?.abort();
     this.queue.length = 0;
     this.messenger.dispose();
     await this.provider.dispose();

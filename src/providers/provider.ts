@@ -110,6 +110,13 @@ export abstract class BaseProvider {
 
   constructor(protected readonly context: ProviderContext) {}
 
+  // A provider can report an error after a tool has already had side effects.
+  // Do not replay that request. Only the Discord adapter records delivery.
+  protected markToolStarted() {
+    const request = this.context.messenger.activeRequest;
+    if (request) request.toolStarted = true;
+  }
+
   protected getIcon(): string {
     return '🤖';
   }
@@ -185,6 +192,7 @@ export abstract class BaseProvider {
     schema: ElicitationSchema,
     timeoutMs: number,
   ): Promise<ElicitationOutcome> {
+    const signal = this.context.messenger.activeRequest?.signal;
     const fields = schema.properties ?? {};
     const required = new Set(schema.required ?? []);
     const fieldNames = Object.keys(fields);
@@ -198,6 +206,7 @@ export abstract class BaseProvider {
     const content: Record<string, string | number | boolean> = {};
 
     for (const fieldName of fieldNames) {
+      if (signal?.aborted) return { action: 'cancel' };
       const field = fields[fieldName];
       const title = field.title ?? fieldName;
       const description = field.description ? `\n${field.description}` : '';
@@ -238,7 +247,7 @@ export abstract class BaseProvider {
       }
     }
 
-    return { action: 'accept', content };
+    return signal?.aborted ? { action: 'cancel' } : { action: 'accept', content };
   }
 
   abstract sendPrompt(prompt: string, options?: ProviderOptions): Promise<void>;

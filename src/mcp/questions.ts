@@ -30,7 +30,7 @@ export async function askUser(discord: Client, args: unknown, sessionKey: string
   const responses = [];
   for (const question of parsed.questions) {
     const result = await askDiscordQuestion(discord, target, question);
-    if (activeRequest(sessionKey) !== target) throw new Error('Discord request ended');
+    if (result.cancelled || activeRequest(sessionKey) !== target) throw new Error('Discord request ended');
     responses.push({ header: question.header, question: question.question, ...result });
     if (result.timedOut) break;
   }

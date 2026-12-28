@@ -3,6 +3,8 @@ import { once, EventEmitter } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { type Client, type Message, MessageType, TextChannel } from 'discord.js';
+import type { CopilotSession } from '@github/copilot-sdk';
+import { CopilotCodeProvider, type CopilotProviderContext } from '../src/providers/copilot.js';
 import { bindMcpQueue } from '../src/core/queue_state.js';
 import { type MessageContext, receive } from '../src/discord/messages.js';
 import { DiscordMessenger } from '../src/discord/messenger.js';
@@ -131,5 +133,109 @@ test('questions are removed on timeout', async t => {
   const request = messenger.requestUserInput('質問');
   const id = await ready;
   assert.deepEqual(await request, { answer: '', wasFreeform: true });
+  assert.equal(consumeQuestionReply(reply(id, 'late')), false);
+});
+
+function copilotTurn(t: TestContext) {
+  const chat = fixture(t);
+  process.env.USER_RESPONSE_TIMEOUT_MS = '300000';
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1 });
+  const controller = new AbortController();
+  const { messenger } = chat;
+  messenger.activeRequest = {
+    requesterId: messenger.requesterId, channelId: messenger.channelId, signal: controller.signal,
+    meter: { sent: 0, sentMessages() {} }, queue: [], model: 'test',
+  };
+  const provider = new CopilotCodeProvider({ messenger } as unknown as CopilotProviderContext);
+  const events = new EventEmitter();
+  const abort = t.mock.fn(async () => {});
+  const session = {
+    async send() { return 'sent'; },
+    on(callback: () => void) {
+      events.on('sdk', callback);
+      return () => events.off('sdk', callback);
+    },
+    abort,
+  } as unknown as CopilotSession;
+  const turn = provider['sendAndWaitForDiscordReply'](session, { prompt: 'test' });
+  return { ...chat, events, abort, controller, turn };
+}
+
+test('Copilot suspends only the time spent waiting for input, including overlapping manual approvals', async t => {
+  const { messenger, prompt, react, abort, turn } = copilotTurn(t);
+  const rejected = assert.rejects(turn, /Timeout/);
+  t.mock.timers.tick(20_000);
+  const question = prompt();
+  const input = messenger.requestUserInput('選んでください');
+  const id = await question;
+  t.mock.timers.tick(90_000);
+  const permission = prompt();
+  const approval = messenger.requestApproval('許可しますか', 300_000);
+  await permission;
+  assert.ok(consumeQuestionReply(reply(id, '回答')));
+  assert.equal((await input).answer, '回答');
+  t.mock.timers.tick(90_000);
+  react('101', '❌');
+  react('999', '✅');
+  assert.equal(await approval, true);
+  assert.equal(messenger.activeRequest?.questionAsked, true);
+  t.mock.timers.tick(39_999);
+  assert.equal(abort.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  await rejected;
+  assert.equal(abort.mock.callCount(), 1);
+  assert.equal(messenger.pauseForInput, undefined);
+});
+
+test('cancelling a Copilot turn also closes pending questions and denies manual approvals', async t => {
+  const { messenger, prompt, react, abort, controller, turn } = copilotTurn(t);
+  const question = prompt();
+  const input = messenger.requestUserInput('質問');
+  const id = await question;
+  const permission = prompt();
+  const approval = messenger.requestApproval('許可しますか', 300_000);
+  await permission;
+  const rejected = assert.rejects(turn, /cancelled/);
+  controller.abort();
+  await rejected;
+  react('999', '✅');
+  assert.equal(await approval, false);
+  assert.equal((await input).answer, '');
+  assert.equal(consumeQuestionReply(reply(id, 'late')), false);
+  t.mock.timers.tick(400_000);
+  assert.equal(abort.mock.callCount(), 1);
+  assert.equal(messenger.pauseForInput, undefined);
+});
+
+test('failed Copilot sends do not complete the turn or masquerade as delivery', async t => {
+  const { messenger, events, turn } = copilotTurn(t);
+  const failure = messenger.onToolFailure = t.mock.fn(() => {});
+  events.emit('sdk', { type: 'tool.execution_start', data: { toolName: 'send_message', toolCallId: '1' } });
+  events.emit('sdk', { type: 'tool.execution_complete', data: { toolCallId: '1', success: false } });
+  await setImmediate();
+  assert.equal(failure.mock.callCount(), 1);
+  assert.equal(messenger.activeRequest?.toolStarted, true);
+  assert.equal(events.listenerCount('sdk'), 1);
+  assert.equal(messenger.activeRequest?.meter.sent, 0);
+  const rejected = assert.rejects(turn, /Cannot read/);
+  events.emit('sdk', { type: 'session.error', data: { message: 'Cannot read properties of null' } });
+  await rejected;
+  assert.equal(events.listenerCount('sdk'), 0);
+});
+
+test('an unanswered MCP question is closed on session abort before asking another', async t => {
+  const { client, prompt } = fixture(t);
+  const controller = new AbortController();
+  t.after(bindMcpQueue('ask', {
+    channelId: '100', requesterId: '101', model: 'test', queue: [], signal: controller.signal,
+    meter: { sent: 0, sentMessages() {} },
+  }));
+  const ready = prompt();
+  const result = askUser(client, {
+    channelId: '100', questions: [{ question: 'first' }, { question: 'next' }],
+  }, 'ask');
+  const id = await ready;
+  controller.abort();
+  await assert.rejects(result, /request ended/);
   assert.equal(consumeQuestionReply(reply(id, 'late')), false);
 });
