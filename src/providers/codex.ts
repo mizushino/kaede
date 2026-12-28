@@ -1,3 +1,4 @@
+import { discordMcp } from '../mcp/bridge.js';
 import { existsSync, readFileSync } from 'fs';
 import fs from 'fs/promises';
 import path from 'path';
@@ -266,24 +267,9 @@ export class CodexCodeProvider extends BaseProvider {
   }
 
   private buildCodexConfig(): NonNullable<CodexOptions['config']> {
-    const agent = process.env.AGENT || process.env.AGENT_NAME || '';
-    const repoRoot = path.resolve(process.cwd());
-    const mcpEnv: Record<string, string> = {
-      KAEDE_SESSION_KEY: this.context.sessionKey,
-      TEMPORARY_DIR: getConfiguredTemporaryDir(),
-    };
-    if (agent) mcpEnv.AGENT = agent;
-    if (process.env.PATH) mcpEnv.PATH = process.env.PATH;
-    if (process.env.HOME) mcpEnv.HOME = process.env.HOME;
-
     const config: NonNullable<CodexOptions['config']> = {
       mcp_servers: {
-        discord: {
-          command: 'npm',
-          args: ['run', '--silent', '--prefix', repoRoot, 'mcp'],
-          env: mcpEnv,
-          default_tools_approval_mode: 'approve',
-        },
+        discord: { ...discordMcp(this.context.sessionKey), default_tools_approval_mode: 'approve' },
       },
     };
 

@@ -1,3 +1,6 @@
+import { serveTools } from '../mcp/bridge.js';
+import { createTools } from '../mcp/tools.js';
+import { FunctionService } from '../core/function_service.js';
 import { studyHint } from '../core/growth/practice.js';
 import {
   Client,
@@ -27,6 +30,7 @@ const ENV_SWITCH_IGNORE_PREFIXES = ['example', 'defaults'];
 
 export class DiscordBot extends Bot {
   readonly discord: Client;
+  private closeBridge?: () => void;
   private promptLoader: PromptLoader;
   private responseFilter: ResponseFilter;
 
@@ -854,6 +858,9 @@ export class DiscordBot extends Bot {
     try {
       // Surfaces missing-SDK errors early and warms shared resources
       // (e.g. the Copilot client) before the bot accepts traffic.
+      if (this.providerType !== 'copilot') {
+        this.closeBridge = await serveTools(createTools(this.discord, this.scheduler, new FunctionService(this.functionsDir)));
+      }
       await this.warmupProvider();
       await this.discord.login(token);
       this.scheduler.restore();
@@ -865,6 +872,7 @@ export class DiscordBot extends Bot {
   }
 
   async shutdown(): Promise<void> {
+    this.closeBridge?.();
     const token = process.env.DISCORD_BOT_TOKEN;
     if (token && this.discord.user) {
       try {

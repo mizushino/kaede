@@ -1,3 +1,4 @@
+import { forgetTools } from '../mcp/bridge.js';
 import path from 'path';
 import type { Messenger } from '../core/messenger.js';
 import type { QueuedMessage } from '../core/messages.js';
@@ -125,6 +126,7 @@ export class McpAgent extends BaseAgent {
   }
 
   async dispose(): Promise<void> {
+    forgetTools(this.sessionKey);
     await this.syncPendingQueueSnapshot();
     this.messenger.dispose();
     await this.provider.dispose();

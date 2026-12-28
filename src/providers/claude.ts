@@ -1,3 +1,4 @@
+import { discordMcp } from '../mcp/bridge.js';
 import { workspacePath } from '../core/workspace_paths.js';
 import { createHash } from 'crypto';
 import { existsSync } from 'fs';
@@ -9,7 +10,6 @@ import type { ContextUsageInfo, ElicitationSchema, ProviderOptions } from './pro
 import { logger } from '../core/logger.js';
 import { PromptQueue } from '../core/prompt_queue.js';
 import { getClaudeDiscordAllowedTools } from '../core/tool_contract.js';
-import { getConfiguredTemporaryDir } from '../core/temporary_dir.js';
 
 const require_ = createRequire(import.meta.url);
 
@@ -627,20 +627,7 @@ export class ClaudeCodeProvider extends BaseProvider {
   }
 
   private getMcpServers(): NonNullable<Options['mcpServers']> {
-    const agent = process.env.AGENT || process.env.AGENT_NAME;
-
-    return {
-      discord: {
-        command: 'npm',
-        args: ['run', '--silent', '--prefix', process.cwd(), 'mcp'],
-        env: {
-          ...(agent ? { AGENT: agent } : {}),
-          KAEDE_SESSION_KEY: this.context.sessionKey,
-          TEMPORARY_DIR: getConfiguredTemporaryDir(),
-        },
-        alwaysLoad: true,
-      },
-    };
+    return { discord: { ...discordMcp(this.context.sessionKey), alwaysLoad: true } };
   }
 
   private getAllowedTools(): string[] {

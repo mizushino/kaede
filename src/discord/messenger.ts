@@ -1,5 +1,5 @@
 import { Client, ActivityType, TextChannel, ThreadChannel, AttachmentBuilder, Message } from 'discord.js';
-import fs from 'fs/promises';
+import { attachmentBytes } from '../security/attachments.js';
 import path from 'path';
 import { Messenger } from '../core/messenger.js';
 import type { MessageInfo, ChannelInfo } from '../core/messenger.js';
@@ -21,7 +21,7 @@ export class DiscordMessenger extends Messenger {
 
     const files: AttachmentBuilder[] = [];
     if (imagePath) {
-      const fileData = await fs.readFile(imagePath);
+      const fileData = await attachmentBytes(imagePath);
       files.push(new AttachmentBuilder(fileData, { name: path.basename(imagePath) }));
     }
 

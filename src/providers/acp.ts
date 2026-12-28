@@ -1,3 +1,4 @@
+import { discordMcp } from '../mcp/bridge.js';
 import { trackAcpChild, untrackAcpChild, killProcessGroup } from './acp_children.js';
 export { killAllAcpChildren } from './acp_children.js';
 import { workspacePath } from '../core/workspace_paths.js';
@@ -116,22 +117,8 @@ function detectToolNameFromPayload(value: unknown, depth = 0): string | null {
 }
 
 function buildDiscordMcpServer(sessionKey: string): acp.McpServerStdio {
-  const repoRoot = path.resolve(process.cwd());
-  const agent = process.env.AGENT || process.env.AGENT_NAME || '';
-  const env: acp.EnvVariable[] = [
-    { name: 'KAEDE_SESSION_KEY', value: sessionKey },
-    { name: 'TEMPORARY_DIR', value: getConfiguredTemporaryDir() },
-  ];
-  if (agent) env.push({ name: 'AGENT', value: agent });
-  if (process.env.PATH) env.push({ name: 'PATH', value: process.env.PATH });
-  if (process.env.HOME) env.push({ name: 'HOME', value: process.env.HOME });
-
-  return {
-    name: 'discord',
-    command: 'npm',
-    args: ['run', '--silent', '--prefix', repoRoot, 'mcp'],
-    env,
-  };
+  const { command, args, env } = discordMcp(sessionKey);
+  return { name: 'discord', command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) };
 }
 
 function getSessionStateFilePath(subdir: string, sessionKey: string): string {
