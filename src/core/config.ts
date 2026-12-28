@@ -75,6 +75,10 @@ export function listBots(root = process.cwd()): string[] {
   return [...names].sort();
 }
 
+export function systemEnvironment(base: NodeJS.ProcessEnv) {
+  return Object.fromEntries(Object.entries(base).filter(([k]) => /^(PATH|USER|LANG|LC_.*|TZ|HOME|SHELL|TERM|NODE_ENV|pm_id|pm_err_log_path|NO_COLOR|FORCE_COLOR)$/.test(k)));
+}
+
 export function resolveBotEnv(agent = '', base: NodeJS.ProcessEnv = process.env, root = process.cwd()): NodeJS.ProcessEnv {
   if (agent && !/^[\w-]+$/.test(agent)) throw new Error('Invalid AGENT');
   const state = path.join('.kaede', agent);
@@ -84,9 +88,8 @@ export function resolveBotEnv(agent = '', base: NodeJS.ProcessEnv = process.env,
     const credentials = parseEnv(read(root, path.join(state, '.env')) ?? '');
     if (Object.keys(credentials).some(k => !isSecretKey(k))) throw new Error('Invalid key in bot credentials');
     // A supervised restart must not inherit another bot's credentials or settings.
-    const system = Object.fromEntries(Object.entries(base).filter(([k]) => /^(PATH|USER|LANG|LC_.*|TZ|HOME|SHELL|TERM|NODE_ENV|pm_id|pm_err_log_path|NO_COLOR|FORCE_COLOR)$/.test(k)));
     return {
-      ...system, ...validatePolicy(JSON.parse(policy)), ...credentials,
+      ...systemEnvironment(base), ...validatePolicy(JSON.parse(policy)), ...credentials,
       AGENT: agent, AGENT_NAME: agent, KAEDE_MANAGED: '1',
       WORKSPACE_DIR: path.resolve(root, 'workspace', agent), CONFIG_DIR: path.resolve(root, state),
       TEMPORARY_DIR: path.resolve(root, state, 'tmp'),
@@ -112,11 +115,20 @@ export function botPaths(env: NodeJS.ProcessEnv, root = process.cwd()) {
   };
 }
 
+// Managed storage locations are fixed. Do not open another bot's credentials
+// or parse its policy just to check for overlapping paths.
+function registeredPaths(id: string, root = process.cwd()) {
+  if (id && fs.existsSync(path.join(root, '.kaede', id, 'policy.json'))) {
+    return botPaths({ AGENT_NAME: id, WORKSPACE_DIR: path.join('workspace', id) }, root);
+  }
+  return botPaths(resolveBotEnv(id, {}, root), root);
+}
+
 export function assertAvailableWorkspace(dir: string, excludeAgent?: string, root = process.cwd(), state = false) {
   const target = storageRoot(path.resolve(root, dir), state);
   for (const id of listBots(root)) {
     if (id === excludeAgent) continue;
-    const paths = botPaths(resolveBotEnv(id, {}, root), root);
+    const paths = registeredPaths(id, root);
     if (Object.values(paths).some(other => overlaps(target, other))) {
       throw new Error('Bot directory overlaps ' + (id || '.env') + '. Choose separate directories before continuing.');
     }
@@ -149,7 +161,7 @@ export function loadBotEnvironment() {
   if (names.length) {
     for (const other of names) {
       if (other === id) continue;
-      const peer = botPaths(resolveBotEnv(other, {}));
+      const peer = registeredPaths(other);
       if ([paths.workspace, paths.temp, paths.config].some(dir =>
         Object.values(peer).some(p => overlaps(dir, p)))) {
         throw new Error('Bot directories overlap. Check WORKSPACE_DIR, CONFIG_DIR and TEMPORARY_DIR for ' + (other || '.env'));
