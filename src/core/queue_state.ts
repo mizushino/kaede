@@ -1,6 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
-import { getConfiguredTemporaryDir } from './temporary_dir.js';
+import { botPaths } from './config.js';
 
 export type PendingQueueMessage = {
   id: string;
@@ -43,7 +43,7 @@ export function buildDeferredReplyMarker(reply: {
   ].join('\n');
 }
 
-const DEFAULT_TEMPORARY_DIR = path.resolve(getConfiguredTemporaryDir());
+const DEFAULT_TEMPORARY_DIR = botPaths(process.env).temp;
 const SNAPSHOT_DIRNAME = 'pending-queues';
 const DEFERRED_REPLY_DIRNAME = 'deferred-replies';
 

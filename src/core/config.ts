@@ -45,6 +45,15 @@ export function validatePolicy(input: unknown): Record<string, string> {
   if (data.AGENT_PROVIDER) z.enum(providers).parse(data.AGENT_PROVIDER);
   if (data.RESPONSE_MODE) z.enum(['mention', 'keyword', 'all', 'off']).parse(data.RESPONSE_MODE);
   if (data.SESSION_SCOPE) z.enum(['channel', 'server']).parse(data.SESSION_SCOPE);
+  if (data.GROWTH_EVALUATION) z.enum(['smallest', 'speed']).parse(data.GROWTH_EVALUATION);
+  for (const [key, max] of Object.entries({
+    GROWTH_MAX_RUNTIME_MINUTES: 1440, GROWTH_MAX_RETRIES: 5, GROWTH_CANDIDATES: 5,
+    GROWTH_ROLLBACK_DROP_PERCENT: 100, GROWTH_STALE_DAYS: 3650, GROWTH_OUTPUT_RESERVE: 1_000_000,
+    GROWTH_MAX_AI_CALLS: 1e9, GROWTH_MAX_EXPERIMENTS: 1e9, GROWTH_MAX_TOKENS: 1e9,
+    GROWTH_MAX_INPUT_BYTES: 1e9, GROWTH_MAX_COMMITS_PER_DAY: 1e9, GROWTH_ROLLBACK_MIN_SAMPLES: 1e9,
+  })) {
+    if (data[key] && (!/^\d+$/.test(data[key]) || Number(data[key]) > max)) throw new Error('Invalid ' + key);
+  }
   if (data.ACP_STATE_SUBDIR && !botId.test(data.ACP_STATE_SUBDIR)) throw new Error('Invalid ACP_STATE_SUBDIR');
   for (const key of ['BOT_ADMIN_IDS', 'GROWTH_ADMIN_IDS']) {
     if (data[key] && data[key].split(',').some(id => !/^\d{1,20}$/.test(id.trim()))) throw new Error('Invalid ' + key);
@@ -107,6 +116,7 @@ export function overlaps(a: string, b: string) {
 
 export function botPaths(env: NodeJS.ProcessEnv, root = process.cwd()) {
   const name = env.AGENT_NAME || 'agent';
+  if (!/^[\w-]+$/.test(name)) throw new Error('Invalid AGENT_NAME');
   const state = path.join('.kaede', name);
   return {
     workspace: path.resolve(root, env.WORKSPACE_DIR || 'workspace'),
@@ -155,7 +165,9 @@ export function runtimeConfig(env = process.env) {
 /** Resolve once in the launcher. SDKs and embedded MCP tools use the same selection. */
 export function loadBotEnvironment() {
   const id = process.env.AGENT?.trim() || '';
-  const env = resolveBotEnv(id);
+  let env: NodeJS.ProcessEnv;
+  try { env = resolveBotEnv(id); }
+  catch { throw new Error('Invalid bot settings. Check the bot name, policy and credentials.'); }
   const paths = runtimeConfig(env);
   const names = listBots();
   if (names.length) {

@@ -21,9 +21,9 @@ import {
 import { BaseProvider, asJsonObject } from './provider.js';
 import type { JsonObject, ProviderContext, ProviderOptions, ReasoningEffort } from './provider.js';
 import { logger } from '../core/logger.js';
-import { getConfiguredTemporaryDir } from '../core/temporary_dir.js';
+import { botPaths } from '../core/config.js';
 
-const DEFAULT_TEMPORARY_DIR = path.resolve(getConfiguredTemporaryDir());
+const DEFAULT_TEMPORARY_DIR = botPaths(process.env).temp;
 const THREAD_STATE_DIRNAME = 'codex-threads';
 
 export function codexAuthOptions(env = process.env, growthDir?: string): CodexOptions {

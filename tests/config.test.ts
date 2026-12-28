@@ -31,6 +31,11 @@ test('legacy selection is independent of AGENT_NAME; managed names own policy, c
   assert.equal(env.DISCORD_BOT_TOKEN, 'test-only');
   assert.equal(runtimeConfig(env).workspace,path.join(root,'workspace','uno'));
   assert.throws(() => resolveBotEnv('../uno', {}, root));
+  assert.throws(() => runtimeConfig({AGENT_NAME:'../peer'}));
+  assert.throws(() => validatePolicy({GROWTH_MAX_AI_CALLS:'-5'}));
+  assert.throws(() => validatePolicy({GROWTH_MAX_RUNTIME_MINUTES:'1441'}));
+  assert.throws(() => validatePolicy({GROWTH_MAX_COMMITS_PER_DAY:'0.5'}));
+  assert.throws(() => validatePolicy({GROWTH_EVALUATION:'other'}));
   assert.throws(() => runtimeConfig({CONFIG_DIR: 'workspace/settings'}));
   assert.throws(() => validatePolicy({WORKSPACE_DIR: 'somewhere'}));
   assert.throws(() => validatePolicy({GITHUB_TOKEN: 'test'}));

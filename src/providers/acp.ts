@@ -12,9 +12,9 @@ import { BaseProvider, asJsonObject, normalizeToolName } from './provider.js';
 import type { ContextUsageInfo, JsonObject, ProviderOptions } from './provider.js';
 import { logger } from '../core/logger.js';
 import { loadPermissionConfig, type PermissionConfig, type PermissionKind } from '../core/permissions.js';
-import { getConfiguredTemporaryDir } from '../core/temporary_dir.js';
+import { botPaths } from '../core/config.js';
 
-const DEFAULT_TEMPORARY_DIR = path.resolve(getConfiguredTemporaryDir());
+const DEFAULT_TEMPORARY_DIR = botPaths(process.env).temp;
 const sessionMethods = acp.methods.agent.session;
 
 export type SessionOpenResponse = acp.NewSessionResponse | acp.LoadSessionResponse;
