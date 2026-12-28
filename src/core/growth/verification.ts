@@ -1,0 +1,169 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { BudgetExceeded, control, retry, timeout } from './control.js';
+import { validateGrowthEdit } from './materials.js';
+import { reviewProposal } from './review.js';
+import { archiveDir } from './maintenance.js';
+import { recordAction, digest, previouslyFailed, remember } from './strategy.js';
+import { validatePath, secrets, writeFile, type Snapshot } from './snapshot.js';
+import type { Edit, Options } from './proposal.js';
+
+const run = promisify(execFile);
+const code = /\.[cm]?[jt]s$/i;
+export type Candidate = { edit: Edit; content: string; fingerprint: string; size: number; ms: number };
+
+export async function checkInContainer(dir: string, regression?: string): Promise<boolean> {
+  if (dir.includes(':')) throw new Error('Invalid mount path');
+  const command = regression ? ['node', '--test', regression] : ['node', '--test'];
+  try {
+    await run('docker', ['run', '--rm', '--pull=never', '--network=none', '--read-only', '--cap-drop=ALL',
+      '--security-opt=no-new-privileges', '--user=65534:65534', '--memory=1g', '--cpus=2', '--pids-limit=128',
+      '--tmpfs=/tmp:rw,size=128m', '--env=HOME=/tmp', '--workdir=/app', '--volume', dir + ':/app:ro',
+      'node:24-bookworm', 'timeout', String(Math.ceil(timeout(120_000)/1000)), ...command], { timeout: timeout(140_000), signal: control()?.guard?.signal });
+    return true;
+  } catch (err) {
+    if (err instanceof BudgetExceeded) throw err;
+    // Only a test exit code qualifies as a failing regression test.
+    if ((err as { code?: number }).code === 1) return false;
+    throw new Error('Docker verification unavailable');
+  }
+}
+
+async function prepare(dir: string, snapshot: Snapshot, edit: Edit) {
+  const { sources, modes } = snapshot;
+  const { file, find, replace, test } = edit;
+  const creating = !modes.has(file);
+  await validatePath(dir, file, creating);
+  const original = sources[file];
+  if (file.startsWith(archiveDir) || (creating ? find !== '' : original === undefined || !find || original.split(find).length !== 2)) {
+    throw new Error('Invalid workspace edit');
+  }
+  const content = creating ? replace : original.replace(find, () => replace);
+  if (!content || content === original || /\x00/.test(content) || secrets.test(file + '\n' + content + '\n' + (test ?? ''))) {
+    throw new Error('Invalid workspace content');
+  }
+  reviewProposal(file, content, test);
+  validateGrowthEdit(file, content);
+  if (/\.json$/i.test(file)) JSON.parse(content);
+  if (code.test(file) && !test) throw new Error('Regression test required');
+  return content;
+}
+
+export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], options: Options, env: NodeJS.ProcessEnv) {
+  const { base } = snapshot;
+  const run = control();
+  const task = options.task ?? 'owner';
+  const check = options.check ?? checkInContainer;
+  const candidates: Candidate[] = [];
+  const seen = new Set<string>();
+  let failure: unknown = new Error('No new candidate');
+  for (const edit of edits) {
+    const fingerprint = digest(JSON.stringify([edit.file, edit.find, edit.replace]));
+    if (seen.has(fingerprint) || previouslyFailed(base, fingerprint)) continue;
+    seen.add(fingerprint);
+    recordAction(fingerprint, edit.action ?? (edit.file.endsWith('.md') ? 'docs' : edit.find ? 'fix' : 'feature'));
+    try {
+      const content = await prepare(dir, snapshot, edit);
+      if (options.project?.tool && (!/^functions\/[a-zA-Z][\w-]*\.ts$/.test(edit.file) || edit.find ||
+          !/export\s+function\s+createTools\s*\(/.test(content) || !/handler/.test(edit.test ?? ''))) {
+        throw new Error('Invalid tool proposal');
+      }
+      const size = Buffer.byteLength(edit.find) + Buffer.byteLength(edit.replace);
+      candidates.push({ edit, content, fingerprint, size, ms: 0 });
+    } catch (err) {
+      failure = err;
+      remember(base, fingerprint, task, 'invalid');
+    }
+  }
+  if (!candidates.length) throw failure;
+  // Every alternative must solve the same problem under the same tests.
+  if (new Set(candidates.map(c => c.edit.file)).size !== 1) throw new Error('Expected alternatives for one file');
+  run?.charge({ experiments: candidates.length });
+  const tests = new Map<string, string>();
+  for (const text of new Set(candidates.map(c => c.edit.test))) {
+    if (!text) continue;
+    const regression = 'tests/learned-' + randomUUID() + '.test.ts';
+    await validatePath(dir, regression, true);
+    tests.set(regression, text);
+  }
+  if (options.project?.tool) {
+    // Add a contract test independent of the model's own examples. It runs
+    // in the same isolated environment and is retained with the proposal.
+    const name = 'tests/tool-' + randomUUID() + '.test.ts';
+    await validatePath(dir, name, true);
+    tests.set(name, [
+      "import assert from 'node:assert/strict';",
+      "import { createTools } from '../" + candidates[0].edit.file + "';",
+      'const tools = createTools({});',
+      'assert.ok(Array.isArray(tools) && tools.length > 0);',
+      'assert.equal(new Set(tools.map(t => t.name)).size, tools.length);',
+      'for (const t of tools) {',
+      '  assert.match(t.name, /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/);',
+      "  assert.ok(typeof t.description === 'string' && t.description.trim());",
+      "  assert.equal(t.parameters.type, 'object');",
+      "  assert.equal(typeof t.handler, 'function');",
+      '}',
+    ].join('\n'));
+  }
+  const tmp = await fs.mkdtemp(path.join(dir, '.git', 'growth-check-'));
+  const results: Candidate[] = [];
+  const scores: string[] = [];
+  const evaluate = (cwd: string, test?: string) => retry(() => check(cwd, test));
+  let baselineMs = 0;
+  try {
+    if (tests.size) {
+      if (Object.keys(snapshot.sources).length !== snapshot.modes.size) throw new Error('Incomplete test snapshot');
+      const original = path.join(tmp, 'baseline');
+      await fs.mkdir(original);
+      for (const [file, text] of Object.entries(snapshot.sources)) {
+        if (!file.startsWith(archiveDir)) await writeFile(original, file, text);
+      }
+      const started = performance.now();
+      if (!await evaluate(original)) {
+        remember(base, '', task, 'baseline');
+        throw new Error('Baseline failed');
+      }
+      baselineMs = Math.round(performance.now() - started);
+      for (const [file, text] of tests) {
+        await writeFile(original, file, text);
+        if (await evaluate(original, file)) {
+          for (const c of candidates.filter(c => c.edit.test === text)) remember(base, c.fingerprint, task, 'reproduce');
+          throw new Error('Test does not reproduce failure');
+        }
+      }
+    }
+    for (const [i, c] of candidates.entries()) {
+      const started = performance.now();
+      let passed = 0;
+      if (tests.size) {
+        const work = path.join(tmp, String(i));
+        await fs.cp(path.join(tmp, 'baseline'), work, { recursive: true });
+        await writeFile(work, c.edit.file, c.content);
+        for (const test of tests.keys()) if (await evaluate(work, test)) passed++;
+        if (passed === tests.size && await evaluate(work)) passed++;
+      }
+      c.ms = Math.round(performance.now() - started);
+      const valid = !tests.size || passed === tests.size + 1;
+      const label = tests.size ? passed + '/' + (tests.size + 1) + '・' + c.ms + 'ms' : c.size + 'B';
+      scores.push('案' + (i + 1) + ' ' + label);
+      remember(base, c.fingerprint, task, valid ? 'passed' : 'regression', c.ms);
+      if (valid) results.push(c);
+    }
+  } catch (err) {
+    if (!(err instanceof BudgetExceeded) && (err as Error).message === 'Docker verification unavailable') {
+      remember(base, '', task, 'unavailable');
+    }
+    throw err;
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+  if (!results.length) throw new Error('Candidate failed');
+  const speed = tests.size && env.GROWTH_EVALUATION === 'speed';
+  results.sort((a, b) => speed ? a.ms - b.ms || a.size - b.size : a.size - b.size || a.ms - b.ms);
+  const summary = (winner: Candidate) => (tests.size ? '元のテスト一式 ' + baselineMs + 'ms・' : '') + scores.join('、') +
+    ' → 案' + (candidates.indexOf(winner) + 1) + 'を選択';
+  return { results, tests, summary };
+}
