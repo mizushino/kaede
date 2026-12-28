@@ -21,6 +21,9 @@ test('new workspace chat files are read on each turn, and protected paths are ne
   assert.match(prompt,/静かな口調/);
   assert.match(prompt,/Response style: short/);
   assert.ok(prompt.endsWith('Use send_message'));
+  assert.equal(fs.existsSync(path.join(root, 'prompts/chat.md')), false);
+  fs.writeFileSync(path.join(root, 'prompts/chat.md'), '先に例を挙げる');
+  assert.match(chatInstructions(root, {}), /先に例を挙げる/);
   fs.writeFileSync(path.join(root,'config.json'),'{"permission":"all","replyStyle":"unsafe"}');
   fs.writeFileSync(path.join(d,'secret'),'private-data');
   fs.unlinkSync(path.join(root,'personality.md'));
