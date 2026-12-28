@@ -10,6 +10,7 @@ export function discordInstructions(provider: 'copilot' | 'mcp'): string {
     provider === 'copilot'
       ? 'Use built-in user input for clarification.'
       : 'Use Discord ask_user for clarification. Report missing authentication without starting interactive login.',
+    "Ask only for the missing detail in one short question in the user's language. Skip preambles and avoid mixing languages. Example: どの地域の天気を調べますか？",
   ].join('\n');
 }
 
