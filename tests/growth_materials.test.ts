@@ -207,6 +207,29 @@ test('priority rotates interests between maintenance weeks and never overrides o
   assert.equal(selectedInterest({ ...env, GROWTH_CURIOSITY_ENABLED: '0' }), undefined);
 });
 
+test('equal maintenance tasks rotate across restarts and duplicate interests share the highest priority', async t => {
+  const { env, write } = fixture(t);
+  write('interests.json', { interests: [
+    { topic: ' Ａの確認 ', priority: 1 }, { topic: '質問の長さ', priority: 5 },
+    { topic: 'Aの確認', priority: 9 }, { topic: 'Aの確認', priority: 7 },
+  ] });
+  assert.deepEqual(loadInterests(env), [{ topic: 'Aの確認', priority: 9 }, { topic: '質問の長さ', priority: 5 }]);
+  const now = Date.now();
+  const recent = { completed: 10, success: 10, up: 0, down: 0, corrected: 0, last: now };
+  const chosen = [];
+  for (let i = 0; i < 10; i++) {
+    chosen.push(await withControl(env, async run => {
+      const goal = weeklyGoal(run, env, recent, now + i * week);
+      assert.doesNotMatch(run.get('goal')! + run.get('lastInterest')!, /Aの確認|質問の長さ/);
+      return selectedInterest(env) ?? goal.task;
+    }));
+  }
+  assert.deepEqual(chosen, [
+    'Aの確認', 'simplify', '質問の長さ', 'documentation',
+    'Aの確認', 'coverage', '質問の長さ', 'combine', 'Aの確認', 'simplify',
+  ]);
+});
+
 test('AI reflection receives workspace preferences as input data only and cannot supply approved text', async t => {
   const { env, write } = fixture(t);
   write('interests.json', { interests: [{ topic: '相手に合わせた回答の長さ', priority: 8 }] });

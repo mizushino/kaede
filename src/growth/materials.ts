@@ -92,7 +92,14 @@ export function loadVocabulary(env: NodeJS.ProcessEnv) {
 
 function preferences(env: NodeJS.ProcessEnv) {
   const settings = read(env, 'growth/interests.json', priorities);
-  settings?.interests.sort((a,b) => b.priority - a.priority);
+  if (!settings) return;
+  // Topics are already NFKC-normalized and trimmed by the schema.
+  const unique = new Map<string, number>();
+  for (const { topic, priority } of settings.interests) {
+    unique.set(topic, Math.max(priority, unique.get(topic) ?? 0));
+  }
+  settings.interests = [...unique].map(([topic, priority]) => ({ topic, priority }))
+    .sort((a,b) => b.priority - a.priority);
   return settings;
 }
 

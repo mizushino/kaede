@@ -119,7 +119,11 @@ export function weeklyGoal(run: Control, env: NodeJS.ProcessEnv, o: Outcomes, no
     const settings = owner === digest('') && !current[focus] && curiosityEnabled(env)
       ? loadGrowthPreferences(env) : undefined;
     const explore = settings?.exploration ?? explorationTasks;
-    const leastTried = explore.filter(t => explore.length === 1 || t !== previous?.task)
+    // Rotate ties across interest weeks and restarts, even if no trial ran.
+    const last = run.get('lastExploration') ?? previous?.task;
+    const next = explore.findIndex(t => t === last) + 1;
+    const rotated = [...explore.slice(next), ...explore.slice(0, next)];
+    const leastTried = rotated.filter(t => explore.length === 1 || t !== previous?.task)
       .sort((a,b) => count(a) - count(b))[0];
     // Alternate personal interests and maintenance so neither can starve
     // the other. Rotate the priority-sorted topics without storing any text.
@@ -131,6 +135,7 @@ export function weeklyGoal(run: Control, env: NodeJS.ProcessEnv, o: Outcomes, no
     goal = { start: now, task, focus, baseline: current[focus], owner,
       interest: choice ? digest(choice.topic) : undefined };
     if (goal.interest) run.set('lastInterest', goal.interest);
+    if (task === leastTried) run.set('lastExploration', task);
     run.set('goal', JSON.stringify(goal));
     run.set('objective', targets[task]);
     run.set('review', review);
