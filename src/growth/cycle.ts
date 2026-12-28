@@ -68,12 +68,14 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
     for (const kind of enabled) {
       try {
         const evidence = deliveries.totals[kind];
+        let consumed = true;
         const result = kind === 'source'
-          ? await actions.source(env, evidence, now, impact)
+          ? await actions.source(env, evidence, now, impact, () => { consumed = false; })
           : await actions.issues(env, evidence);
         run.remaining();
         lines.push(result);
-        deliveries.acknowledge(kind);
+        if (consumed) deliveries.acknowledge(kind);
+        else deferred++;
       } catch (error) { postpone(error, kind === 'source' ? 'ワークスペース' : 'Kaede依頼'); }
     }
     try {

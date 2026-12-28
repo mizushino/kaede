@@ -1,4 +1,8 @@
 import { withControl } from '../src/growth/control.js';
+import { growthCycle } from '../src/growth/cycle.js';
+import { GrowthChannels } from '../src/growth/store.js';
+import { loadGrowthConfig } from '../src/growth/runner.js';
+import { practice } from '../src/growth/practice.js';
 import { WorkspaceImpact } from '../src/growth/outcomes.js';
 import { history } from '../src/growth/strategy.js';
 import { automaticRollback, inspectWorkspace } from '../src/growth/source.js';
@@ -230,6 +234,43 @@ test('a known failing patch is not rerun on the same base after restart', async 
   await assert.rejects(attempt(), /No new candidate/);
   assert.equal(check.mock.callCount(), 2);
   assert.equal(head(), old);
+});
+
+test('pending deployment recovery preserves fresh source evidence until a later cycle evaluates it', async t => {
+  const { env, dir, head } = await fixture(t);
+  const config = { ...env, GROWTH_ENABLED: '1', GROWTH_CURIOSITY_ENABLED: '0', GROWTH_SOURCE_ENABLED: '1',
+    GROWTH_ISSUES_ENABLED: '1', GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'mock' };
+  git(dir, 'restore', '--staged', '--worktree', file);
+  await withControl(config, async run => {
+    await evolveSource(config, metrics, { plan: async () => ({ file: 'guide.md', find: '', replace: 'experiment' }) });
+    git(dir, 'merge', '--ff-only', 'growth/child');
+    run.set('pendingSmoke', head());
+    run.set('checked', run.day());
+  });
+  const open = () => new GrowthChannels(env.CONFIG_DIR, '1', async () => null);
+  const store = open().forChannel('2');
+  store.join('3');
+  store.record('3', '1', 'リクエスト')!.failure('tool');
+  const reviewed: number[] = [], issues: number[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const input = JSON.parse(String(init.body)).messages[1].content;
+    reviewed.push(JSON.parse(input).metrics.failures);
+    return Response.json({ choices: [{ message: { content: 'null' } }] });
+  });
+  const cycle = () => growthCycle(config, loadGrowthConfig(config), open(), {
+    source: runWorkspaceCycle,
+    issues: async (_env, e) => { issues.push(e.failures); return 'ok'; },
+    practice,
+  });
+  await fs.writeFile(path.join(dir, 'guide.md'), 'manual edit');
+  assert.match(await cycle(), /自動復元を保留/);
+  git(dir, 'restore', '--worktree', 'guide.md');
+  assert.match(await cycle(), /復元しました/);
+  assert.deepEqual(reviewed, []);
+  await cycle();
+  await cycle();
+  assert.deepEqual(reviewed, [1]);
+  assert.deepEqual(issues, [1, 0, 0, 0]);
 });
 
 test('automatic rollback requires deployed provenance, sample size, deterioration and a clean checkout', async t => {

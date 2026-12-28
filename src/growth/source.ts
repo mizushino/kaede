@@ -91,11 +91,17 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
   return [comparison, 'ワークスペース' + (options.revert ? '取り消し ' : '変更案 ') + sha.slice(0, 12) + status].filter(Boolean).join('\n');
 }
 
-export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Evidence, now = Date.now(), impact = new WorkspaceImpact()) {
+export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Evidence, now = Date.now(),
+  impact = new WorkspaceImpact(), deferEvidence?: () => void) {
   return withControl(env, async run => {
     const goal = weeklyGoal(run, env, impact.recent, now);
     const rollback = await recoverAdoption(env) ?? await automaticRollback(env, impact);
-    if (rollback) return goal.report + '\n' + rollback;
+    if (rollback) {
+      // Recovery uses deployment history only. The new batch has not been
+      // evaluated, even when the rollback itself completed successfully.
+      if (Object.values(evidence).some(Boolean)) deferEvidence?.();
+      return goal.report + '\n' + rollback;
+    }
     let sync = '';
     if (env.GROWTH_PUSH === '1' && run.get('pendingPush')) {
       try {
