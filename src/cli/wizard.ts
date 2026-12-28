@@ -46,6 +46,11 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     const base = setup ? p.work : p.template;
     const { policy, secrets }: { policy: Values; secrets: Values } = setup
       ? readSettings(p.state) : { policy: {}, secrets: {} };
+    const previous = { ...policy };
+    const clearCredentials = (...keys: string[]) => {
+      if (keys.some(key => secrets[key])) io.print('接続先を変更したため、以前の認証情報は引き継ぎません。');
+      for (const key of keys) delete secrets[key];
+    };
     const config = chatSettings.parse(JSON.parse(read(path.join(base, 'config.json'))));
     const oldPersonality = read(path.join(base, 'personality.md'));
     const field = async (key: string, label: string, fallback = '', check?: (value: string) => boolean) =>
@@ -65,6 +70,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     };
 
     const provider = await choose('AGENT_PROVIDER', 'AI プロバイダー', [...providers]);
+    let changed = provider !== (previous.AGENT_PROVIDER || 'copilot');
     const key = ({ copilot: 'GITHUB_TOKEN', claude: 'ANTHROPIC_API_KEY', codex: 'CODEX_API_KEY' } as Values)[provider];
     let byok = false;
     if (key) {
@@ -75,20 +81,40 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       else delete secrets[key];
       byok = auth === 'byok';
       if (byok) {
-        await field('COPILOT_PROVIDER_BASE_URL', '接続先 URL', '', validUrl);
-        await choose('COPILOT_PROVIDER_TYPE', 'API 形式', ['openai', 'azure', 'anthropic']);
+        const url = await field('COPILOT_PROVIDER_BASE_URL', '接続先 URL', '', validUrl);
+        const type = await choose('COPILOT_PROVIDER_TYPE', 'API 形式', ['openai', 'azure', 'anthropic']);
+        if (url !== previous.COPILOT_PROVIDER_BASE_URL || type !== (previous.COPILOT_PROVIDER_TYPE || 'openai')) {
+          clearCredentials('COPILOT_PROVIDER_API_KEY');
+          changed = true;
+        }
         await secret('COPILOT_PROVIDER_API_KEY', 'API キー（任意）', true);
       } else if (copilot) {
+        if (previous.COPILOT_PROVIDER_BASE_URL) changed = true;
         delete policy.COPILOT_PROVIDER_BASE_URL;
         delete policy.COPILOT_PROVIDER_TYPE;
         delete secrets.COPILOT_PROVIDER_API_KEY;
       }
     } else if (provider === 'acp') {
-      await field('ACP_COMMAND', 'ACP CLI の実行ファイル', '', nonempty);
-      await field('ACP_ARGS', '起動引数', '--acp');
+      const command = await field('ACP_COMMAND', 'ACP CLI の実行ファイル', '', nonempty);
+      const args = await field('ACP_ARGS', '起動引数', '--acp');
+      if (command !== previous.ACP_COMMAND || (args || '--acp') !== (previous.ACP_ARGS || '--acp')) {
+        // Any ACP_ENV_* name can carry credentials for the previous executable.
+        clearCredentials(...Object.keys(secrets).filter(k => k.startsWith('ACP_ENV_')));
+        changed = true;
+      }
       await secret('ACP_ENV_API_KEY', 'CLI に渡す API キー（任意）', true);
     } else {
-      await field('ANTIGRAVITY_COMMAND', 'Antigravity CLI の実行ファイル（空で自動検出）');
+      const command = await field('ANTIGRAVITY_COMMAND', 'Antigravity CLI の実行ファイル（空で自動検出）');
+      if (command !== (previous.ANTIGRAVITY_COMMAND || '')) {
+        clearCredentials('GEMINI_API_KEY', 'GOOGLE_API_KEY');
+        changed = true;
+      }
+    }
+    if (changed) {
+      delete policy.AGENT_MODEL;
+      delete policy.AGENT_REASONING_EFFORT;
+      if (provider === 'copilot') delete policy.COPILOT_MODEL;
+      if (!previous.GROWTH_CHAT_URL) delete policy.GROWTH_MODEL;
     }
     await field('AGENT_MODEL', 'モデル名' + (byok ? '' : '（空で既定）'), '', byok ? nonempty : undefined);
     await secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
@@ -109,12 +135,17 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       });
       policy.GROWTH_REFLECT_WITH_AI = ai === 'local' ? '0' : '1';
       if (ai === 'custom') {
-        await field('GROWTH_CHAT_URL', '振り返り先 URL（会話の抜粋を送信）', '', validUrl);
-        await field('GROWTH_MODEL', '専用モデル名', policy.AGENT_MODEL, nonempty);
+        const url = await field('GROWTH_CHAT_URL', '振り返り先 URL（会話の抜粋を送信）', '', validUrl);
+        if (url !== previous.GROWTH_CHAT_URL) {
+          clearCredentials('GROWTH_API_KEY');
+          delete policy.GROWTH_MODEL;
+        }
+        await field('GROWTH_MODEL', '専用モデル名', '', nonempty);
         await secret('GROWTH_API_KEY', '専用 API キー（任意）', true);
       } else {
         delete policy.GROWTH_CHAT_URL;
         delete secrets.GROWTH_API_KEY;
+        if (previous.GROWTH_CHAT_URL) delete policy.GROWTH_MODEL;
         if (ai === 'chat') await field('GROWTH_MODEL', '振り返り用モデル（空で通常会話と同じ）');
       }
       if (curious && ai !== 'local') await toggle('GROWTH_TRAINING_ENABLED', '毎日自主練習する（会話がない日も AI を利用）', true);

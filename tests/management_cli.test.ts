@@ -248,3 +248,86 @@ test('credential rotation and choice of provider cover BYOK, Claude, ACP and Ant
     if (provider === 'copilot') assert.equal(env.COPILOT_PROVIDER_API_KEY, apiKey);
   }
 });
+
+// Enter accepts every suggested value except for the named choices. In
+// particular, secrets from another destination must never be suggested.
+function choose(overrides: Record<string, string>): ConsoleIO {
+  return {
+    ...input(),
+    read: async label => {
+      assert.doesNotMatch(label, /SAMPLE-token|private-test-key/);
+      if (label.startsWith('設定を保存')) return 'y';
+      return Object.entries(overrides).find(([key]) => label.startsWith(key))?.[1] ?? '';
+    },
+  };
+}
+
+test('setup binds the Growth API key and model to the selected endpoint and forgets both on return to chat or local', async t => {
+  const { root, p } = fixture(t);
+  const current = () => resolveBotEnv(p.id, {}, root);
+  const custom = {
+    '振り返り用 AI': 'custom', '振り返り先 URL': 'https://a.invalid/v1/chat/completions',
+    '専用モデル名': 'growth-only', '専用 API キー': apiKey,
+  };
+  await saveWizard(choose({ 'Discord Bot': token, 'モデル名': 'chat-only', '参加者の会話': 'y', ...custom }), root, p.id, false);
+  await saveWizard(choose({}), root, p.id, true);
+  assert.equal(current().GROWTH_API_KEY, apiKey);
+  assert.equal(current().GROWTH_MODEL, 'growth-only');
+
+  await saveWizard(choose({ '振り返り先 URL': 'https://b.invalid/v1/chat/completions', '専用モデル名': 'new' }), root, p.id, true);
+  assert.equal(current().GROWTH_API_KEY, undefined);
+  assert.equal(current().GROWTH_MODEL, 'new');
+  for (const mode of ['chat', 'local']) {
+    await saveWizard(choose(custom), root, p.id, true);
+    await saveWizard(choose({ '振り返り用 AI': mode }), root, p.id, true);
+    const env = current();
+    assert.equal(env.GROWTH_CHAT_URL, undefined);
+    assert.equal(env.GROWTH_API_KEY, undefined);
+    assert.equal(env.GROWTH_MODEL || '', '');
+    assert.equal(env.AGENT_MODEL, 'chat-only');
+    assert.equal(env.DISCORD_BOT_TOKEN, token);
+  }
+});
+
+test('BYOK endpoint and API type changes clear saved keys, provider switches clear the chat model', async t => {
+  const { root, p } = fixture(t);
+  const current = () => resolveBotEnv(p.id, {}, root);
+  await saveWizard(choose({
+    '認証方式': 'byok', '接続先 URL': 'https://first.invalid', 'API キー': apiKey,
+    'モデル名': 'custom', 'Discord Bot': token,
+  }), root, p.id, false);
+  await saveWizard(choose({}), root, p.id, true);
+  assert.equal(current().COPILOT_PROVIDER_API_KEY, apiKey);
+  for (const fields of [{ '接続先 URL': 'https://second.invalid' }, { 'API 形式': 'azure' }]) {
+    await saveWizard(choose({ ...fields, 'モデル名': 'next' }), root, p.id, true);
+    assert.equal(current().COPILOT_PROVIDER_API_KEY, undefined);
+    await saveWizard(choose({ 'API キー': apiKey }), root, p.id, true);
+    assert.equal(current().COPILOT_PROVIDER_API_KEY, apiKey);
+  }
+  await saveWizard(choose({ '認証方式': 'cli' }), root, p.id, true);
+  assert.equal(current().AGENT_MODEL, '');
+  assert.equal(current().COPILOT_PROVIDER_API_KEY, undefined);
+  await saveWizard(choose({ 'モデル名': 'copilot-only' }), root, p.id, true);
+  await saveWizard(choose({ 'AI プロバイダー': 'claude' }), root, p.id, true);
+  assert.equal(current().AGENT_MODEL, '');
+});
+
+test('changing an ACP executable or arguments clears all credentials projected into that CLI', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({
+    'AI プロバイダー': 'acp', 'ACP CLI': 'first', 'CLI に渡す': apiKey,
+    'モデル名': 'custom', 'Discord Bot': token,
+  }), root, p.id, false);
+  for (const fields of [{ 'ACP CLI': 'second' }, { '起動引数': '--acp --another' }]) {
+    fs.appendFileSync(path.join(p.state, '.env'), 'ACP_ENV_PROXY_SECRET=another-secret\n');
+    await saveWizard(choose({}), root, p.id, true);
+    assert.equal(resolveBotEnv(p.id, {}, root).ACP_ENV_API_KEY, apiKey);
+    await saveWizard(choose(fields), root, p.id, true);
+    const env = resolveBotEnv(p.id, {}, root);
+    assert.equal(env.ACP_ENV_API_KEY, undefined);
+    assert.equal(env.ACP_ENV_PROXY_SECRET, undefined);
+    assert.equal(env.AGENT_MODEL, '');
+    assert.equal(env.DISCORD_BOT_TOKEN, token);
+    await saveWizard(choose({ 'CLI に渡す': apiKey }), root, p.id, true);
+  }
+});
