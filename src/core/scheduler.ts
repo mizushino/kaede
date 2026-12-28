@@ -1,202 +1,120 @@
 import * as cron from 'node-cron';
-import fs from 'fs';
+import fs from 'node:fs';
+import { readText } from './customization.js';
 import { logger } from './logger.js';
+import { ScheduleStore, type ScheduleEntry } from './schedule_store.js';
+import { storageRoot } from './workspace_paths.js';
 
-export interface ScheduleEntry {
-  id: string;
-  cron: string;
-  channelId: string;
-  guildId?: string;
-  prompt: string;
-  description?: string;
-  enabled: boolean;
-}
-
+export type { ScheduleEntry } from './schedule_store.js';
 type ScheduleFireCallback = (entry: ScheduleEntry) => Promise<void>;
 
+function resolvePrompt(workspace: string, prompt: string) {
+  if (typeof prompt !== 'string') throw new Error('Invalid schedule prompt');
+  if (!prompt.startsWith('@template:')) return prompt;
+  const name = /^@template:([\p{L}\p{N}_-]{1,64})$/u.exec(prompt)?.[1];
+  if (!name) throw new Error('Expected @template:<name>');
+  try {
+    const text = readText(storageRoot(workspace), 'prompts/schedules/' + name + '.md', 64 * 1024);
+    if (!text) throw new Error();
+    return text;
+  } catch {
+    throw new Error('Schedule template is missing or invalid');
+  }
+}
+
 export class Scheduler {
-  private entries = new Map<string, ScheduleEntry>();
-  private tasks = new Map<string, cron.ScheduledTask>();
-  private callback: ScheduleFireCallback;
-  private filePath: string;
-  private timezone: string;
+  private readonly store: ScheduleStore;
+  private readonly tasks = new Map<string, { expression: string; task: cron.ScheduledTask }>();
   private watching = false;
-  private lastSavedAt = 0;
 
-  constructor(filePath: string, callback: ScheduleFireCallback, timezone = 'Asia/Tokyo') {
-    this.filePath = filePath;
-    this.callback = callback;
-    this.timezone = timezone;
+  constructor(
+    filePath: string,
+    private readonly callback: ScheduleFireCallback | undefined,
+    private readonly timezone = 'Asia/Tokyo',
+    private readonly workspace = process.env.WORKSPACE_DIR || 'workspace',
+  ) {
+    this.store = new ScheduleStore(filePath);
   }
 
-  /** Load saved schedules from disk and start enabled ones. */
-  restore(): void {
-    this.reloadFromDisk();
-    this.startWatching();
+  /** Standalone MCP edits the same data but must never start another set of timers. */
+  static forManagement(filePath: string, workspaceDir?: string) {
+    return new Scheduler(filePath, undefined, undefined, workspaceDir);
   }
 
-  private reloadFromDisk(): void {
-    try {
-      if (!fs.existsSync(this.filePath)) {
-        this.applyEntries([]);
-        return;
-      }
-
-      const data = JSON.parse(fs.readFileSync(this.filePath, 'utf-8')) as ScheduleEntry[];
-      this.applyEntries(data);
-      logger.log(`[Scheduler] Restored ${data.length} schedule(s) (${this.tasks.size} active)`);
-    } catch (err) {
-      logger.error('[Scheduler] Failed to restore schedules:', err);
+  restore() {
+    if (!this.callback) return;
+    if (!this.watching) {
+      fs.watchFile(this.store.file, { interval: 1000 }, this.reload);
+      this.watching = true;
     }
+    this.reload();
   }
 
-  /**
-   * Apply a desired set of entries with minimal disruption: only restart cron
-   * tasks whose definition actually changed. Removed entries are stopped, new
-   * ones are started, and unchanged ones keep running uninterrupted.
-   */
-  private applyEntries(desired: ScheduleEntry[]): void {
-    const desiredById = new Map(desired.map(e => [e.id, e]));
-
-    for (const id of [...this.entries.keys()]) {
-      if (!desiredById.has(id)) {
-        this.stopTask(id);
-        this.entries.delete(id);
-      }
-    }
-
-    for (const entry of desired) {
-      const previous = this.entries.get(entry.id);
-      const taskDirty = !previous
-        || previous.cron !== entry.cron
-        || previous.enabled !== entry.enabled;
-
-      this.entries.set(entry.id, entry);
-
-      if (!taskDirty) continue;
-
-      if (entry.enabled) {
-        if (!cron.validate(entry.cron)) {
-          logger.error(`[Scheduler] Skipping entry "${entry.id}" with invalid cron: ${entry.cron}`);
-          this.stopTask(entry.id);
-          continue;
-        }
-        try {
-          this.startTask(entry);
-        } catch (err) {
-          logger.error(`[Scheduler] Failed to start task "${entry.id}":`, err);
-          this.stopTask(entry.id);
-        }
-      } else {
-        this.stopTask(entry.id);
-      }
-    }
+  add(entry: Parameters<ScheduleStore['add']>[0]): ScheduleEntry {
+    resolvePrompt(this.workspace, entry.prompt);
+    const saved = this.store.add(entry);
+    this.reload();
+    return saved;
   }
 
-  /** Add a new schedule entry. */
-  add(entry: Omit<ScheduleEntry, 'id' | 'enabled'> & { id?: string; enabled?: boolean }): ScheduleEntry {
-    if (!cron.validate(entry.cron)) {
-      throw new Error(`Invalid cron expression: ${entry.cron}`);
-    }
-
-    const id = entry.id ?? this.generateId();
-    const full: ScheduleEntry = {
-      id,
-      cron: entry.cron,
-      channelId: entry.channelId,
-      guildId: entry.guildId,
-      prompt: entry.prompt,
-      description: entry.description,
-      enabled: entry.enabled ?? true,
-    };
-
-    this.entries.set(id, full);
-    if (full.enabled) {
-      this.startTask(full);
-    }
-    this.save();
-    logger.log(`[Scheduler] Added schedule "${id}": ${full.cron} → ch:${full.channelId}`);
-    return full;
-  }
-
-  /** Remove a schedule by ID. */
   remove(id: string): boolean {
-    const existed = this.entries.delete(id);
-    if (existed) {
-      this.stopTask(id);
-      this.save();
-      logger.log(`[Scheduler] Removed schedule "${id}"`);
-    }
-    return existed;
+    const removed = this.store.remove(id);
+    this.reload();
+    return removed;
   }
 
-  /** List all schedule entries. */
   list(): ScheduleEntry[] {
-    return [...this.entries.values()];
+    return this.store.read();
   }
 
-  /** Stop all cron tasks. */
-  stop(): void {
-    for (const [id, task] of this.tasks) {
-      task.stop();
-      logger.log(`[Scheduler] Stopped task "${id}"`);
+  private readonly reload = () => {
+    const callback = this.callback;
+    if (!callback) return;
+    let active: Map<string, ScheduleEntry>;
+    try {
+      active = new Map(this.store.read().filter(e => e.enabled).map(e => [e.id, e]));
+    } catch {
+      this.stop();
+      logger.error('[Scheduler] Invalid schedule file. Tasks suspended until repaired.');
+      return;
     }
+    for (const [id, { expression, task }] of this.tasks) {
+      if (active.get(id)?.cron === expression) continue;
+      void task.destroy();
+      this.tasks.delete(id);
+    }
+    for (const { id, cron: expression } of active.values()) {
+      if (this.tasks.has(id)) continue;
+      try {
+        const task = cron.schedule(expression, async () => {
+          try {
+            // A different process can update the recipient or delete the task
+            // between file watcher ticks. Resolve both entry and template now.
+            const current = this.store.read().find(item => item.id === id);
+            if (!current?.enabled || current.cron !== expression) return;
+            const prompt = resolvePrompt(this.workspace, current.prompt);
+            await callback({ ...current, prompt });
+          } catch {
+            logger.error('[Scheduler] Scheduled task failed. Check the entry and template.');
+          }
+        }, { timezone: this.timezone });
+        this.tasks.set(id, { expression, task });
+      } catch {
+        logger.error('[Scheduler] Could not start scheduled task.');
+      }
+    }
+  };
+
+  stop() {
+    for (const { task } of this.tasks.values()) void task.destroy();
     this.tasks.clear();
   }
 
-  /** Stop tasks and release the file watcher. Use on shutdown. */
-  dispose(): void {
-    this.stop();
+  dispose() {
     if (this.watching) {
-      fs.unwatchFile(this.filePath);
+      fs.unwatchFile(this.store.file, this.reload);
       this.watching = false;
     }
-  }
-
-  private startWatching(): void {
-    if (this.watching) return;
-    this.watching = true;
-
-    fs.watchFile(this.filePath, { interval: 1000 }, (curr, prev) => {
-      if (curr.mtimeMs === prev.mtimeMs) return;
-      if (Date.now() - this.lastSavedAt < 500) return;
-      logger.log('[Scheduler] Detected external schedule file change, reloading');
-      this.reloadFromDisk();
-    });
-  }
-
-  private startTask(entry: ScheduleEntry): void {
-    this.stopTask(entry.id);
-    const task = cron.schedule(entry.cron, async () => {
-      logger.log(`[Scheduler] Firing "${entry.id}": ${entry.prompt.slice(0, 80)}`);
-      try {
-        await this.callback(entry);
-      } catch (err) {
-        logger.error(`[Scheduler] Error firing "${entry.id}":`, err);
-      }
-    }, { timezone: this.timezone });
-    this.tasks.set(entry.id, task);
-  }
-
-  private stopTask(id: string): void {
-    const task = this.tasks.get(id);
-    if (task) {
-      task.stop();
-      this.tasks.delete(id);
-    }
-  }
-
-  private save(): void {
-    try {
-      const data = [...this.entries.values()];
-      this.lastSavedAt = Date.now();
-      fs.writeFileSync(this.filePath, JSON.stringify(data, null, 2), 'utf-8');
-    } catch (err) {
-      logger.error('[Scheduler] Failed to save schedules:', err);
-    }
-  }
-
-  private generateId(): string {
-    return `sched_${Date.now().toString(36)}`;
+    this.stop();
   }
 }
