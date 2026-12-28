@@ -5,12 +5,11 @@ import type { QueuedMessage } from './messages.js';
 export function discordInstructions(provider: 'copilot' | 'mcp'): string {
   return [
     'Reply only via Discord send_message. Use the source message’s channelId and its messageId if present.',
+    "Use the user's language unless asked otherwise. Avoid unnecessary language mixing.",
     'If queued, stop and wait for the next turn.',
     'Protect private data and credentials. Leave learning and growth reports to dedicated commands.',
-    provider === 'copilot'
-      ? 'Use built-in user input for clarification.'
-      : 'Use Discord ask_user for clarification. Report missing authentication without starting interactive login.',
-    "Ask only for the missing detail in one short question in the user's language. Skip preambles and avoid mixing languages. Example: どの地域の天気を調べますか？",
+    `If unclear, ask one brief question via ${provider === 'copilot' ? 'built-in user input' : 'Discord ask_user'}, e.g. どの地域の天気を調べますか？`,
+    ...(provider === 'mcp' ? ['Report missing authentication without starting interactive login.'] : []),
   ].join('\n');
 }
 
