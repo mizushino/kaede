@@ -5,10 +5,10 @@
   "description": "kaede - Discord Bot with GitHub Copilot SDK integration",
   "main": "src/index.ts",
   "scripts": {
-    "start": "tsx src/index.ts",
+    "start": "node --import tsx src/index.ts",
     "test": "node --import tsx --test tests/*.test.ts",
-    "growth": "tsx src/growth-cli.ts",
-    "mcp": "tsx src/mcp/server.ts",
+    "growth": "node --import tsx src/growth-cli.ts",
+    "mcp": "node --import tsx src/mcp/server.ts",
     "init": "node --import tsx src/cli/index.ts init",
     "setup": "node --import tsx src/cli/index.ts setup",
     "list": "node --import tsx src/cli/index.ts list",
