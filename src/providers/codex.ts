@@ -271,6 +271,8 @@ export class CodexCodeProvider extends BaseProvider {
 
   private buildCodexConfig(): NonNullable<CodexOptions['config']> {
     const config: NonNullable<CodexOptions['config']> = {
+      // Avoid loading the entire workspace manual a second time.
+      project_doc_max_bytes: 0,
       mcp_servers: {
         discord: { ...discordMcp(this.context.sessionKey), default_tools_approval_mode: 'approve' },
       },

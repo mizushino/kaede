@@ -82,10 +82,6 @@ export class GenericAcpProvider extends AcpProvider {
     return process.env.ACP_DISPLAY_NAME?.trim() || 'ACP';
   }
 
-  override getRuntimeLabel(): string {
-    return `${this.getDisplayName()} (ACP)`;
-  }
-
   protected resolveCommand(): string {
     return resolveCommand();
   }

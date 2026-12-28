@@ -118,10 +118,6 @@ export abstract class BaseProvider {
     return this.name;
   }
 
-  getRuntimeLabel(): string {
-    return this.getDisplayName();
-  }
-
   protected formatToolStatus(toolName: string, detail?: string): string {
     const icon = STATUS_ICON[toolName] ?? '🤔';
     const raw = `${icon} ${toolName}${detail ? ` | ${detail}` : ''}`.trim();

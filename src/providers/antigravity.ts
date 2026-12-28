@@ -29,7 +29,6 @@ export class AntigravityCodeProvider extends AcpProvider {
 
   protected getIcon(): string { return '🔷'; }
   protected getDisplayName(): string { return 'Antigravity CLI'; }
-  override getRuntimeLabel(): string { return 'Antigravity CLI (ACP)'; }
   protected resolveCommand(): string { return resolveAntigravityCommand(); }
   protected buildArgs(): string[] { return buildAntigravityArgs(); }
   protected getStateSubdir(): string { return 'antigravity-sessions'; }

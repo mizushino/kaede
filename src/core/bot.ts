@@ -253,10 +253,11 @@ export abstract class Bot {
     logger.log(`[BOT] Schedule fired: "${entry.id}" → ch:${entry.channelId}`);
     const agent = await this.getOrCreateAgent(entry.channelId, entry.guildId);
     const incoming = {
+      kind: 'schedule' as const,
       id: `schedule_${entry.id}_${Date.now()}`,
       channelId: entry.channelId,
       author: 'scheduler',
-      content: `<@${this.getBotId()}> ${entry.prompt}`,
+      content: entry.prompt,
     };
     try {
       await agent.processMessage(incoming, [], []);

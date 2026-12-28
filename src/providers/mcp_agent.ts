@@ -1,12 +1,10 @@
 import { forgetTools } from '../mcp/bridge.js';
-import path from 'path';
 import type { Messenger } from '../core/messenger.js';
 import type { QueuedMessage } from '../core/messages.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
-import { getClaudeDiscordPromptSignatures } from '../core/tool_contract.js';
 import { bindMcpQueue } from '../core/queue_state.js';
-import { buildIncomingMessagePrompt } from '../core/prompt_helpers.js';
+import { buildIncomingMessagePrompt, discordInstructions } from '../core/prompt_helpers.js';
 import { BaseProvider } from './provider.js';
 import { BaseAgent } from './base_agent.js';
 import { logger } from '../core/logger.js';
@@ -27,14 +25,11 @@ export interface McpAgentConfig {
   createProvider: (args: ProviderConstructorArgs) => BaseProvider;
   /** Substring matched against error messages to classify auth failures as fatal. */
   fatalAuthErrorMatch: string;
-  /** Optional extra lines appended to the prompt suffix (provider-specific guidance). */
-  extraPromptLines?: string[];
 }
 
 /**
  * Shared agent implementation for providers that route Discord tools through
- * the Kaede MCP server (currently Claude and Codex). Differences between
- * providers are passed in via {@link McpAgentConfig}.
+ * the Kaede MCP server. Provider differences are passed in via {@link McpAgentConfig}.
  */
 export class McpAgent extends BaseAgent {
   private readonly config: McpAgentConfig;
@@ -64,23 +59,10 @@ export class McpAgent extends BaseAgent {
   }
 
   protected buildPrompt(items: QueuedMessage[]): string {
-    const baseLines = [
-      `You are an AI agent running inside ${this.provider.getRuntimeLabel()}.`,
-      `Your working directory is ${path.resolve(this.workspaceDir)}.`,
-      'Only respond to messages directed at you based on context.',
-      'Use the Discord MCP tool to send responses. Preferred tool names are:',
-      ...getClaudeDiscordPromptSignatures(),
-      'If your provider exposes these tools with different names, use the equivalent Discord send_message tool.',
-      'When you need clarification or want the user to choose from options, prefer the Discord ask_user tool instead of only describing a question in plain text.',
-      ...(this.config.extraPromptLines ?? []),
-      'If send_message reports queued/new_messages_waiting, treat the current reply as stale and do not force it out.',
-      'When replying, use the channelId from the message and include messageId when replying to a specific message.',
-    ];
     return buildIncomingMessagePrompt(items, {
       workspaceDir: this.workspaceDir,
       includeAttachments: true,
-      fileNoteTemplate: '\n\nAttached files (read them from disk if needed): {files}',
-      suffix: baseLines.join('\n'),
+      suffix: discordInstructions('mcp'),
     });
   }
 

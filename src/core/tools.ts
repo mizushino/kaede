@@ -40,7 +40,7 @@ function toolFailure(message: string): ToolResultObject {
 export function createTools(ctx: ToolContext) {
   const tools = [
     defineTool('send_message', {
-      description: 'Send a message to the channel (optionally as a reply). Messages over the limit will be split automatically.',
+      description: 'Send a Discord reply with content, imagePath or both. Long messages are split automatically.',
       parameters: z.object({
         channelId: z.string().describe('Channel ID'),
         content: z.string().describe('Message content to send').optional(),

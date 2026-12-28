@@ -6,7 +6,7 @@ import { FunctionLoader } from '../core/functions.js';
 import { createTools, type ToolContext } from '../core/tools.js';
 import { createPermissionHandler, type PermissionConfig } from '../core/permissions.js';
 import { logger } from '../core/logger.js';
-import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } from '../core/tool_features.js';
+import { discordInstructions } from '../core/prompt_helpers.js';
 import { asJsonObject, BaseProvider } from './provider.js';
 import type { ContextUsageInfo, ProviderContext, ProviderOptions, ReasoningEffort as BaseReasoningEffort } from './provider.js';
 
@@ -228,7 +228,6 @@ export class CopilotCodeProvider extends BaseProvider {
 	}
 
 	private async buildSessionConfig() {
-		const channelId = this.context.messenger.channelId;
 		const provider = copilotProviderConfig();
 		const reasoningEffort = this.context.getReasoningEffort();
 		const maxContextWindowTokens = readPositiveIntegerEnv('COPILOT_MAX_CONTEXT_WINDOW_TOKENS');
@@ -274,6 +273,8 @@ export class CopilotCodeProvider extends BaseProvider {
 			model: this.context.getModel(),
 			workingDirectory: path.resolve(this.context.workspaceDir),
 			enableConfigDiscovery: true,
+			// Kaede loads workspace instructions on each turn. Keep skill discovery.
+			skipCustomInstructions: true,
 			...(provider ? { provider } : {}),
 			...(reasoningEffort ? { reasoningEffort } : {}),
 			...(modelCapabilities ? { modelCapabilities } : {}),
@@ -297,22 +298,8 @@ export class CopilotCodeProvider extends BaseProvider {
 			},
 			tools,
 			systemMessage: {
-				content: `You are a helpful AI assistant operating in a chat channel.
-Your working directory is ${path.resolve(this.context.workspaceDir)}.
-Use the send_message tool to respond to users.
-You may reply to a specific message by including the messageId parameter.
-The current channel ID is: ${channelId}
-${this.context.botUserId ? `Your Discord user ID is: ${this.context.botUserId}` : ''}
-${areFunctionManagementToolsEnabled()
-	? `\nYou have a self-modifiable function system (functions dir: ${this.context.functionLoader.functionsDir}).\nTools: list_funcs, read_func, write_func, delete_func, run_func`
-	: ''}
-${areScheduleManagementToolsEnabled()
-	? `\n\nYou can manage scheduled tasks (cron-based, timezone: Asia/Tokyo).\nTools: add_schedule, list_schedules, remove_schedule\nWhen users ask to schedule something, convert their request to a cron expression and use add_schedule.`
-	: ''}
-
-IMPORTANT RULES:
-- ALWAYS use the send_message tool to send responses. Never output text directly without calling send_message.
-- When you need clarification or want the user to choose from options, use the built-in user input flow instead of only describing a question in plain text.`,
+				content: discordInstructions('copilot') +
+					(this.context.botUserId ? '\nYour Discord ID: ' + this.context.botUserId : ''),
 			},
 		};
 

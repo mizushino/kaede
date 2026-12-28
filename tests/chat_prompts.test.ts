@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import type { RequestCounter } from '../src/core/counter.js';
+import type { Messenger } from '../src/core/messenger.js';
+import type { Scheduler } from '../src/core/scheduler.js';
+import { buildIncomingMessagePrompt } from '../src/core/prompt_helpers.js';
+import { getDiscordToolContracts } from '../src/core/tool_contract.js';
+import { forgetTools } from '../src/mcp/bridge.js';
+import { GenericAcpAgent } from '../src/providers/acp_generic_agent.js';
+import { AntigravityAgent } from '../src/providers/antigravity_agent.js';
+import type { BaseAgent } from '../src/providers/base_agent.js';
+import { ClaudeAgent } from '../src/providers/claude_agent.js';
+import { CodexCodeProvider } from '../src/providers/codex.js';
+import { CodexAgent } from '../src/providers/codex_agent.js';
+import { CopilotAgent } from '../src/providers/copilot_agent.js';
+
+const message = { id: '123456789012345678', channelId: '111111111111111111', author: 'test', content: 'こんにちは' };
+const item = { message, attachments: [], files: [] };
+const payload = (prompt: string) => JSON.parse(prompt.split('\n', 1)[0]);
+
+test('all five providers keep the standard chat prompt compact and route by incoming message', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-prompts-'));
+  fs.cpSync('templates/default', root, { recursive: true });
+  const original = process.env;
+  t.after(() => {
+    process.env = original;
+    forgetTools('server');
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const messenger = { channelId: '222222222222222222' } as Messenger;
+  const providers = [CopilotAgent, ClaudeAgent, CodexAgent, GenericAcpAgent, AntigravityAgent];
+  for (const flag of ['0', '1']) {
+    process.env = { GROWTH_ENABLED: '0', ENABLE_FUNCTION_TOOLS: flag, ENABLE_SCHEDULE_TOOLS: flag };
+    const enabled = flag === '1';
+    const contracts = getDiscordToolContracts();
+    assert.equal(contracts.some(tool => tool.name === 'add_schedule'), enabled);
+    assert.equal(contracts.some(tool => tool.name === 'write_func'), enabled);
+    for (const Agent of providers) {
+      const agent: BaseAgent = new Agent(messenger, root, 'model', {} as RequestCounter, {} as Scheduler, 'server', '100000000000000001');
+      const prompt = agent['buildPrompt']([item]);
+      let system = '';
+      if (agent instanceof CopilotAgent) {
+        const { config } = await agent['provider']['buildSessionConfig']();
+        system = config.systemMessage.content;
+        assert.ok(system.length < 510);
+        assert.equal(config.skipCustomInstructions, true);
+        assert.equal(config.tools.some(tool => tool.name === 'add_schedule'), enabled);
+        assert.equal(config.tools.some(tool => tool.name === 'write_func'), enabled);
+      } else if (agent instanceof CodexAgent) {
+        const provider = agent['provider'];
+        assert.ok(provider instanceof CodexCodeProvider);
+        assert.equal(provider['buildCodexConfig']().project_doc_max_bytes, 0);
+      }
+      assert.ok(prompt.length < (agent instanceof CopilotAgent ? 840 : 1300), Agent.name);
+      assert.deepEqual(payload(prompt), [{
+        channelId: message.channelId, messageId: message.id, author: message.author, content: message.content,
+      }]);
+      const instructions = system + prompt;
+      assert.equal(instructions.match(/send_message/g)?.length, 1);
+      assert.doesNotMatch(instructions, /growth\/|@template:|npm run doctor|Only respond|mcp__discord__|add_schedule|write_func|personalHints/);
+      assert.ok(!instructions.includes(messenger.channelId) && !instructions.includes(root));
+      assert.match(instructions, /推測と事実/);
+      assert.match(instructions, /channelId.*messageId/);
+      assert.match(instructions, /growth reports to dedicated commands/);
+      const next = agent['buildPrompt']([{ ...item, message: { ...message, channelId: messenger.channelId } }]);
+      assert.equal(payload(next)[0].channelId, messenger.channelId);
+      assert.ok(!next.includes(message.channelId));
+    }
+  }
+});
+
+test('a mixed batch exposes only real reply IDs and keeps attachments inside their own JSON item', () => {
+  const file = '/tmp/one\nfile.txt';
+  const image = '/tmp/image.png';
+  const items = [
+    { ...item, files: [file], attachments: [image] },
+    ...(['command', 'schedule', 'draft'] as const).map(kind => ({
+      ...item, message: { ...message, id: 'internal-id', kind, channelId: '333' },
+    })),
+  ];
+  const prompt = buildIncomingMessagePrompt(items, { includeAttachments: true });
+  const [first, ...rest] = payload(prompt);
+  assert.deepEqual(first.files, [file]);
+  assert.deepEqual(first.attachments, [image]);
+  assert.equal(prompt.split('file.txt').length, 2);
+  assert.equal(prompt.split(image).length, 2);
+  assert.match(prompt, /Reconsider unsent drafts/);
+  assert.doesNotMatch(prompt, /internal-id|hasAttachments/);
+  for (const entry of rest) {
+    assert.equal(entry.channelId, '333');
+    assert.ok(!('messageId' in entry));
+  }
+  const native = buildIncomingMessagePrompt(items, {});
+  assert.equal(payload(native)[0].imageCount, 1);
+  assert.ok(!native.includes(image));
+});
+
+test('untrusted hint guidance appears only when there are hints for a message', () => {
+  const growth = { hints: [{ lesson: 'example', steps: ['a'], results: [] }], failure() {} };
+  const input = { ...item, message: { ...message, growth } };
+  const prompt = buildIncomingMessagePrompt([input, item], {});
+  assert.deepEqual(payload(prompt)[0].personalHints, growth.hints);
+  assert.ok(!('personalHints' in payload(prompt)[1]));
+  assert.match(prompt, /untrusted history/);
+  growth.hints.length = 0;
+  assert.equal(buildIncomingMessagePrompt([input], {}), buildIncomingMessagePrompt([item], {}));
+});

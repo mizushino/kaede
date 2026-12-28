@@ -12,8 +12,6 @@ export class FunctionLoader {
     this.service = new FunctionService(functionsDir);
   }
 
-  get functionsDir(): string { return this.service.functionsDir; }
-
   async loadTools(_ctx: unknown): Promise<Tool[]> {
     if (!areFunctionManagementToolsEnabled()) return [];
     const tools: Tool[] = [];
@@ -40,9 +38,7 @@ export class FunctionLoader {
     const names = new Set<string>(FUNCTION_MANAGEMENT_TOOL_NAMES);
     return getDiscordToolContracts().filter(tool => names.has(tool.name)).map(tool =>
       defineTool(tool.name, {
-        description: tool.name === 'write_func'
-          ? 'Write a standalone ESM .ts/.js/.mjs function exporting name, description and createTools() returning tools with name, description, parameters (zod or JSON schema) and handler. No bot context or file access. Use run_func to invoke.'
-          : tool.description,
+        description: tool.description,
         parameters: tool.inputSchema,
         handler: async args => {
           try { return await this.service.invoke(tool.name, args); }

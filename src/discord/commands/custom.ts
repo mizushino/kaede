@@ -23,6 +23,7 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
   // Send to agent
   const agent = await ctx.agent(interaction);
   const incoming = {
+    kind: 'command' as const,
     id: interaction.id,
     channelId: interaction.channelId,
     author: interaction.user.username,

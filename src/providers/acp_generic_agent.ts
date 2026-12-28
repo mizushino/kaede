@@ -11,10 +11,6 @@ const ACP_CONFIG: AcpAgentConfig = {
   providerName: process.env.ACP_NAME?.trim() || 'acp',
   fatalAuthErrorMatch: process.env.ACP_AUTH_ERROR_MATCH?.trim() || 'authentication',
   createProvider: (args) => new GenericAcpProvider(args),
-  extraPromptLines: [
-    'Do not rely on interactive CLI authentication or browser prompts during a Discord turn. If authentication is missing, explain the issue instead of waiting for interactive login.',
-    'For user clarification, use the Discord ask_user MCP tool instead of provider-specific elicitation flows.',
-  ],
 };
 
 export class GenericAcpAgent extends AcpAgent {

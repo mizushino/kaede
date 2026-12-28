@@ -11,9 +11,6 @@ const ANTIGRAVITY_CONFIG: AcpAgentConfig = {
   providerName: 'antigravity',
   fatalAuthErrorMatch: 'authentication',
   createProvider: (args) => new AntigravityCodeProvider(args),
-  extraPromptLines: [
-    'If authentication is missing, ask the operator to sign in with Antigravity CLI in a terminal. Do not start an interactive login during a Discord turn.',
-  ],
 };
 
 export class AntigravityAgent extends AcpAgent {

@@ -8,7 +8,6 @@ type JsonSchema = {
 
 export type ToolContract = {
   name: string;
-  promptSignature: string;
   description: string;
   inputSchema: JsonSchema;
 };
@@ -16,7 +15,6 @@ export type ToolContract = {
 const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   {
     name: 'ask_user',
-    promptSignature: 'mcp__discord__ask_user(channelId, questions)',
     description: 'Ask one or more questions in Discord and wait for the user response. Use this when you need clarification or want the user to choose from options.',
     inputSchema: {
       type: 'object',
@@ -55,8 +53,7 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'send_message',
-    promptSignature: 'mcp__discord__send_message(channelId, content, messageId?)',
-    description: 'Send a message or image to Discord. Optionally reply to an existing message.',
+    description: 'Send a Discord reply with content, imagePath or both.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -70,7 +67,6 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'get_messages',
-    promptSignature: 'mcp__discord__get_messages(channelId, limit)',
     description: 'Get recent messages from a Discord channel.',
     inputSchema: {
       type: 'object',
@@ -83,7 +79,6 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'get_channels',
-    promptSignature: 'mcp__discord__get_channels(serverId)',
     description: 'Get channels in a Discord server.',
     inputSchema: {
       type: 'object',
@@ -95,13 +90,11 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'list_funcs',
-    promptSignature: 'mcp__discord__list_funcs()',
     description: 'List installed functions.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'read_func',
-    promptSignature: 'mcp__discord__read_func(filename)',
     description: 'Read a function file\'s source code.',
     inputSchema: {
       type: 'object',
@@ -113,20 +106,18 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'write_func',
-    promptSignature: 'mcp__discord__write_func(filename, content)',
-    description: 'Create or overwrite a function file.',
+    description: 'Write a standalone ESM .ts/.js/.mjs file exporting name, description and createTools() returning tools with name, description, parameters (Zod or JSON schema) and handler. No bot context or file access. Invoke with run_func.',
     inputSchema: {
       type: 'object',
       properties: {
         filename: { type: 'string', description: 'Function filename' },
-        content: { type: 'string', description: 'Full TypeScript source' },
+        content: { type: 'string', description: 'Full module source' },
       },
       required: ['filename', 'content'],
     },
   },
   {
     name: 'delete_func',
-    promptSignature: 'mcp__discord__delete_func(filename)',
     description: 'Delete a function file.',
     inputSchema: {
       type: 'object',
@@ -138,7 +129,6 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'run_func',
-    promptSignature: 'mcp__discord__run_func(filename, tool, args)',
     description: 'Run a tool from a function file.',
     inputSchema: {
       type: 'object',
@@ -152,7 +142,6 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'add_schedule',
-    promptSignature: 'mcp__discord__add_schedule(cron, channelId, prompt, description?, guildId?)',
     description: 'Register a scheduled task that sends a message to a channel on a cron schedule (timezone: Asia/Tokyo).',
     inputSchema: {
       type: 'object',
@@ -168,13 +157,11 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'list_schedules',
-    promptSignature: 'mcp__discord__list_schedules()',
     description: 'List all registered scheduled tasks.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'remove_schedule',
-    promptSignature: 'mcp__discord__remove_schedule(id)',
     description: 'Remove a scheduled task by ID.',
     inputSchema: {
       type: 'object',
@@ -192,8 +179,4 @@ export function getDiscordToolContracts(): ToolContract[] {
 
 export function getClaudeDiscordAllowedTools(): string[] {
   return getDiscordToolContracts().map(tool => `mcp__discord__${tool.name}`);
-}
-
-export function getClaudeDiscordPromptSignatures(): string[] {
-  return getDiscordToolContracts().map(tool => `- ${tool.promptSignature}`);
 }

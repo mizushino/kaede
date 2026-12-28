@@ -253,13 +253,7 @@ export class CopilotAgent extends BaseAgent {
 	}
 
 	protected buildPrompt(items: QueuedMessage[]): string {
-		return buildIncomingMessagePrompt(items, {
-			workspaceDir: this.workspaceDir,
-			suffix: `Important: Use send_message to respond. You may reply to a specific message by including its messageId. Only respond to messages directed at you based on context.
-send_message
-channelId: (use the channelId from the message you want to reply to)
-messageId: (Optional - use the ID of the message you want to reply to from the JSON above)`,
-		});
+		return buildIncomingMessagePrompt(items, { workspaceDir: this.workspaceDir });
 	}
 
 	protected async attemptSend(items: QueuedMessage[], attempt: number): Promise<'done' | 'retry' | 'fatal'> {

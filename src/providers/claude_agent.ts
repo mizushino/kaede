@@ -11,9 +11,6 @@ const CLAUDE_CONFIG: McpAgentConfig = {
   providerName: 'claude',
   fatalAuthErrorMatch: 'authentication failed',
   createProvider: (args) => new ClaudeCodeProvider(args),
-  extraPromptLines: [
-    'Do not use the built-in AskUserQuestion tool. In this bot environment, interactive questions must go through the Discord ask_user MCP tool.',
-  ],
 };
 
 export class ClaudeAgent extends McpAgent {

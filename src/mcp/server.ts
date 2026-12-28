@@ -30,7 +30,7 @@ async function run() {
   const remote = process.argv[2] === '--bridge';
   const invoke: Invoke = remote ? (name, args) => invokeBridge(name, args) : await standalone();
   const server = new Server({name: 'kaede-mcp', version: '1.0.0'}, {capabilities:{tools:{}}});
-  const tools = getDiscordToolContracts().map(({name, description, inputSchema}) => ({name, description, inputSchema}));
+  const tools = getDiscordToolContracts();
   server.setRequestHandler(ListToolsRequestSchema, async () => ({tools}));
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
     if (!tools.some(tool => tool.name === params.name)) throw new McpError(ErrorCode.MethodNotFound, 'Unknown tool');
