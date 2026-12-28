@@ -15,16 +15,16 @@ function parseArgs(raw: string | undefined, fallback: string[]): string[] {
   return tokens.length > 0 ? tokens : fallback;
 }
 
-function resolveCommand(): string {
-  const configured = process.env.ACP_COMMAND?.trim();
+export function resolveCommand(env = process.env): string {
+  const configured = env.ACP_COMMAND?.trim();
   if (!configured) {
     throw new Error('ACP_COMMAND is not set. Set it to the path of the ACP CLI binary.');
   }
   return configured;
 }
 
-function buildArgs(): string[] {
-  return parseArgs(process.env.ACP_ARGS, DEFAULT_ACP_ARGS);
+export function buildArgs(env = process.env): string[] {
+  return parseArgs(env.ACP_ARGS, DEFAULT_ACP_ARGS);
 }
 
 function getContextWindow(): number {
@@ -34,9 +34,9 @@ function getContextWindow(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CONTEXT_WINDOW;
 }
 
-function collectAcpEnv(): Record<string, string> {
+export function collectAcpEnv(source = process.env): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(source)) {
     if (!key.startsWith(ACP_ENV_PREFIX) || typeof value !== 'string') continue;
     env[key.slice(ACP_ENV_PREFIX.length)] = value;
   }

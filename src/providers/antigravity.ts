@@ -2,15 +2,15 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { AcpProvider, listAcpModels } from './acp.js';
 
-function resolveAntigravityCommand(): string {
-  const command = process.env.ANTIGRAVITY_COMMAND?.trim();
+export function resolveAntigravityCommand(env = process.env): string {
+  const command = env.ANTIGRAVITY_COMMAND?.trim();
   if (command) return /[\\/]/.test(command) ? path.resolve(command) : command;
   const local = path.resolve('.kaede', 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy');
   return existsSync(local) ? local : 'agy';
 }
 
-function buildAntigravityArgs(): string[] {
-  const args = process.env.ANTIGRAVITY_ARGS?.trim().split(/\s+/).filter(Boolean) ?? [];
+export function buildAntigravityArgs(env = process.env): string[] {
+  const args = env.ANTIGRAVITY_ARGS?.trim().split(/\s+/).filter(Boolean) ?? [];
   return args[0] === 'acp' ? args : ['acp', ...args];
 }
 

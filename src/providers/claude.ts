@@ -22,8 +22,8 @@ function isGlibcRuntime(): boolean {
   }
 }
 
-function resolveClaudeBinary(): string | undefined {
-  if (process.env.CLAUDE_COMMAND) return process.env.CLAUDE_COMMAND;
+export function resolveClaudeBinary(env = process.env): string | undefined {
+  if (env.CLAUDE_COMMAND) return env.CLAUDE_COMMAND;
   if (process.platform !== 'linux') return undefined;
 
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64';

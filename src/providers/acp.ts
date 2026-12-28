@@ -818,3 +818,34 @@ export async function listAcpModels(
     if (active) await closeAcpProcess(active);
   }
 }
+
+/** Fresh text-only request, without the bot's filesystem callbacks, MCP or persistent session. */
+export async function requestAcpText(config: AcpSpawnConfig, prompt: string, model?: string, signal?: AbortSignal): Promise<string> {
+  let result = '';
+  let sessionId: string;
+  const active = await spawnAcpConnection({
+    async requestPermission() { return { outcome: { outcome: 'cancelled' } }; },
+    async sessionUpdate(params) {
+      const { update } = params;
+      if (params.sessionId === sessionId && update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+        result += update.content.text;
+      }
+    },
+  }, config);
+  try {
+    const agent = active.connection.agent;
+    const timeout = { cancellationSignal: signal ?? AbortSignal.timeout(90_000), stopWaitingOnCancel: true };
+    const session = await agent.request(sessionMethods.new, { cwd: config.cwd, mcpServers: [] }, timeout);
+    sessionId = session.sessionId;
+    if (model && modelSelector(session)?.currentValue !== model) {
+      await agent.request(sessionMethods.setConfigOption, { sessionId, configId: 'model', value: model }, timeout);
+    }
+    const reply = await agent.request(sessionMethods.prompt, {
+      sessionId, prompt: [{ type: 'text', text: prompt }],
+    }, timeout);
+    if (reply.stopReason !== 'end_turn') throw new Error('Incomplete ACP response');
+    return result;
+  } finally {
+    await closeAcpProcess(active);
+  }
+}

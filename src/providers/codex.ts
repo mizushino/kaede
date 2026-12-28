@@ -24,6 +24,14 @@ import { getConfiguredTemporaryDir } from '../core/temporary_dir.js';
 const DEFAULT_TEMPORARY_DIR = path.resolve(getConfiguredTemporaryDir());
 const THREAD_STATE_DIRNAME = 'codex-threads';
 
+export function codexAuthOptions(env = process.env): CodexOptions {
+  return {
+    ...(env.CODEX_PATH ? { codexPathOverride: env.CODEX_PATH } : {}),
+    ...(env.CODEX_BASE_URL ? { baseUrl: env.CODEX_BASE_URL } : {}),
+    ...(env.CODEX_API_KEY ? { apiKey: env.CODEX_API_KEY } : {}),
+  };
+}
+
 function parsePositiveIntegerEnv(name: string): number | undefined {
   const raw = process.env[name]?.trim();
   if (!raw) return undefined;
@@ -254,9 +262,7 @@ export class CodexCodeProvider extends BaseProvider {
   private getCodex(): Codex {
     if (!this.codex) {
       this.codex = new Codex({
-        ...(process.env.CODEX_PATH ? { codexPathOverride: process.env.CODEX_PATH } : {}),
-        ...(process.env.CODEX_BASE_URL ? { baseUrl: process.env.CODEX_BASE_URL } : {}),
-        ...(process.env.CODEX_API_KEY ? { apiKey: process.env.CODEX_API_KEY } : {}),
+        ...codexAuthOptions(),
         config: this.buildCodexConfig(),
       });
     }

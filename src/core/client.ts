@@ -5,6 +5,8 @@ import { logger } from './logger.js';
 type CopilotSdkModule = typeof import('@github/copilot-sdk');
 
 export class CopilotClientManager {
+  constructor(private readonly env = process.env) {}
+
   private client: CopilotClient | null = null;
   private clientPromise: Promise<CopilotClient> | null = null;
   private _generation = 0;
@@ -22,9 +24,11 @@ export class CopilotClientManager {
       this.clientPromise = (async () => {
         const sdk = await loadOptionalSdk<CopilotSdkModule>('@github/copilot-sdk');
         const opts: Record<string, unknown> = { logLevel: 'warning' };
-        const isByok = !!process.env.COPILOT_PROVIDER_BASE_URL;
-        if (process.env.GITHUB_TOKEN) {
-          opts.gitHubToken = process.env.GITHUB_TOKEN;
+        const env = this.env;
+        if (env !== process.env) opts.env = env;
+        const isByok = !!env.COPILOT_PROVIDER_BASE_URL;
+        if (env.GITHUB_TOKEN) {
+          opts.gitHubToken = env.GITHUB_TOKEN;
         } else if (!isByok) {
           opts.useLoggedInUser = true;
         }
@@ -32,8 +36,8 @@ export class CopilotClientManager {
         // active, even though we also pass `model` per session. Backfill from
         // AGENT_MODEL unconditionally so the CLI and spawned sub-agents
         // sees the model we configured.
-        if (!process.env.COPILOT_MODEL && process.env.AGENT_MODEL) {
-          process.env.COPILOT_MODEL = process.env.AGENT_MODEL;
+        if (!env.COPILOT_MODEL && env.AGENT_MODEL) {
+          env.COPILOT_MODEL = env.AGENT_MODEL;
         }
         const client = new sdk.CopilotClient(opts);
         await client.start();
@@ -43,7 +47,7 @@ export class CopilotClientManager {
         }
         this.client = client;
         if (isByok) {
-          logger.log(`[CopilotClient] Started (BYOK: ${process.env.COPILOT_PROVIDER_TYPE})`);
+          logger.log(`[CopilotClient] Started (BYOK: ${env.COPILOT_PROVIDER_TYPE})`);
         } else {
           logger.log('[CopilotClient] Started');
         }

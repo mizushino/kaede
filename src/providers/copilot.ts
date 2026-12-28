@@ -32,6 +32,17 @@ export interface CopilotProviderContext extends ProviderContext {
 	createToolContext(): ToolContext;
 }
 
+export function copilotProviderConfig(env = process.env) {
+	const baseUrl = env.COPILOT_PROVIDER_BASE_URL;
+	if (!baseUrl) return undefined;
+	const type = (env.COPILOT_PROVIDER_TYPE as 'openai' | 'azure' | 'anthropic') || 'openai';
+	return {
+		type,
+		baseUrl,
+		...(env.COPILOT_PROVIDER_API_KEY ? { apiKey: env.COPILOT_PROVIDER_API_KEY } : {}),
+	};
+}
+
 export class CopilotCodeProvider extends BaseProvider {
 	readonly name = 'copilot';
 
@@ -217,20 +228,9 @@ export class CopilotCodeProvider extends BaseProvider {
 		try { await client.deleteSession(sessionId); } catch {}
 	}
 
-	private buildProviderConfig() {
-		const baseUrl = process.env.COPILOT_PROVIDER_BASE_URL;
-		if (!baseUrl) return undefined;
-		const type = (process.env.COPILOT_PROVIDER_TYPE as 'openai' | 'azure' | 'anthropic') || 'openai';
-		return {
-			type,
-			baseUrl,
-			...(process.env.COPILOT_PROVIDER_API_KEY ? { apiKey: process.env.COPILOT_PROVIDER_API_KEY } : {}),
-		};
-	}
-
 	private async buildSessionConfig() {
 		const channelId = this.context.messenger.channelId;
-		const provider = this.buildProviderConfig();
+		const provider = copilotProviderConfig();
 		const reasoningEffort = this.context.getReasoningEffort();
 		const maxContextWindowTokens = readPositiveIntegerEnv('COPILOT_MAX_CONTEXT_WINDOW_TOKENS');
 		const maxPromptTokens = readPositiveIntegerEnv('COPILOT_MAX_PROMPT_TOKENS');
