@@ -6,7 +6,7 @@ import type { Messenger } from './messenger.js';
 import type { RequestCounter } from './counter.js';
 import type { Scheduler } from './scheduler.js';
 import { logger } from './logger.js';
-import { buildDeferredReplyMarker } from './queue_state.js';
+import { deferReplyIfPending } from './queue_state.js';
 import { areScheduleManagementToolsEnabled } from './tool_features.js';
 
 function hasInternalSummary(content?: string): boolean {
@@ -55,23 +55,11 @@ export function createTools(ctx: ToolContext) {
           return toolSuccess({ success: true, messagesSent: 1 });
         }
 
-        if (ctx.queue.length > 0) {
-          const unsentMarker = buildDeferredReplyMarker({ channelId, content, messageId, imagePath });
-
-          ctx.queue.unshift({
-            message: {
-              id: `unsent-${Date.now()}`,
-              channelId,
-              author: ctx.model,
-              content: unsentMarker,
-            },
-            attachments: [],
-            files: [],
-          });
-
-          logger.log(`[${ctx.model}] Deferred send_message because ${ctx.queue.length - 1} newer message(s) were queued`);
+        const deferred = deferReplyIfPending(ctx, { channelId, content, messageId, imagePath });
+        if (deferred) {
+          logger.log(`[${ctx.model}] Deferred send_message because ${deferred.pendingCount} newer message(s) were queued`);
           ctx.messenger.stopTyping();
-          return toolSuccess({ queued: true, reason: 'new_messages_waiting', pendingMessages: ctx.queue.length - 1 });
+          return toolSuccess(deferred);
         }
 
         try {

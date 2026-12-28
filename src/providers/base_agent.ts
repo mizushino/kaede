@@ -63,10 +63,6 @@ export abstract class BaseAgent implements Agent {
    */
   protected abstract attemptSend(items: QueuedMessage[], attempt: number): Promise<'done' | 'retry' | 'fatal'>;
 
-  /** Optional hook fired before/after each processing iteration. */
-  protected async beforeIteration(): Promise<void> {}
-  protected async afterIterationError(_err: unknown): Promise<void> {}
-
   async setModel(model: string, reasoningEffort?: ReasoningEffort | ''): Promise<void> {
     this.model = model;
     if (reasoningEffort !== undefined) this.reasoningEffort = reasoningEffort;
@@ -79,7 +75,6 @@ export abstract class BaseAgent implements Agent {
 
   async processMessage(message: IncomingMessage, attachments: string[], files: string[] = []): Promise<void> {
     this.queue.push({ message, attachments, files });
-    await this.beforeIteration();
     logger.log(`[${this.logTag()}] Queued message (${this.queue.length} pending) [ch:${this.messenger.channelId}]`);
 
     if (!this.processingPromise) {
@@ -100,10 +95,8 @@ export abstract class BaseAgent implements Agent {
   protected async runProcessingLoop(): Promise<void> {
     let loopError: unknown;
     try {
-      while (true) {
+      while (this.queue.length) {
         const items = this.queue.splice(0);
-        await this.beforeIteration();
-        if (items.length === 0) break;
 
         await this.messenger.startTyping();
         this.messenger.setStatus('👀 check_message');
@@ -124,7 +117,6 @@ export abstract class BaseAgent implements Agent {
     } catch (err) {
       loopError = err;
       logger.error(`[${this.logTag()}] Processing error:`, err);
-      await this.afterIterationError(err);
       await this.messenger.sendError((err as Error).message || String(err)).catch(() => {});
     } finally {
       this.processingPromise = null;

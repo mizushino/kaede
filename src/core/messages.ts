@@ -1,4 +1,6 @@
 export interface IncomingMessage {
+  /** Only Discord messages (no kind) have an ID that can be used for a reply. */
+  kind?: 'command' | 'schedule' | 'draft';
   id: string;
   channelId: string;
   author: string;

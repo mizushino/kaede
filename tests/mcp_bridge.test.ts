@@ -7,10 +7,18 @@ import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Client as DiscordClient } from 'discord.js';
+import type { RequestCounter } from '../src/core/counter.js';
 import { FunctionService } from '../src/core/function_service.js';
+import type { QueuedMessage } from '../src/core/messages.js';
+import type { Messenger } from '../src/core/messenger.js';
+import { bindMcpQueue, deferMcpReply } from '../src/core/queue_state.js';
 import { Scheduler } from '../src/core/scheduler.js';
+import { createTools as copilotTools } from '../src/core/tools.js';
 import { discordMcp, forgetTools, invokeBridge, serveTools } from '../src/mcp/bridge.js';
+import { DiscordTools } from '../src/mcp/discord_tools.js';
 import { createTools } from '../src/mcp/tools.js';
+import { McpAgent } from '../src/providers/mcp_agent.js';
+import { BaseProvider } from '../src/providers/provider.js';
 import { attachmentBytes } from '../src/security/attachments.js';
 
 function fixture(t: TestContext) {
@@ -93,6 +101,87 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
   assert.equal(sessions.length, count);
   await invokeBridge('get_channels', query, peer.env);
   assert.equal(sessions.at(-1), 'other');
+});
+
+const pending = { channelId: '123', id: '222', author: 'private name', content: 'private follow-up' };
+const draft = { channelId: '123', messageId: '111', content: 'deferred answer', imagePath: 'answer.png' };
+const deferred = { queued: true, reason: 'new_messages_waiting', pendingCount: 1 };
+
+test('MCP returns only a count and passes the draft and new input to the next turn once', async t => {
+  const { workspace } = fixture(t);
+  const messenger = {
+    channelId: '123', async startTyping() {}, stopTyping() {}, clearStatus() {}, setIdle() {}, setStatus() {}, dispose() {},
+    async sendError(error: string) { assert.fail(error); },
+  } as unknown as Messenger;
+  const discord = new DiscordTools({} as DiscordClient);
+  const prompts: string[] = [];
+  const results: unknown[] = [];
+  let followup: Promise<void> | undefined;
+  class Provider extends BaseProvider {
+    readonly name = 'test';
+    async sendPrompt(prompt: string) {
+      prompts.push(prompt);
+      if (prompts.length !== 1) return;
+      followup = agent.processMessage(pending, ['private-url'], ['private-file']);
+      const send = () => discord.sendMessage(draft, this.context.sessionKey);
+      for (const result of await Promise.all([send(), send()])) results.push(JSON.parse(result.content[0].text));
+    }
+  }
+  const counter = { startRequest() {}, finalizeRequest() {} } as unknown as RequestCounter;
+  const agent = new McpAgent({
+    providerName: 'test', createProvider: args => new Provider(args), fatalAuthErrorMatch: '',
+  }, messenger, workspace, 'model', counter, {} as Scheduler, 'chat');
+  t.after(() => agent.dispose());
+  await agent.processMessage({ id: '111', channelId: '123', author: 'first', content: 'question' }, []);
+  await followup;
+  assert.deepEqual(results, [deferred, deferred]);
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts[0], /private follow-up|deferred answer/);
+  for (const text of [draft.content, 'replyTo: 111', draft.imagePath, pending.content]) {
+    assert.equal(prompts[1].split(text).length, 2, text);
+  }
+  assert.match(prompts[1], /private-file/);
+  assert.ok(prompts[1].indexOf(draft.content) < prompts[1].indexOf(pending.content));
+  assert.deepEqual(agent.queue, []);
+});
+
+test('MCP queue bindings isolate sessions and ignore cleanup from a previous request', t => {
+  const input = { message: pending, attachments: [], files: [] };
+  const previous = [input];
+  const current = [input, input];
+  const release = bindMcpQueue('chat', previous, 'model');
+  const releaseCurrent = bindMcpQueue('chat', current, 'model');
+  t.after(releaseCurrent);
+  release();
+  assert.equal(deferMcpReply('other', draft), undefined);
+  assert.deepEqual(deferMcpReply('chat', draft), { ...deferred, pendingCount: 2 });
+  assert.deepEqual(previous, [input]);
+  assert.equal(current.length, 3);
+  releaseCurrent();
+  assert.equal(deferMcpReply('chat', draft), undefined);
+});
+
+test('Copilot defers distinct drafts in order without returning unread data or sending twice', async () => {
+  const queue: QueuedMessage[] = [{ message: pending, attachments: ['private-url'], files: ['private-file'] }];
+  let sent = 0;
+  const tools = copilotTools({
+    queue, model: 'test', scheduler: {} as Scheduler, counter: { incrementSendMessage() {} } as RequestCounter,
+    messenger: { stopTyping() {}, async sendMessage() { return ++sent; } } as unknown as Messenger,
+  });
+  const tool = tools.find(t => t.name === 'send_message')!;
+  const send = async (content: string) => {
+    const result = await tool.handler!({ ...draft, content } as never, {} as never) as { textResultForLlm: string };
+    return JSON.parse(result.textResultForLlm);
+  };
+  for (const content of ['first', 'second', 'first']) assert.deepEqual(await send(content), deferred);
+  assert.equal(sent, 0);
+  assert.deepEqual(queue.map(item => item.message.kind), ['draft', 'draft', undefined]);
+  assert.match(queue[0].message.content, /first/);
+  assert.match(queue[1].message.content, /second/);
+  assert.equal(queue[2].message, pending);
+  queue.splice(0);
+  assert.deepEqual(await send('updated'), { success: true, messagesSent: 1 });
+  assert.equal(sent, 1);
 });
 
 test('revocation during request upload prevents dispatch', async t => {

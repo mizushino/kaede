@@ -1,8 +1,7 @@
 import { type Client, TextChannel, ThreadChannel, AttachmentBuilder } from 'discord.js';
 import path from 'node:path';
 import { z } from 'zod';
-import { enqueueDeferredReply, readPendingQueueSnapshot } from '../core/queue_state.js';
-import { logger } from '../core/logger.js';
+import { deferMcpReply } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
 
 const SendMessageSchema = z.object({
@@ -28,34 +27,9 @@ export class DiscordTools {
 
   async sendMessage(args: unknown, sessionKey: string) {
     const parsed = SendMessageSchema.parse(args);
-    const pending = sessionKey ? await readPendingQueueSnapshot(sessionKey) : { pendingCount: 0, messages: [] };
-    if (pending.pendingCount > 0) {
-      if (sessionKey) {
-        try {
-          await enqueueDeferredReply(sessionKey, {
-            id: `deferred-${Date.now()}`,
-            channelId: parsed.channelId,
-            ...(parsed.content ? { content: parsed.content } : {}),
-            ...(parsed.messageId ? { messageId: parsed.messageId } : {}),
-            ...(parsed.imagePath ? { imagePath: parsed.imagePath } : {}),
-            createdAt: new Date().toISOString(),
-          });
-        } catch (err) {
-          logger.error(`[mcp] Failed to persist deferred reply for ${sessionKey}:`, err);
-        }
-      }
-
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            queued: true,
-            reason: 'new_messages_waiting',
-            pendingCount: pending.pendingCount,
-            messages: pending.messages,
-          }, null, 2),
-        }],
-      };
+    const deferred = deferMcpReply(sessionKey, parsed);
+    if (deferred) {
+      return { content: [{ type: 'text' as const, text: JSON.stringify(deferred) }] };
     }
 
     const channel = await this.discord.channels.fetch(parsed.channelId);

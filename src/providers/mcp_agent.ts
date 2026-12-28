@@ -5,7 +5,7 @@ import type { QueuedMessage } from '../core/messages.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { getClaudeDiscordPromptSignatures } from '../core/tool_contract.js';
-import { buildDeferredReplyMarker, consumeDeferredReplies, writePendingQueueSnapshot } from '../core/queue_state.js';
+import { bindMcpQueue } from '../core/queue_state.js';
 import { buildIncomingMessagePrompt } from '../core/prompt_helpers.js';
 import { BaseProvider } from './provider.js';
 import { BaseAgent } from './base_agent.js';
@@ -63,10 +63,6 @@ export class McpAgent extends BaseAgent {
     return `${this.config.providerName}:${this.model || 'default'}`;
   }
 
-  protected async beforeIteration(): Promise<void> {
-    await this.syncPendingQueueSnapshot();
-  }
-
   protected buildPrompt(items: QueuedMessage[]): string {
     const baseLines = [
       `You are an AI agent running inside ${this.provider.getRuntimeLabel()}.`,
@@ -95,13 +91,14 @@ export class McpAgent extends BaseAgent {
       logger.log(`[${tag}] Sending prompt (attempt ${attempt})`);
 
       this.counter.startRequest(tag, items.length);
+      const unbindQueue = bindMcpQueue(this.sessionKey, this.queue, this.model);
       try {
         await this.provider.sendPrompt(prompt, {
           model: this.model || undefined,
           reasoningEffort: this.reasoningEffort || undefined,
         });
-        await this.restoreDeferredReplies();
       } finally {
+        unbindQueue();
         this.counter.finalizeRequest();
       }
 
@@ -127,60 +124,7 @@ export class McpAgent extends BaseAgent {
 
   async dispose(): Promise<void> {
     forgetTools(this.sessionKey);
-    await this.syncPendingQueueSnapshot();
-    this.messenger.dispose();
-    await this.provider.dispose();
-  }
-
-  async deleteSession(): Promise<void> {
-    await this.provider.deleteSession();
-    await this.syncPendingQueueSnapshot();
-  }
-
-  private async syncPendingQueueSnapshot(): Promise<void> {
-    try {
-      await writePendingQueueSnapshot(
-        this.sessionKey,
-        this.queue.map(item => ({
-          id: item.message.id,
-          channelId: item.message.channelId,
-          author: item.message.author,
-          content: item.message.content,
-          attachments: item.attachments,
-          files: item.files,
-        })),
-      );
-    } catch (err) {
-      logger.error(`[${this.logTag()}] Failed to sync pending queue snapshot:`, err);
-    }
-  }
-
-  private async restoreDeferredReplies(): Promise<void> {
-    try {
-      const deferredReplies = await consumeDeferredReplies(this.sessionKey);
-      if (deferredReplies.length === 0) return;
-
-      for (let index = deferredReplies.length - 1; index >= 0; index--) {
-        const deferred = deferredReplies[index];
-        const unsentMarker = buildDeferredReplyMarker(deferred);
-
-        this.queue.unshift({
-          message: {
-            id: deferred.id || `unsent-${Date.now()}`,
-            channelId: deferred.channelId,
-            author: this.model,
-            content: unsentMarker,
-          },
-          attachments: [],
-          files: [],
-        });
-      }
-
-      await this.syncPendingQueueSnapshot();
-      logger.log(`[${this.logTag()}] Re-queued ${deferredReplies.length} deferred reply draft(s)`);
-    } catch (err) {
-      logger.error(`[${this.logTag()}] Failed to restore deferred replies:`, err);
-    }
+    await super.dispose();
   }
 
   private spawnProvider(): BaseProvider {
