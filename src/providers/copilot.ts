@@ -98,7 +98,7 @@ export class CopilotCodeProvider extends BaseProvider {
 		});
 	}
 
-	private async sendAndWaitForDiscordReply(session: CopilotSession, options: MessageOptions, timeoutMs = 60_000): Promise<void> {
+	private async sendAndWaitForDiscordReply(session: CopilotSession, options: MessageOptions, timeoutMs = 180_000): Promise<void> {
 		const { messenger } = this.context;
 		const request = messenger.activeRequest;
 		const signal = request?.signal;
@@ -132,7 +132,7 @@ export class CopilotCodeProvider extends BaseProvider {
 		});
 
 		// A question has its own Discord timeout. Overlapping questions must
-		// neither consume inference time nor grant another full minute each.
+		// neither consume inference time nor reset the timer.
 		messenger.pauseForInput = () => {
 			if (ended) return () => {};
 			if (++waiting === 1) {

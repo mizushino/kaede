@@ -179,7 +179,7 @@ test('Copilot suspends only the time spent waiting for input, including overlapp
   react('999', '✅');
   assert.equal(await approval, true);
   assert.equal(messenger.activeRequest?.questionAsked, true);
-  t.mock.timers.tick(39_999);
+  t.mock.timers.tick(159_999);
   assert.equal(abort.mock.callCount(), 0);
   t.mock.timers.tick(1);
   await rejected;
