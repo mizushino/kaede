@@ -172,7 +172,7 @@ export abstract class Bot {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`Download failed: ${response.status}`);
     const buffer = Buffer.from(await response.arrayBuffer());
-    await writeFile(destPath, buffer);
+    await writeFile(destPath, buffer, { flag: 'wx', mode: 0o600 });
   }
 
   protected resolveSessionKey(channelId: string, guildId?: string, userId?: string): string {

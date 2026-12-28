@@ -1,3 +1,4 @@
+import { isAdmin } from '../security/admin.js';
 import { Client, ActivityType, TextChannel, ThreadChannel, AttachmentBuilder, Message } from 'discord.js';
 import { attachmentBytes } from '../security/attachments.js';
 import path from 'path';
@@ -115,7 +116,8 @@ export class DiscordMessenger extends Messenger {
       let settled = false;
       const collector = msg.createReactionCollector({
         filter: (reaction, user) => {
-          if (user.id === botId) return false;
+          if (user.bot || user.id === botId) return false;
+          if (process.env.BOT_ADMIN_IDS?.trim() && !isAdmin(user.id)) return false;
           return reaction.emoji.name === '✅' || reaction.emoji.name === '❌';
         },
         max: 1,
@@ -193,7 +195,7 @@ export class DiscordMessenger extends Messenger {
       const reactionCollector = hasChoices
         ? msg.createReactionCollector({
             filter: (reaction, user) => {
-              if (user.id === botId) return false;
+              if (user.bot || user.id === botId) return false;
               const idx = getChoiceIndexFromReaction(reaction);
               return idx >= 0 && idx < choices.length;
             },

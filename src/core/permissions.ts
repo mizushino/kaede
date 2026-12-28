@@ -47,9 +47,8 @@ function describeRequest(request: PermissionRequest): string {
     return null;
   };
 
-  // Log the full request for debugging
   const { kind, toolCallId, ...rest } = r;
-  logger.log(`[Permission] kind=${kind}`, JSON.stringify(rest).slice(0, 500));
+  logger.log(`[Permission] kind=${kind}`);
 
   switch (request.kind) {
     case 'shell': {

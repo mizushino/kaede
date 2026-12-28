@@ -1,0 +1,106 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import type { AutocompleteInteraction, ChatInputCommandInteraction, Message } from 'discord.js';
+import { PromptLoader } from '../src/core/prompts.js';
+import { allowed, complete, definitions, dispatch } from '../src/discord/commands/index.js';
+import type { Commands } from '../src/discord/commands/types.js';
+import { choices } from '../src/discord/commands/restart.js';
+import { receive, textWatch, type MessageContext } from '../src/discord/messages.js';
+import { ResponseFilter } from '../src/discord/response_filter.js';
+
+function fixture(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'discord-commands-'));
+  const old = process.env;
+  process.env = {...old, ENABLE_FUNCTION_TOOLS: '1', ENABLE_SCHEDULE_TOOLS: '1',
+    BOT_ADMIN_IDS: '123, 456', RESPONSE_MODE: 'all', KAEDE_BOT_LIST: '["","default","bot"]' };
+  t.after(() => {
+    process.env = old;
+    fs.rmSync(dir, {recursive:true, force:true});
+  });
+  return dir;
+}
+
+test('Discord command catalog keeps built-ins, provider options and opt-in GROWTH reserved', async t => {
+  const dir = fixture(t);
+  const commands = path.join(dir, 'prompts', 'commands');
+  fs.mkdirSync(commands,{recursive:true});
+  for (const name of ['summary','growth','function','restart','schedule','Bad Name']) {
+    fs.writeFileSync(path.join(commands, name + '.prompt.md'), 'test');
+  }
+  const ctx = { promptLoader: new PromptLoader(undefined,dir), learning:true } as Commands;
+  const items = await definitions(ctx);
+  assert.deepEqual(items.map(x => x.name), ['clear','watch','stats','context','model','restart','schedule','function','growth','summary']);
+  const subcommands = (name:string) => items.find(x => x.name === name)?.options?.map(o => o.name);
+  assert.deepEqual(subcommands('growth'), ['join','status','run','recheck','approve','reject','rollback',
+    'compare','memory','recover','monthly','dashboard','progress','pause','resume','doctor','forget']);
+  assert.deepEqual(subcommands('model'), ['get','list','set']);
+  assert.deepEqual(subcommands('function'), ['list','info','delete']);
+  assert.deepEqual(subcommands('schedule'), ['add','list','remove']);
+  assert.deepEqual(subcommands('restart'), ['env']);
+  assert.deepEqual(subcommands('watch'), ['all','mention','off','reset','keyword']);
+  process.env.ENABLE_SCHEDULE_TOOLS = process.env.ENABLE_FUNCTION_TOOLS = '0';
+  ctx.learning = false;
+  assert.deepEqual((await definitions(ctx)).map(x => x.name), ['clear','watch','stats','context','model','restart','summary']);
+});
+
+test('admin authorization is enforced before execution and autocomplete even with old registrations', async t => {
+  fixture(t);
+  function interaction(commandName: string, id: string) {
+    return {commandName, user:{id}, memberPermissions:{has:()=>true}} as unknown as ChatInputCommandInteraction;
+  }
+  assert.deepEqual(choices(),['.env','default','bot']);
+  for (const name of ['restart','schedule','function','watch']) {
+    assert.equal(allowed(interaction(name,'100')),false);
+    assert.equal(allowed(interaction(name,'456')),true);
+    let replies = 0;
+    const ctx = {} as Commands;
+    await dispatch(ctx, Object.assign(interaction(name,'100'), {reply:async ()=>{replies++;}}));
+    assert.equal(replies,1);
+    let options: unknown;
+    await complete(ctx, {...interaction(name,'100'),respond:async (x:unknown)=>{options=x;}} as unknown as AutocompleteInteraction);
+    assert.deepEqual(options,[]);
+  }
+  delete process.env.BOT_ADMIN_IDS;
+  assert.ok(allowed(interaction('watch','100')));
+  assert.equal(allowed(interaction('restart','100')),false);
+});
+
+test('text watch is standalone, admin-only, and never accepts bots or webhooks', async t => {
+  const filter = new ResponseFilter(fixture(t));
+  const message = (content: string, id='123', bot=false, webhookId?:string) => ({
+    content, author:{id,bot}, channelId:'1', guildId:'2', webhookId, react:async()=>{},
+  }) as unknown as Message;
+  assert.equal(await textWatch(message('please explain !watch off'),filter),false);
+  await textWatch(message('!watch off','9'),filter);
+  await textWatch(message('!watch off','123',true),filter);
+  await textWatch(message('!watch off','123',false,'8'),filter);
+  assert.equal(filter.getOverride('1'),undefined);
+  await textWatch(message('!watch keyword a, B'),filter);
+  assert.deepEqual(filter.getEffectiveKeywords('1'),['a','b']);
+  await textWatch(message('!watch reset'),filter);
+  assert.equal(filter.getOverride('1'),undefined);
+});
+
+test('ignored messages never reach the agent, downloads or learning store', async t => {
+  const filter = new ResponseFilter(fixture(t));
+  let calls = 0;
+  const seen = new Set<string>();
+  const ctx = {
+    filter, duplicate(id:string) { if (seen.has(id)) return true; seen.add(id); return false; },
+    agent: async () => ({processMessage:async () => {calls++;}}),
+  } as MessageContext;
+  const message = {id:'1',author:{id:'123'},content:'hello', client:{user:{id:'1'}},
+    channel:{id:'1'},channelId:'1', attachments:new Map()} as unknown as Message;
+  for (const extra of [{author:{bot:true}},{webhookId:'7'},{system:true},{interactionMetadata:{}}]) {
+    await receive(ctx, {...message,...extra} as Message);
+  }
+  assert.equal(calls,0);
+  await receive(ctx,message);
+  await receive(ctx,message);
+  filter.setOverride('1','off');
+  await receive(ctx,{...message,id:'2'} as Message);
+  assert.equal(calls,1);
+});

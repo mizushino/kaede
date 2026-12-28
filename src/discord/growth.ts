@@ -1,3 +1,4 @@
+import { isAdmin } from '../security/admin.js';
 import { monthly } from '../core/growth/report.js';
 import { progress } from '../core/growth/cycle.js';
 import { GrowthPaused, setPaused } from '../core/growth/stop.js';
@@ -88,8 +89,7 @@ export async function handleGrowthCommand(
     if (['pause', 'resume', 'doctor', 'progress', 'monthly', 'dashboard'].includes(action)) {
       // Changes affect every guild served by this bot. Guild membership or
       // server administrator privileges alone do not grant this authority.
-      const admins = process.env.GROWTH_ADMIN_IDS?.split(',').map(id => id.trim()) ?? [];
-      if (!admins.includes(user)) {
+      if (!isAdmin(user, process.env, 'GROWTH_ADMIN_IDS')) {
         await interaction.editReply('この操作はボットの成長管理者専用です。');
         return;
       }
