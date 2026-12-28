@@ -5,6 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { BudgetExceeded, withControl } from '../src/core/growth/control.js';
 import { askModel } from '../src/core/growth/model.js';
+import { week, weeklyGoal } from '../src/core/growth/strategy.js';
 
 function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-budget-'));
@@ -35,6 +36,25 @@ test('zero time, bytes or commit allowance stops work before spending', async t 
   }
   assert.equal(request.mock.callCount(), 0);
   await assert.rejects(withControl({ ...env, GROWTH_MAX_COMMITS_PER_DAY: '0' }, async run => run.charge({ commits: 1 })), /commits/);
+});
+
+test('weekly focus responds to actual performance, persists, reviews, and honors owner priority', async t => {
+  const env = fixture(t);
+  const recent = { completed: 20, success: 20, up: 8, down: 0, corrected: 8, last: 0 };
+  const now = Date.now();
+  await withControl(env, async run => {
+    assert.equal(weeklyGoal(run, env, recent, now).task, 'accuracy');
+  });
+  await withControl(env, async run => {
+    const changed = { ...recent, corrected: 0, success: 15 };
+    assert.equal(weeklyGoal(run, env, changed, now + 1).task, 'accuracy');
+    const next = weeklyGoal(run, env, changed, now + week);
+    assert.equal(next.task, 'reliability');
+    assert.match(next.report, /40% → 0% 改善/);
+    const manual = weeklyGoal(run, { ...env, GROWTH_OBJECTIVES: 'private-owner-goal' }, changed, now + week);
+    assert.equal(manual.task, 'owner');
+    assert.doesNotMatch(JSON.stringify(manual) + run.get('goal'), /private-owner-goal/);
+  });
 });
 
 import { isPaused, setPaused, GrowthPaused } from '../src/core/growth/stop.js';

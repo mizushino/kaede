@@ -1,0 +1,122 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { BudgetExceeded, withControl } from '../src/core/growth/control.js';
+import { exercises, practice, studyHint } from '../src/core/growth/practice.js';
+import { setPaused } from '../src/core/growth/stop.js';
+import { remember, roadmap, week, weeklyGoal } from '../src/core/growth/strategy.js';
+
+function fixture(t: TestContext) {
+  const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-training-'));
+  t.after(() => fs.rmSync(CONFIG_DIR, { recursive: true, force: true }));
+  return { CONFIG_DIR, AGENT_MODEL: 'local', GROWTH_TIMEZONE: 'UTC' };
+}
+const now = Date.UTC(2026, 11, 20);
+const day = (time: number) => new Date(time).toISOString().slice(0,10);
+const rows = exercises(day(now));
+const correct = Object.fromEntries(rows.map(item => [item.id, item.answer]));
+const initial = { ...correct, correction1: '?', correction2: '?' };
+
+test('study on held-out tasks grades locally, scopes the tactic to model/topic/time, and survives restart', async t => {
+  const env = fixture(t);
+  let n = 0;
+  assert.notDeepEqual(exercises('tomorrow'), rows);
+  const solve = async (_: unknown, _prompt: string, data: unknown) => {
+    const { tasks } = data as { tasks: {id: string; question: string; method?: string}[] };
+    assert.equal(tasks.length, 18);
+    assert.deepEqual(tasks.map(({id,question}) => ({id,question})), rows.map(({id,question}) => ({id,question})));
+    assert.doesNotMatch(JSON.stringify(data), /answer|expected/);
+    assert.equal(tasks.filter(q => q.method).length, n ? 3 : 0);
+    return n++ ? correct : initial;
+  };
+  assert.match(await withControl(env, run => practice(env, run, now, solve)), /1\/3 → 3\/3　手順を採用/);
+  assert.equal(await withControl(env, run => practice(env, run, now, solve)), '');
+  assert.equal(n, 2);
+  assert.match(studyHint(env, '訂正', now)!.lesson, /明示された訂正/);
+  for (const overrides of [{ AGENT_MODEL: 'other' }, { GROWTH_CHAT_URL: 'https://example.org' },
+    { GROWTH_TRAINING_ENABLED: '0' }, { GROWTH_CURIOSITY_ENABLED: '0' }, { GROWTH_REFLECT_WITH_AI: '0' }]) {
+    assert.equal(studyHint({ ...env, ...overrides }, '訂正', now), undefined);
+  }
+  assert.equal(studyHint(env, '天気', now), undefined);
+  assert.equal(studyHint(env, '訂正', now + week), undefined);
+  setPaused(env, true);
+  assert.equal(studyHint(env, '訂正', now), undefined);
+});
+
+test('incomplete evaluation can retry, losing a previous answer prevents adoption, and budgets apply', async t => {
+  const env = fixture(t);
+  await assert.rejects(withControl({ ...env, GROWTH_MAX_AI_CALLS: '1' }, run =>
+    practice(env, run, now, async () => assert.fail())), BudgetExceeded);
+  await assert.rejects(withControl(env, run => practice(env, run, now, async () => ({}))), /Incomplete/);
+  let n = 0;
+  const solve = async () => n++ ? { ...correct, scope0: '?' } : initial;
+  assert.match(await withControl(env, run => practice(env, run, now, solve)), /見送り/);
+  assert.equal(studyHint(env, '訂正', now), undefined);
+  await withControl(env, async run => assert.equal(run.available('experiments'), 4));
+});
+
+test('four-week plan uses new observations only, detects stagnation, reviews and respects owner changes', async t => {
+  const env = fixture(t);
+  await withControl(env, async run => {
+    const current = { completed: 20, success: 13, corrected: 1, up: 2, down: 0, last: now };
+    const step = (w: number, changed = {}, owner = '') => {
+      const o = { ...current, ...changed };
+      const at = now + w*week;
+      weeklyGoal(run, { ...env, GROWTH_OBJECTIVES: owner }, o, at);
+      return roadmap(run, o, at);
+    };
+    assert.match(step(0), /実行失敗.*第1週/);
+    assert.match(step(1), /第2週/);
+    assert.doesNotMatch(step(1, { last: now+week }), /停滞/);
+    assert.doesNotMatch(step(2), /停滞/);
+    assert.match(step(2, { last: now+2*week }), /停滞/);
+    assert.doesNotMatch(step(3, { last: now+3*week, success: 19 }), /停滞/);
+    assert.match(step(4, { success: 20 }), /35% → 0%/);
+    assert.match(step(4, {}, 'private'), /管理者.*第1週/);
+    assert.doesNotMatch(run.get('horizon')!, /private/);
+    for (let i=0; i<3; i++) remember('base', 'test', 'owner', 'regression');
+    assert.match(roadmap(run, current, Date.now()), /停滞/);
+  });
+});
+
+test('simultaneous starts share one exercise, a perfect result saves a call and unlocks harder transfer tasks', async t => {
+  const env = fixture(t);
+  const key = Promise.withResolvers<void>();
+  const next = Promise.withResolvers<void>();
+  let calls = 0;
+  const solving = withControl(env, run => practice(env, run, now, async () => {
+    calls++;
+    key.resolve();
+    await next.promise;
+    return correct;
+  }));
+  await key.promise;
+  assert.equal(await withControl(env, run => practice(env, run, now, async () => assert.fail())), '');
+  next.resolve();
+  assert.match(await solving, /全問正解/);
+  assert.equal(calls, 1);
+  const later = now + 86_400_000;
+  const harder = exercises(day(later), true);
+  assert.deepEqual(harder.slice(0,6), rows.slice(0,6));
+  const result = await withControl(env, run => practice(env, run, later, async (_, _instructions, input) => {
+    const tasks = (input as {tasks: {question: string}[]}).tasks;
+    assert.deepEqual(tasks.map(t => t.question), harder.map(t => t.question));
+    return Object.fromEntries(harder.map(t => [t.id,t.answer]));
+  }));
+  assert.match(result, /応用/);
+});
+
+test('a previously promoted procedure is suspended on poor transfer to fresh examples', async t => {
+  const env = fixture(t);
+  let calls = 0;
+  await withControl(env, run => practice(env, run, now, async () => calls++ ? correct : initial));
+  const tomorrow = now+86_400_000;
+  assert.ok(studyHint(env, '訂正', tomorrow));
+  const fresh = exercises(day(tomorrow));
+  const bad = Object.fromEntries(fresh.map(t => [t.id, t.subject === 'correction' ? '?' : t.answer]));
+  const report = await withControl(env, run => practice(env, run, tomorrow, async () => bad));
+  assert.match(report, /再試験で停止「訂正の反映」/);
+  assert.equal(studyHint(env, '訂正', tomorrow), undefined);
+});
