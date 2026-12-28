@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { Writable } from 'node:stream';
+import { type Readable, Writable } from 'node:stream';
 
 export interface ConsoleIO {
   print(message: string): void;
@@ -11,9 +11,9 @@ export class Cancelled extends Error {}
 // Parser, filesystem and Git errors can contain secrets or file contents.
 export class OperatorError extends Error {}
 
-export function terminal() {
-  const { stdin, stdout } = process;
-  let hidden = false;
+export function terminal(stdin: Readable & { isTTY?: boolean } = process.stdin, stdout: Writable = process.stdout) {
+  let hidden = true;
+  let queued = 0;
   const output = new Writable({
     write(chunk, _encoding, done) {
       if (!hidden) stdout.write(chunk);
@@ -22,18 +22,26 @@ export function terminal() {
   });
   const rl = createInterface({ input: stdin, output, terminal: !!stdin.isTTY, historySize: 0 });
   rl.on('SIGINT', () => rl.close());
+  // A single paste may contain several answers. readline echoes an entire
+  // chunk synchronously, before an async wizard can ask the next question.
+  // Mute at the first newline and only resume when the next field is known.
+  rl.on('line', () => { hidden = true; queued++; });
   const stream = rl[Symbol.asyncIterator]();
   return {
     print(message: string) { stdout.write(message + '\n'); },
     async read(prompt: string, secret = false) {
-      stdout.write(prompt + ' > ');
-      hidden = secret;
+      const label = prompt + ' > ';
+      rl.setPrompt(label);
+      stdout.write(label);
+      hidden = secret || queued > 0;
+      const muted = hidden;
       try {
         const next = await stream.next();
+        if (!next.done) queued--;
         return next.done ? undefined : next.value;
       } finally {
-        hidden = false;
-        if (secret || !stdin.isTTY) stdout.write('\n');
+        hidden = true;
+        if (muted || !stdin.isTTY) stdout.write('\n');
       }
     },
     close() { rl.close(); },

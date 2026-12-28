@@ -3,9 +3,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { resolveBotEnv } from '../src/core/config.js';
-import { type ConsoleIO } from '../src/cli/dialog.js';
+import { terminal, type ConsoleIO } from '../src/cli/dialog.js';
 import { locations, read, tree, transaction } from '../src/cli/files.js';
 import { backup, migrate, restore, saveWizard } from '../src/cli/manage.js';
 
@@ -76,6 +77,24 @@ test('wizard supports retries, cancellation, EOF and safe name handling before w
   assert.match(cli(['init', p.id], [...basic.slice(0, -1), 'n']), /中止/);
   cli(['init', '../unsafe'], [], 1);
   assert.deepEqual(fs.readdirSync(root), before);
+});
+
+test('TTY does not echo secrets pasted together with the preceding visible answer', async t => {
+  const { p, root } = fixture(t);
+  const stdin = Object.assign(new PassThrough(), { isTTY: true });
+  const stdout = new PassThrough();
+  const io = terminal(stdin, stdout);
+  t.after(() => io.close());
+  let log = '';
+  stdout.on('data', chunk => { log += chunk; });
+  const save = saveWizard(io, root, p.id, false);
+  stdin.write(basic.join('\r') + '\r');
+  await save;
+  assert.match(log, /codex/);
+  assert.doesNotMatch(log, /SAMPLE-token|private-test-key/);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.DISCORD_BOT_TOKEN, token);
+  assert.equal(env.CODEX_API_KEY, apiKey);
 });
 
 test('setup retains credentials and custom files, and never adds existing contents to Git', async t => {
