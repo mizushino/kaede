@@ -7,6 +7,7 @@ import { logger } from './logger.js';
 export const chatSettings = z.strictObject({
   language: z.string().trim().min(1).max(40),
   replyStyle: z.string().trim().min(1).max(160),
+  clarification: z.enum(['ask', 'suggest']).optional(),
 });
 
 export function readText(root: string, name: string, limit = 16 * 1024) {
@@ -58,9 +59,11 @@ export function chatInstructions(root: string, env = process.env): string {
   const settings = read('config.json');
   if (settings) {
     try {
-      const { language, replyStyle } = chatSettings.parse(JSON.parse(settings));
+      const { language, replyStyle, clarification } = chatSettings.parse(JSON.parse(settings));
       lines.push(language === 'auto' ? "Use the user's language." : 'Preferred language: ' + language);
       lines.push('Response style: ' + replyStyle);
+      if (clarification === 'ask') lines.push('Ask about missing details before answering.');
+      if (clarification === 'suggest') lines.push('For minor ambiguity, give a tentative answer and state assumptions.');
     } catch { logger.warn('[Workspace] Invalid chat settings in config.json'); }
   }
   const document = read(manual);

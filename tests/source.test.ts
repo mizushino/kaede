@@ -407,6 +407,34 @@ test('speed policy can select the larger passing solution and the remaining budg
   assert.equal(head(), before);
 });
 
+test('workspace evaluation ranks only passing changes and always yields to administrator policy', async t => {
+  const { env, dir } = await fixture(t);
+  const settings = path.join(dir, 'growth/interests.json');
+  await fs.mkdir(path.dirname(settings));
+  const original = git(dir, 'show', 'main:' + file);
+  const snapshot = { base: 'base', modes: new Map([[file, '100644']]), sources: { [file]: original } };
+  const larger = { ...edit, replace: 'return Number(a + b)' };
+  const broken = { ...edit, replace: 'return 0' };
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const check = async (cwd: string, test?: string) => {
+    if (!test) return true;
+    const code = await fs.readFile(path.join(cwd, file), 'utf8');
+    elapsed += code.includes(larger.replace) ? 2 : code.includes(edit.replace) ? 10 : 1;
+    return code.includes('a + b');
+  };
+  async function best(workspace: string, owner?: string) {
+    await fs.writeFile(settings, JSON.stringify({ evaluation: workspace }));
+    const result = await compete(dir, snapshot, [edit, larger, broken], { check }, { ...env, GROWTH_EVALUATION: owner });
+    assert.equal(result.results.length, 2);
+    return result.results[0].edit.replace;
+  }
+  assert.equal(await best('speed'), larger.replace);
+  assert.equal(await best('speed', 'smallest'), edit.replace);
+  assert.equal(await best('smallest', 'speed'), larger.replace);
+  assert.equal(await best('invalid'), edit.replace);
+});
+
 import { setPaused, GrowthPaused } from '../src/growth/stop.js';
 
 test('no proposal can land when paused during model planning', async t => {

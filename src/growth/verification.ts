@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BudgetExceeded, control, retry, timeout } from './control.js';
-import { validateGrowthEdit } from './materials.js';
+import { loadGrowthPreferences, validateGrowthEdit } from './materials.js';
 import { reviewProposal } from './review.js';
 import { archiveDir } from './maintenance.js';
 import { recordAction, digest, previouslyFailed, remember } from './strategy.js';
@@ -62,6 +62,8 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
   const { base } = snapshot;
   const run = control();
   const task = options.task ?? 'owner';
+  // This ranks passing candidates only. Eligibility and owner checks are independent.
+  const evaluation = env.GROWTH_EVALUATION?.trim() || loadGrowthPreferences(env)?.evaluation;
   const check = options.check ?? checkInContainer;
   const prepared: Candidate[] = [];
   const seen = new Set<string>();
@@ -178,7 +180,7 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
     await fs.rm(tmp, { recursive: true, force: true });
   }
   if (!results.length) throw new Error('Candidate failed');
-  const speed = tests.size && env.GROWTH_EVALUATION === 'speed';
+  const speed = tests.size && evaluation === 'speed';
   results.sort((a, b) => speed ? a.ms - b.ms || a.size - b.size : a.size - b.size || a.ms - b.ms);
   const summary = (winner: Candidate) => (tests.size ? '元のテスト一式 ' + baselineMs + 'ms・' : '') + scores.join('、') +
     ' → 案' + (candidates.indexOf(winner) + 1) + 'を選択';

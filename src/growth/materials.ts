@@ -16,11 +16,15 @@ const keyword = text(40).refine(t => t.length >= 2 || t === '傘');
 const dictionary = z.partialRecord(operationKey, z.array(keyword).max(24));
 export const description = text(100);
 const descriptions = z.partialRecord(operationKey, description);
+export const explorationTasks = ['simplify', 'documentation', 'coverage', 'combine'] as const;
 const priorities = z.strictObject({
   interests: z.array(z.strictObject({
     topic: text(80),
     priority: z.number().int().min(1).max(10),
-  })).max(32),
+  })).max(32).default([]),
+  exploration: z.array(z.enum(explorationTasks)).min(1).max(explorationTasks.length)
+    .refine(items => new Set(items).size === items.length).optional(),
+  evaluation: z.enum(['smallest', 'speed']).optional(),
 });
 const workbook = z.strictObject({
   enabled: z.boolean().default(true),
@@ -86,13 +90,19 @@ export function loadVocabulary(env: NodeJS.ProcessEnv) {
   catch { return defaultVocabulary; }
 }
 
-function interests(env: NodeJS.ProcessEnv) {
-  return read(env, 'growth/interests.json', priorities)?.interests.sort((a,b) => b.priority - a.priority) ?? [];
+function preferences(env: NodeJS.ProcessEnv) {
+  const settings = read(env, 'growth/interests.json', priorities);
+  settings?.interests.sort((a,b) => b.priority - a.priority);
+  return settings;
+}
+
+export function loadGrowthPreferences(env: NodeJS.ProcessEnv) {
+  try { return preferences(env); }
+  catch { return undefined; }
 }
 
 export function loadInterests(env: NodeJS.ProcessEnv) {
-  try { return interests(env); }
-  catch { return []; }
+  return loadGrowthPreferences(env)?.interests ?? [];
 }
 
 function extras(env: NodeJS.ProcessEnv) {
@@ -115,6 +125,6 @@ export function loadExercises(env: NodeJS.ProcessEnv) {
 
 export function validateGrowthMaterials(env: NodeJS.ProcessEnv) {
   vocabulary(env);
-  interests(env);
+  preferences(env);
   extras(env);
 }

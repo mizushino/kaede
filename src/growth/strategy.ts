@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { control, type Control } from './control.js';
 import type { Evidence } from './model.js';
-import { loadInterests } from './materials.js';
+import { explorationTasks, loadGrowthPreferences, loadInterests } from './materials.js';
 import { curiosityEnabled } from './runner.js';
 import type { Outcomes } from './outcomes.js';
 
@@ -116,12 +116,14 @@ export function weeklyGoal(run: Control, env: NodeJS.ProcessEnv, o: Outcomes, no
     }
     const counts = run.db.prepare('SELECT task, count(*) AS n FROM attempts GROUP BY task').all();
     const count = (t: Task) => Number(counts.find(c => c.task === t)?.n || 0);
-    const explore: Task[] = ['simplify', 'documentation', 'coverage', 'combine'];
-    const leastTried = explore.filter(t => t !== previous?.task).sort((a,b) => count(a) - count(b))[0];
+    const settings = owner === digest('') && !current[focus] && curiosityEnabled(env)
+      ? loadGrowthPreferences(env) : undefined;
+    const explore = settings?.exploration ?? explorationTasks;
+    const leastTried = explore.filter(t => explore.length === 1 || t !== previous?.task)
+      .sort((a,b) => count(a) - count(b))[0];
     // Alternate personal interests and maintenance so neither can starve
     // the other. Rotate the priority-sorted topics without storing any text.
-    const choices = owner === digest('') && !current[focus] && curiosityEnabled(env) &&
-      previous?.task !== 'interest' ? loadInterests(env) : [];
+    const choices = previous?.task === 'interest' ? [] : settings?.interests ?? [];
     const lastTopic = run.get('lastInterest');
     const index = choices.findIndex(item => digest(item.topic) === lastTopic);
     const choice = choices[index + 1] ?? choices[0];
