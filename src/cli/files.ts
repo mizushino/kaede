@@ -5,7 +5,7 @@ import {
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { createHash } from 'node:crypto';
-import { botId, isSecretKey, validatePolicy } from '../core/config.js';
+import { botId, isSecretKey, pendingManagement, validatePolicy } from '../core/config.js';
 import { acquireFileLock } from '../core/file_lock.js';
 import { OperatorError } from './dialog.js';
 
@@ -160,14 +160,10 @@ export function managementWarning(root: string, id: string) {
   if (lstatSync(legacy, { throwIfNoEntry: false })?.isDirectory()) {
     return '旧形式の .kaede/.manage.lock があります。管理処理の停止と workspace-staging-* の原本を確認後、ロックディレクトリを退避してください。';
   }
-  if (!validName(id)) return;
-  const prefix = 'workspace-staging-' + id + '.';
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (entry.isDirectory() && entry.name.startsWith(prefix) && /^[a-zA-Z0-9]{6}$/.test(entry.name.slice(prefix.length)) &&
-        existsSync(safePath(path.join(root, entry.name, 'moves.jsonl')))) {
-      return '管理処理が実行中または中断されています。停止を確認し、' + entry.name +
-        '/moves.jsonl と原本を照合して復旧後、作業ディレクトリを退避してください。';
-    }
+  const stage = pendingManagement(root, id);
+  if (stage) {
+    return '管理処理が実行中または中断されています。停止を確認し、' + stage +
+      '/moves.jsonl と原本を照合して復旧後、作業ディレクトリを退避してください。';
   }
 }
 

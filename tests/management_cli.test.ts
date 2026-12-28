@@ -270,11 +270,32 @@ test('management recovers a crashed lock but preserves interrupted file moves fo
   const messages: string[] = [];
   assert.equal(await doctor({ ...input(), print: line => messages.push(line) }, root, p.id), false);
   assert.ok(messages.some(line => line.includes(stage)));
+  assert.throws(() => resolveBotEnv(p.id, {}, root), /doctor/);
   await assert.rejects(transaction(p, async () => {}), /moves\.jsonl/);
   await assert.rejects(saveWizard(choose({}), root, p.id, true), /moves\.jsonl/);
   await transaction(locations(root, 'other'), async () => {});
   assert.equal(read(saved), original);
   assert.equal(read(file), 'new');
+});
+
+test('a partially published credential change stops only the target bot', async t => {
+  const { root, p } = fixture(t);
+  for (const bot of [p, locations(root, p.id + '2')]) {
+    fs.mkdirSync(bot.state, { recursive: true });
+    fs.writeFileSync(path.join(bot.state, '.env'), 'GROWTH_API_KEY=old');
+    fs.writeFileSync(path.join(bot.state, 'policy.json'), '{"GROWTH_CHAT_URL":"https://old.invalid"}');
+  }
+  await transaction(p, async (stage, move) => {
+    fs.writeFileSync(path.join(stage, '.env'), 'GROWTH_API_KEY=new');
+    move(path.join(stage, '.env'), path.join(p.state, '.env'), true);
+    assert.throws(() => resolveBotEnv(p.id, {}, root), /doctor/);
+    assert.equal(resolveBotEnv(p.id + '2', {}, root).GROWTH_API_KEY, 'old');
+    fs.writeFileSync(path.join(stage, 'policy.json'), '{"GROWTH_CHAT_URL":"https://new.invalid"}');
+    move(path.join(stage, 'policy.json'), path.join(p.state, 'policy.json'), true);
+  });
+  const updated = resolveBotEnv(p.id, {}, root);
+  assert.equal(updated.GROWTH_CHAT_URL, 'https://new.invalid');
+  assert.equal(updated.GROWTH_API_KEY, 'new');
 });
 
 test('legacy lock directories are reported without guessing whether their owners are alive', async t => {

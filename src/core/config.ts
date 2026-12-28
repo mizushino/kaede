@@ -92,22 +92,72 @@ export function systemEnvironment(base: NodeJS.ProcessEnv) {
   return Object.fromEntries(Object.entries(base).filter(([k]) => /^(PATH|USER|LANG|LC_.*|TZ|HOME|SHELL|TERM|NODE_ENV|pm_id|pm_err_log_path|NO_COLOR|FORCE_COLOR)$/.test(k)));
 }
 
+// The CLI flushes this journal before the first rename and keeps it through
+// the last move or rollback. Other bots can start while this one is offline.
+export function pendingManagement(root: string, id: string) {
+  if (!botId.test(id)) return;
+  const prefix = 'workspace-staging-' + id + '.';
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const name = entry.name;
+    if (!entry.isDirectory() || !name.startsWith(prefix) || !/^[a-zA-Z0-9]{6}$/.test(name.slice(prefix.length))) continue;
+    const journal = workspacePath(root, path.join(name, 'moves.jsonl'));
+    if (fs.lstatSync(journal, { throwIfNoEntry: false })) return name;
+  }
+}
+
+// Pin both files across the journal check. Even a transaction that finishes
+// during startup cannot swap a new key into a descriptor for the old policy.
+// No reader lock needs to be created on a read-only or unmanaged install.
+function managedSettings(root: string, agent: string) {
+  const opened = new Map<string, number | undefined>();
+  function open(name: string) {
+    const file = workspacePath(root, path.join('.kaede', agent, name));
+    let fd: number | undefined;
+    try { fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    opened.set(file, fd);
+    return fd;
+  }
+  try {
+    const policy = open('policy.json');
+    const credentials = policy === undefined ? undefined : open('.env');
+    if (pendingManagement(root, agent)) throw new Error('Bot management pending. Run doctor before starting.');
+    for (const [file, fd] of opened) {
+      const held = fd === undefined ? undefined : fs.fstatSync(fd, { bigint: true });
+      const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      if ((held && (!held.isFile() || held.nlink !== 1n)) || held?.dev !== current?.dev || held?.ino !== current?.ino) {
+        throw new Error('Bot settings changed during startup. Retry after management finishes.');
+      }
+    }
+    if (policy !== undefined) return {
+      policy: fs.readFileSync(policy, 'utf8'),
+      credentials: credentials === undefined ? '' : fs.readFileSync(credentials, 'utf8'),
+    };
+  } finally {
+    for (const fd of opened.values()) if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 export function resolveBotEnv(agent = '', base: NodeJS.ProcessEnv = process.env, root = process.cwd()): NodeJS.ProcessEnv {
   if (agent && !/^[\w-]+$/.test(agent)) throw new Error('Invalid AGENT');
-  const state = path.join('.kaede', agent);
-  const policy = agent ? read(root, path.join(state, 'policy.json')) : undefined;
-  if (policy !== undefined) {
+  const settings = agent ? managedSettings(root, agent) : undefined;
+  if (settings) {
     if (!botId.test(agent)) throw new Error('Invalid managed bot name');
-    const credentials = parseEnv(read(root, path.join(state, '.env')) ?? '');
+    const state = path.join('.kaede', agent);
+    const credentials = parseEnv(settings.credentials);
     if (Object.keys(credentials).some(k => !isSecretKey(k))) throw new Error('Invalid key in bot credentials');
     // A supervised restart must not inherit another bot's credentials or settings.
     return {
-      ...systemEnvironment(base), ...validatePolicy(JSON.parse(policy)), ...credentials,
+      ...systemEnvironment(base), ...validatePolicy(JSON.parse(settings.policy)), ...credentials,
       AGENT: agent, AGENT_NAME: agent, KAEDE_MANAGED: '1',
       WORKSPACE_DIR: path.resolve(root, 'workspace', agent), CONFIG_DIR: path.resolve(root, state),
       TEMPORARY_DIR: path.resolve(root, state, 'tmp'),
     };
   }
+  return legacyEnv(agent, base, root);
+}
+
+function legacyEnv(agent: string, base: NodeJS.ProcessEnv, root: string) {
   const defaults = parseEnv(read(root, '.env.defaults') ?? '');
   const selected = parseEnv(read(root, agent ? '.env.' + agent : '.env') ?? '');
   return { ...base, ...defaults, ...selected, AGENT: agent, KAEDE_MANAGED: '' };
@@ -135,7 +185,7 @@ function registeredPaths(id: string, root = process.cwd()) {
   if (id && fs.existsSync(path.join(root, '.kaede', id, 'policy.json'))) {
     return botPaths({ AGENT_NAME: id, WORKSPACE_DIR: path.join('workspace', id) }, root);
   }
-  return botPaths(resolveBotEnv(id, {}, root), root);
+  return botPaths(legacyEnv(id, {}, root), root);
 }
 
 export function assertAvailableWorkspace(dir: string, excludeAgent?: string, root = process.cwd(), state = false) {
@@ -171,7 +221,7 @@ export function loadBotEnvironment() {
   const id = process.env.AGENT?.trim() || '';
   let env: NodeJS.ProcessEnv;
   try { env = resolveBotEnv(id); }
-  catch { throw new Error('Invalid bot settings. Check the bot name, policy and credentials.'); }
+  catch { throw new Error('Invalid or incomplete bot settings. Check the bot name and run doctor before starting.'); }
   const paths = runtimeConfig(env);
   const names = listBots();
   if (names.length) {
