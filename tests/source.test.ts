@@ -464,3 +464,66 @@ test('failed checkout smoke check restores the previous tree and records a faile
   assert.equal(head(),activeRevision(env));
   assert.equal(git(dir,'diff',old,head()),'');
 });
+
+test('a project researches committed references, proposes a change and waits for adoption across restarts', async t => {
+  const { env, dir, head } = await fixture(t);
+  git(dir,'restore','--staged','--worktree',file);
+  await fs.mkdir(path.join(dir,'docs'));
+  await fs.writeFile(path.join(dir,'docs/base.md'),'When something is uncertain ask before making changes.');
+  git(dir,'add','docs');
+  git(dir,'-c','user.name=fixture','-c','user.email=fixture@example.org','commit','-qm','guide');
+  const ai = { ...env, GROWTH_SOURCE_ENABLED:'1', GROWTH_CHAT_URL:'https://model.invalid', GROWTH_MODEL:'test', GROWTH_MAX_RETRIES:'0' };
+  const impact = new WorkspaceImpact();
+  impact.observe(['1','2'].map(id => ({ id, at:Date.now(), question:'private query', replyId:id+'0',answer:'分かりません' })));
+  const zero = { requests:0, failures:0, down:0, corrections:0 };
+  const day = 86400000;
+  const start = Date.now();
+  const cycle = (i:number) => runWorkspaceCycle(ai,zero,start+day*i,impact);
+  const read = () => withControl(ai,async run => JSON.parse(run.get('project')!));
+  let calls = 0;
+  t.mock.method(globalThis,'fetch',async (_url:string,opt:RequestInit) => {
+    calls++;
+    assert.doesNotMatch(String(opt.body),/private query/);
+    assert.match(String(opt.body),/When something is uncertain/);
+    const proposal = calls===1 ? { approach:'guide',reference:0 } : {file:'docs/help.md',find:'',replace:'Ask before making changes.'};
+    return Response.json({choices:[{message:{content:JSON.stringify(proposal)}}]});
+  });
+  await cycle(0);
+  assert.equal((await read()).stage,'research');
+  await cycle(1);
+  assert.equal((await read()).stage,'build');
+  await cycle(1);
+  assert.equal(calls,1);
+  await cycle(2);
+  assert.equal((await read()).sha,head());
+  assert.equal((await read()).stage,'review');
+  await cycle(3);
+  assert.equal((await read()).stage,'review');
+  git(dir,'merge','--ff-only','growth/child');
+  await cycle(4);
+  assert.equal((await read()).stage,'measure');
+  await cycle(11);
+  assert.equal((await read()).stage,'done');
+  assert.match((await read()).conclusion,/不足/);
+});
+
+test('a proposed tool must pass a separate createTools contract, even when its own example passes',async t=>{
+  const {env,dir,head}=await fixture(t);
+  const before=head();
+  const plan=async()=>({
+    file:'functions/label.ts',find:'',
+    replace:"export function createTools() { return [{ handler: async () => 'done' }]; }",
+    test:"import { createTools } from '../functions/label.ts'; await createTools()[0].handler({});",
+  });
+  let contracts=0;
+  const check=async (cwd:string,test?:string)=>{
+    if(!test) return true;
+    if(test.startsWith('tests/tool-')) contracts++;
+    try {execFileSync(process.execPath,[test],{cwd,stdio:'pipe'});return true;} catch {return false;}
+  };
+  await assert.rejects(withControl(env,()=>evolveSource(env,metrics,{plan,check,
+    project:{brief:'tool',tool:true,finish:()=>assert.fail()}})),/Candidate failed/);
+  assert.equal(contracts,2);
+  assert.equal(head(),before);
+  assert.equal(git(dir,'ls-files','functions/label.ts'),'');
+});

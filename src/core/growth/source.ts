@@ -1,3 +1,4 @@
+import { advanceProject } from './project.js';
 import { acceptance, adopt, reviewProposal } from './review.js';
 import { BudgetExceeded, control, limit, retry, timeout, withControl } from './control.js';
 import { actions, recordAction, digest, history, previouslyFailed, remember, urgent, weeklyGoal, week, type Task } from './strategy.js';
@@ -102,6 +103,7 @@ type Candidate = { edit: Edit; content: string; fingerprint: string; size: numbe
 type Snapshot = Awaited<ReturnType<typeof snapshot>>;
 type Options = {
   revert?: boolean; plan?: Plan; check?: Check; exploration?: string; task?: Task;
+  project?: { brief: string; reference?: string; tool: boolean; finish: (sha?: string) => void };
   move?: { file: string; restore: boolean };
 };
 
@@ -138,6 +140,10 @@ async function compete(dir: string, base: string, snapshot: Snapshot, edits: Edi
     recordAction(fingerprint, edit.action ?? (edit.file.endsWith('.md') ? 'docs' : edit.find ? 'fix' : 'feature'));
     try {
       const content = await prepare(dir, snapshot, edit);
+      if (options.project?.tool && (!/^functions\/[a-zA-Z][\w-]*\.ts$/.test(edit.file) || edit.find ||
+          !/export\s+function\s+createTools\s*\(/.test(content) || !/handler/.test(edit.test ?? ''))) {
+        throw new Error('Invalid tool proposal');
+      }
       const size = Buffer.byteLength(edit.find) + Buffer.byteLength(edit.replace);
       candidates.push({ edit, content, fingerprint, size, ms: 0 });
     } catch (err) {
@@ -155,6 +161,25 @@ async function compete(dir: string, base: string, snapshot: Snapshot, edits: Edi
     const regression = 'tests/learned-' + randomUUID() + '.test.ts';
     await validatePath(dir, regression, true);
     tests.set(regression, text);
+  }
+  if (options.project?.tool) {
+    // Add a contract test independent of the model's own examples. It runs
+    // in the same isolated environment and is retained with the proposal.
+    const name = 'tests/tool-' + randomUUID() + '.test.ts';
+    await validatePath(dir, name, true);
+    tests.set(name, [
+      "import assert from 'node:assert/strict';",
+      "import { createTools } from '../" + candidates[0].edit.file + "';",
+      'const tools = createTools({});',
+      'assert.ok(Array.isArray(tools) && tools.length > 0);',
+      'assert.equal(new Set(tools.map(t => t.name)).size, tools.length);',
+      'for (const t of tools) {',
+      '  assert.match(t.name, /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/);',
+      "  assert.ok(typeof t.description === 'string' && t.description.trim());",
+      "  assert.equal(t.parameters.type, 'object');",
+      "  assert.equal(typeof t.handler, 'function');",
+      '}',
+    ].join('\n'));
   }
   const tmp = await fs.mkdtemp(path.join(dir, '.git', 'growth-check-'));
   const results: Candidate[] = [];
@@ -330,15 +355,17 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
         'Never change policies, permissions, dependencies, tests or credentials. Avoid network, shell and file I/O. Return null when these are required.',
         'Preserve the existing name, persona and administrative instructions.',
         curiosityEnabled(env) ? run?.get('roadmap') || '' : '',
+        options.project?.brief || '',
         'Weekly goal: ' + (run?.get('objective') || 'Improve reliability'),
         'Avoid failed approaches. Local experiment history: ' + JSON.stringify(history()),
         'Consider consolidating duplicate logic, checking stale knowledge or updating docs. Do not invent facts. Audit: ' +
           JSON.stringify({ duplicates: auditResult.duplicates, idle: auditResult.idle, review: auditResult.review }),
         options.exploration ? 'Explore this question. Only suggest verifiable improvements. ' + options.exploration : '',
         'Highest priority owner objective: ' + (env.GROWTH_SOURCE_OBJECTIVE || env.GROWTH_OBJECTIVES || 'Improve reliability.'),
-      ].join('\n'), { sources, metrics }));
+      ].join('\n'), { sources, metrics, reference: options.project?.reference }));
       const raw = await plan(available, metricsSchema.parse(evidence));
       run?.remaining();
+      if (raw === null) options.project?.finish();
       if (raw === null) return options.task ? maintenance + '\nワークスペース変更なし' : 'ワークスペース変更なし';
       const edits = z.array(editSchema).min(1).max(5).parse(Array.isArray(raw) ? raw : [raw]).slice(0, max);
       const result = await compete(dir, base, current, edits, options, env);
@@ -401,6 +428,7 @@ export async function evolveSource(env: NodeJS.ProcessEnv, evidence: Evidence, o
   const sha = await read('commit-tree', tree, '-p', base, '-m', title);
   if (fingerprint) run?.db.prepare('INSERT OR REPLACE INTO changes VALUES (?,?,?,?)').run(sha, base, fingerprint, task);
   await git(dir, ['update-ref', '--no-deref', ref, sha, head]);
+  options.project?.finish(sha);
   let status = '';
   if (env.GROWTH_AUTO_APPLY === '1' && !options.revert) {
     status = '（レビュー待ち）';
@@ -496,6 +524,19 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
     }
     const header = sync + goal.report + '\n';
     if (urgent(evidence)) return header + await evolveSource(env, evidence, { task: goal.task });
+    const project = await advanceProject(env, run, impact, now, async () => {
+      const { dir,main } = await workspace(env);
+      return (await snapshot(dir, main)).sources;
+    });
+    if (project) {
+      const result = await evolveSource(env, evidence, { task: goal.task, project });
+      run.set('explored', String(now));
+      return header + result;
+    }
+    const current = JSON.parse(run.get('project') || 'null');
+    if (curiosityEnabled(env) && env.GROWTH_PROJECTS_ENABLED !== '0' && current && current.stage !== 'done') {
+      return header + '開発計画を継続中';
+    }
     if (!curiosityEnabled(env)) return header + '新たな改善課題なし';
     const last = Number(run.get('explored'));
     if (now - last < week) return header + '次の自主探索まで待機中';
