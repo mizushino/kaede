@@ -11,6 +11,7 @@ import { workspaceSummary } from '../growth/health.js';
 import { type ConsoleIO, OperatorError } from './dialog.js';
 import { managementWarning, safePath } from './files.js';
 import { featureSummary } from './wizard.js';
+import { cliLogin, hasLogin } from './login.js';
 
 function providerName(env: NodeJS.ProcessEnv) {
   return providers.find(p => p === (env.AGENT_PROVIDER || 'copilot')) ?? 'unknown';
@@ -61,6 +62,7 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
     } catch { /* Never print raw diagnostics. */ }
     if (!passed) ok = false;
     io.print((passed ? '✅ ' : '⚠️ ') + label);
+    return passed;
   }
   io.print(id + ' / ' + provider + ' / ' + featureSummary(env));
   await check('Node.js 24 以上', () => Number(process.versions.node.split('.')[0]) >= 24);
@@ -71,18 +73,12 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
   });
   await check('Discord トークンの設定', () => !!env.DISCORD_BOT_TOKEN && env.DISCORD_BOT_TOKEN !== 'your_bot_token_here');
   await check('プロバイダーの SDK', () => provider !== 'unknown' && !!import.meta.resolve(sdk[provider]));
-  const home = path.join(paths.config, 'home');
-  const loggedIn = (file: string) => existsSync(safePath(path.join(home, file)));
-  await check('AI の認証設定または CLI のログイン保存先（オフライン確認）', () => {
-    switch (provider) {
-      case 'copilot': return !!env.GITHUB_TOKEN || !!(env.COPILOT_PROVIDER_BASE_URL && env.AGENT_MODEL) || loggedIn('.copilot');
-      case 'codex': return !!env.CODEX_API_KEY || loggedIn('.codex/auth.json');
-      case 'claude': return !!(env.ANTHROPIC_API_KEY || env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_AUTH_TOKEN) || loggedIn('.claude');
-      case 'antigravity': return !!env.GEMINI_API_KEY || loggedIn('.gemini');
-      case 'acp': return !!env.ACP_COMMAND;
-      default: return false;
-    }
+  const login = cliLogin(env);
+  const ready = await check('AI の認証設定または CLI のログイン保存先（オフライン確認）', () => {
+    if (provider === 'acp') return !!env.ACP_COMMAND;
+    return login ? hasLogin(path.join(paths.config, 'home'), login.marker) : provider !== 'unknown';
   });
+  if (!ready) io.print(login ? '  ログインするには npm run login -- ' + id : '  設定を確認するには npm run setup -- ' + id);
   await check('管理設定と認証ファイルのアクセス権', () => ['policy.json', '.env'].every(f =>
     (statSync(safePath(path.join(paths.config, f))).mode & 0o077) === 0));
   const { issues } = readConversation(paths.workspace);

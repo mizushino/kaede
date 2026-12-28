@@ -7,6 +7,7 @@
 | `npm run init -- sakura` | 新規 Bot の設定を対話形式で作成。名前を省くと最初に質問 |
 | `npm run setup -- sakura` | 作成済みの Bot を再設定 |
 | `npm run list` | 登録済みの Bot 名、プロバイダー、有効な機能を一覧表示 |
+| `npm run login -- sakura` | 設定中の AI プロバイダーに Bot 専用ホームでログイン |
 | `npm run doctor -- sakura` | 設定や実行環境をオフラインで診断 |
 | `npm run backup -- sakura` | 設定、認証情報、ワークスペースを保存 |
 | `npm run restore -- sakura` | 最新のバックアップを復元。末尾にバックアップ ID を追加して世代を指定可能 |
@@ -66,11 +67,9 @@ GROWTH は AI 利用量や料金に日次上限を設けません。月間の利
 Git 管理を選んだ場合、初期ファイルと入力した人格・会話設定がコミットされます。**個人情報や認証情報を人格、回答形式、プロンプトに書かないでください。**
 
 ```sh
-export AGENT=sakura
-npm run --silent growth -- home
-# CLI 認証の場合は表示された専用ホームでログイン
+npm run login -- sakura  # CLI 認証の場合のみ
 npm run doctor -- sakura
-npm start
+AGENT=sakura npm start
 ```
 
 `AGENT` は起動する Bot を選びます。PM2 を使う場合はアプリごとに `env.AGENT` を設定します。
@@ -108,6 +107,6 @@ npm run restore -- sakura
 | --- | --- |
 | 初期化が同名・重複で止まる | `npm run list` で名前と保存先を確認し、作成済みなら `setup` を使用 |
 | バックアップでリンクを拒否される | シンボリックリンク、複数のハードリンクを持つファイル、特殊ファイルを確認し、対象を通常のファイルとディレクトリに整理 |
-| 診断で認証の警告が出る | Bot 専用ホームと選択したプロバイダーを確認。`doctor` は認証情報の有無や保存先を確認します。ネットワーク接続やキーの有効性は起動後に確認 |
+| 診断で認証の警告が出る | CLI 認証の場合は `npm run login -- sakura` を実行。`doctor` は認証情報の有無や保存先を確認します。ネットワーク接続やキーの有効性は起動後に確認 |
 | GROWTH の実験・コミットの残り枠や検証環境も確認したい | `AGENT=sakura npm run growth -- doctor` を実行 |
 | 復元時に整合性エラーが出る | ファイルを手で変更せず別の世代を指定。欠損や改変がある世代の復元は中止されます |

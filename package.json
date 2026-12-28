@@ -12,6 +12,7 @@
     "init": "node --import tsx src/cli/index.ts init",
     "setup": "node --import tsx src/cli/index.ts setup",
     "list": "node --import tsx src/cli/index.ts list",
+    "login": "node --import tsx src/cli/index.ts login",
     "doctor": "node --import tsx src/cli/index.ts doctor",
     "backup": "node --import tsx src/cli/index.ts backup",
     "restore": "node --import tsx src/cli/index.ts restore"

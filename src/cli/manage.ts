@@ -13,6 +13,7 @@ import {
   copyAndHash, encodeSecrets, json, mkdir, read, readSettings, safePath, transaction, tree, write, type Paths, type Values,
 } from './files.js';
 import { configure } from './wizard.js';
+import { cliLogin } from './login.js';
 
 export function checkPaths(p: Paths, exclude?: string) {
   try {
@@ -108,7 +109,8 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
     for (const f of ['.env', 'policy.json']) move(path.join(stage, f), path.join(p.state, f), setup);
   });
   if (savedOriginal) io.print('修復前の原本を .kaede/.backups/' + p.id + '/' + recovery + '/ に保管しました。');
-  io.print('設定を保存しました。CLI ログイン先を確認するには AGENT=' + p.id + ' npm run growth -- home');
+  io.print('設定を保存しました。');
+  if (cliLogin({ ...policy, ...secrets })) io.print('CLI の初回ログインは npm run login -- ' + p.id);
   if (loadGrowthConfig(policy).source) {
     try {
       const { summary } = await workspaceSummary({ ...policy, AGENT_NAME: p.id, WORKSPACE_DIR: p.work });

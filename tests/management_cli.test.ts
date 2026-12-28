@@ -26,10 +26,10 @@ function fixture(t: TestContext) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.cpSync('templates', path.join(root, 'templates'), { recursive: true });
   const p = locations(root, 'sakura');
-  const cli = (args: string[], answers: string[] = [], status = 0) => {
+  const cli = (args: string[], answers: string[] = [], status = 0, env: NodeJS.ProcessEnv = {}) => {
     const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), script, ...args], {
       cwd: root, input: answers.join('\n') + '\n', encoding: 'utf8', timeout: 15000,
-      env: { PATH: process.env.PATH, HOME: root, DISCORD_BOT_TOKEN: 'other-token' },
+      env: { PATH: process.env.PATH, HOME: root, DISCORD_BOT_TOKEN: 'other-token', ...env },
     });
     const output = result.stdout + result.stderr;
     assert.doesNotMatch(output, /SAMPLE-token|private-test-key|other-token/);
@@ -79,6 +79,62 @@ test('init prompts without echo, commits only workspace templates and works with
   }
   fs.writeFileSync(path.join(p.work, 'config.json'), '{"unknown":"SAMPLE-token"}');
   assert.match(cli(['doctor', p.id], [], 1), /⚠️ 会話設定/);
+});
+
+test('login gives the provider exclusive stdin and the selected bot home, never inherited credentials', t => {
+  const { p, root, cli } = fixture(t);
+  const home = path.join(p.state, 'home');
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  const env = { PATH: bin, HOME: root, AGENT: 'wrong', CLAUDE_CONFIG_DIR: root, CODEX_HOME: root,
+    CLAUDE_CODE_OAUTH_TOKEN: 'other-token', GITHUB_TOKEN: 'other-token', SSH_CONNECTION: 'remote' };
+  const setup = cli(['init', p.id], ['claude', 'cli', ...basic.slice(3)]);
+  assert.match(setup, /npm run login -- sakura/);
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  assert.match(cli(['doctor', p.id], [], 1), /npm run login -- sakura/);
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh
+set -e
+test "$*" = "auth login"
+test "$HOME" = "$PWD"
+test "$CLAUDE_CONFIG_DIR" = "$HOME/.claude"
+test -z "$DISCORD_BOT_TOKEN$GITHUB_TOKEN$CLAUDE_CODE_OAUTH_TOKEN$CODEX_HOME"
+read -r code
+test "$code" = "terminal-input"
+echo '{}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+`, { mode: 0o700 });
+  assert.match(cli(['login', p.id], ['terminal-input'], 0, env), /npm run doctor -- sakura/);
+  assert.ok(fs.existsSync(path.join(home, '.claude/.credentials.json')));
+  assert.equal(fs.existsSync(path.join(root, '.credentials.json')), false);
+  if (process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch)) {
+    assert.match(cli(['doctor', p.id]), /✅ AI の認証/);
+  }
+  assert.match(cli(['login', p.id], ['bad-code'], 1, env), /完了できません/);
+  assert.match(cli(['login', '../wrong'], [], 1, env), /npm run list/);
+});
+
+test('login routes SSH sessions, skips keys and refuses redirected authentication storage', async t => {
+  const { p, root, cli } = fixture(t);
+  const bin = path.join(root, 'bin');
+  const home = path.join(p.state, 'home');
+  const env = { PATH: bin, SSH_TTY: '/dev/pts/1', AGENT: p.id };
+  fs.mkdirSync(bin);
+  await saveWizard(input(basic), root, p.id, false);
+  assert.match(cli(['login'], [], 0, env), /設定済み/);
+  assert.equal(fs.existsSync(home), false);
+  fs.writeFileSync(path.join(p.state, '.env'), 'DISCORD_BOT_TOKEN=test');
+  fs.symlinkSync(root, home);
+  assert.match(cli(['login'], [], 1, env), /リンク/);
+  fs.unlinkSync(home);
+  for (const [provider, command, args, target] of [
+    ['codex', 'codex', 'login --device-auth', '/bin/mkdir "$CODEX_HOME" && echo "{}" > "$CODEX_HOME/auth.json"'],
+    ['antigravity', 'agy', 'login --no-browser', '/bin/mkdir "$HOME/.gemini"'],
+    ['copilot', 'copilot', 'login', '/bin/mkdir "$HOME/.copilot"'],
+  ]) {
+    fs.writeFileSync(path.join(p.state, 'policy.json'), JSON.stringify({ AGENT_PROVIDER: provider }));
+    fs.writeFileSync(path.join(bin, command), '#!/bin/sh\nset -e\ntest "$*" = "' + args + '"\n' + target, { mode: 0o700 });
+    assert.match(cli(['login'], [], 0, env), /ログイン先を確認/);
+  }
+  assert.equal(fs.statSync(home).mode & 0o777, 0o700);
 });
 
 test('wizard supports retries, cancellation, EOF and safe name handling before writes', t => {

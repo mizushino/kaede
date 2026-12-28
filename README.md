@@ -54,13 +54,12 @@ npm run init -- sakura
 ### 4. 診断して起動する
 
 ```sh
-export AGENT=sakura
-# CLI 認証を選んだ場合は、ここで下記の専用ホームを使ってログイン
+npm run login -- sakura  # CLI 認証の場合のみ
 npm run doctor -- sakura
-npm start
+AGENT=sakura npm start
 ```
 
-[専用ホームでのログイン](#linux-での-cli-ログイン)はボットごとに行います。`doctor` はオフラインで設定と実行環境を確認します。起動後は Discord で `/stats` を実行し、ボットにメンションを付けて話しかけてください。別のシェルでは `AGENT=sakura npm start` で対象を選べます。
+[専用ホームでのログイン](#linux-での-cli-ログイン)はボットごとに行います。`doctor` はオフラインで設定と実行環境を確認します。起動後は Discord で `/stats` を実行し、ボットにメンションを付けて話しかけてください。
 
 ### 設定変更とバックアップ
 
@@ -225,21 +224,23 @@ Linux では起動時に Landlock で読み書きを制限し、適用できな�
 
 ### Linux での CLI ログイン
 
-Linux のボットは `CONFIG_DIR/home` を `HOME` として使います。共有ホームにある認証はコピーされません。CLI ログインを使う場合は、Kaede のルートで対象のボット名を指定し、**同じシェルで**選んだプロバイダーのログイン手順に進みます。GROWTH が無効でも保存先を確認できます。
+`npm run login -- Bot名` を実行すると、設定したプロバイダーの CLI が起動します。ブラウザで承認し、コードの入力を求められたら同じ端末に貼り付けてください。コードやログイン用 URL はチャットで共有しないでください。
 
 ```sh
-export AGENT=sakura
-BOT_HOME="$(npm run --silent growth -- home)"
-mkdir -p "$BOT_HOME"
+npm run login -- kaede
+npm run doctor -- kaede
 ```
+
+- 保存先は `.kaede/kaede/home/` です。コマンドがボットごとに作成し、ログイン中だけ `HOME` などを切り替えます。設定済みの `AGENT` を使う場合は `npm run login` だけで実行できます。
+- Claude、Codex、GitHub Copilot、Antigravity に対応します。SSH 接続時は Codex のデバイス認証と Antigravity のブラウザを自動で開かないモードを選びます。
+- API キーや独自の接続先を設定済みの場合、CLI ログインは不要です。認証方式は `npm run setup -- kaede` で変更します。汎用 ACP は接続先の CLI の認証手順に従ってください。
+- ログインには標準の CLI を使用します。実行ファイルの上書き設定はボット実行時に適用されます。`doctor` は保存先を確認します。認証の有効性は実際の応答で確認してください。
 
 ### GitHub Copilot
 
 `AGENT_PROVIDER=copilot` では、CLI ログインか、Copilot Chat と Copilot Requests を利用できる [GitHub トークン](https://github.com/settings/personal-access-tokens/new)を `GITHUB_TOKEN` に設定する方法を選べます。
 
-```sh
-HOME="$BOT_HOME" npx @github/copilot login
-```
+CLI 認証には `copilot` コマンドが必要です。見つからない場合は [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) をインストールしてください。
 
 **独自のモデル接続先を使う場合（BYOK）** は `GITHUB_TOKEN` を空にし、`COPILOT_PROVIDER_BASE_URL` と `AGENT_MODEL` を指定します。ローカルの Ollama への接続例です。
 
@@ -262,11 +263,7 @@ AGENT_MODEL=llama3
 
 ### Claude
 
-`AGENT_PROVIDER=claude` では `ANTHROPIC_API_KEY` を設定するか、Claude Code を起動してログインします。
-
-```sh
-HOME="$BOT_HOME" CLAUDE_CONFIG_DIR="$BOT_HOME/.claude" npx claude
-```
+`AGENT_PROVIDER=claude` では `ANTHROPIC_API_KEY` を設定するか、`npm run login -- kaede` で Claude Code にログインします。
 
 | 設定 | 用途 |
 | --- | --- |
@@ -279,11 +276,7 @@ HOME="$BOT_HOME" CLAUDE_CONFIG_DIR="$BOT_HOME/.claude" npx claude
 
 ### Codex
 
-`AGENT_PROVIDER=codex` では `CODEX_API_KEY` を設定するか、Codex CLI でログインします。
-
-```sh
-HOME="$BOT_HOME" CODEX_HOME="$BOT_HOME/.codex" npx codex login
-```
+`AGENT_PROVIDER=codex` では `CODEX_API_KEY` を設定するか、`npm run login -- sakura` で Codex CLI にログインします。
 
 | 設定 | 用途 |
 | --- | --- |
@@ -300,7 +293,7 @@ Codex の承認要求は Discord で処理できません。`on-request` と `un
 
 ### Antigravity CLI
 
-`AGENT_PROVIDER=antigravity` では [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) の `agy acp` をワークスペースで起動します。`agy acp --help` を確認し、`HOME="$BOT_HOME" agy` でログインします。初回は `AGENT_MODEL` と `ANTIGRAVITY_APPROVAL_MODE` を空にできます。
+`AGENT_PROVIDER=antigravity` では [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) の `agy acp` をワークスペースで起動します。`agy acp --help` を確認し、`npm run login -- Bot名` でログインします。初回は `AGENT_MODEL` と `ANTIGRAVITY_APPROVAL_MODE` を空にできます。
 
 - `ANTIGRAVITY_COMMAND` で実行ファイルを指定します。未指定時は `.kaede/bin/agy`、次に `PATH` 上の `agy` を探します。Linux で専用の場所に置いた場合は絶対パスを指定してください。
 - `ANTIGRAVITY_ARGS` に追加引数をスペース区切りで渡します。`acp` は自動で付きます。
@@ -696,7 +689,7 @@ pm2 logs kaede
 | 症状 | 確認すること |
 | --- | --- |
 | 起動時に隔離設定で止まる | Node.js 24、Linux の Landlock、`/usr/bin/python3`、保存先を確認。Kaede 本体のルートや `src/`、シンボリックリンクを作業先に指定しない |
-| ログイン済みなのに認証できない | 対象の `AGENT` を確認し、[ボット専用ホーム](#linux-での-cli-ログイン)でログインし直す |
+| ログイン済みなのに認証できない | 対象の Bot 名を確認し、`npm run login -- sakura` で[ログインし直す](#linux-での-cli-ログイン) |
 | メッセージに返信しない | Message Content Intent、チャンネルの閲覧・送信権限、`/stats` の `Watch`、`/watch` の上書きを確認 |
 | コマンドが表示されない | 起動ログで `Successfully registered` を確認。`/function` と `/schedule` は[機能ごとの設定](#スケジュールと関数)も確認 |
 | `/growth` が表示されない | 起動中のボットの管理設定で `GROWTH_ENABLED=1` を確認して再起動。初期化に失敗した場合は `GROWTH_CHAT_URL` と `CONFIG_DIR` を確認 |
