@@ -66,6 +66,8 @@ test('all five providers keep the standard chat prompt compact and route by inco
       assert.match(instructions, /channelId.*messageId/);
       assert.match(instructions, /Use the user's language unless asked otherwise/);
       assert.match(instructions, /Avoid unnecessary language mixing/);
+      assert.match(instructions, /Proofread before sending/);
+      assert.match(instructions, /Once delivered, do not reply again to the same request/);
       assert.match(instructions, /growth reports to dedicated commands/);
       const next = agent['buildPrompt']([{ ...item, message: { ...message, channelId: messenger.channelId } }]);
       assert.equal(payload(next)[0].channelId, messenger.channelId);

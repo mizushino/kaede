@@ -4,8 +4,9 @@ import type { QueuedMessage } from './messages.js';
 // Session-safe instructions. Even a single batch can span multiple channels.
 export function discordInstructions(provider: 'copilot' | 'mcp'): string {
   return [
-    'Reply only via Discord send_message. Use the source message’s channelId and its messageId if present.',
+    'Reply only via send_message. Use the source channelId and its messageId if present.',
     "Use the user's language unless asked otherwise. Avoid unnecessary language mixing.",
+    'Proofread before sending. Once delivered, do not reply again to the same request.',
     'If queued, stop and wait for the next turn.',
     'Protect private data and credentials. Leave learning and growth reports to dedicated commands.',
     `If unclear, ask one brief question via ${provider === 'copilot' ? 'built-in user input' : 'Discord ask_user'}, e.g. どの地域の天気を調べますか？`,
