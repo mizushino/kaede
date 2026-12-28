@@ -16,8 +16,6 @@ interface ChannelOverride {
   keywords?: string[];
 }
 
-type RawOverride = ResponseMode | ChannelOverride;
-
 interface OverridesFile {
   [channelId: string]: ChannelOverride;
 }
@@ -26,12 +24,11 @@ export class ResponseFilter {
   private readonly defaultMode: ResponseMode;
   private readonly keywords: string[];
   private readonly overridesPath: string;
-  private readonly legacyOverridesPath: string;
   private overrides: OverridesFile = {};
 
   constructor(configDir: string) {
-    const rawMode = (process.env.RESPONSE_MODE || 'all').toLowerCase();
-    this.defaultMode = isResponseMode(rawMode) ? rawMode : 'all';
+    const rawMode = (process.env.RESPONSE_MODE || 'mention').toLowerCase();
+    this.defaultMode = isResponseMode(rawMode) ? rawMode : 'mention';
 
     const explicit = (process.env.RESPONSE_KEYWORDS || '')
       .split(',')
@@ -40,7 +37,6 @@ export class ResponseFilter {
     this.keywords = explicit.map(k => k.toLowerCase());
 
     this.overridesPath = path.join(configDir, 'watch.json');
-    this.legacyOverridesPath = path.join(configDir, 'response.json');
     this.load();
 
     logger.log(`[FILTER] Default mode: ${this.defaultMode} | keywords: ${this.keywords.join(',') || '(none)'}`);
@@ -56,17 +52,10 @@ export class ResponseFilter {
 
   private load(): void {
     try {
-      const sourcePath = fs.existsSync(this.overridesPath)
-        ? this.overridesPath
-        : (fs.existsSync(this.legacyOverridesPath) ? this.legacyOverridesPath : null);
-      if (sourcePath) {
-        const raw = JSON.parse(fs.readFileSync(sourcePath, 'utf-8')) as Record<string, RawOverride>;
+      if (fs.existsSync(this.overridesPath)) {
+        const raw = JSON.parse(fs.readFileSync(this.overridesPath, 'utf-8')) as OverridesFile;
         const cleaned: OverridesFile = {};
         for (const [k, v] of Object.entries(raw)) {
-          if (typeof v === 'string' && isResponseMode(v)) {
-            cleaned[k] = { mode: v };
-            continue;
-          }
           if (v && typeof v === 'object' && isResponseMode(v.mode)) {
             const keywords = Array.isArray(v.keywords)
               ? v.keywords.map(s => String(s).trim().toLowerCase()).filter(Boolean)

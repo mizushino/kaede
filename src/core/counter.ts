@@ -32,9 +32,7 @@ export class RequestCounter {
     try {
       if (fs.existsSync(this.filePath)) {
         const data = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
-        // Support both old and new format
         if (Array.isArray(data.logs)) return data.logs;
-        if (Array.isArray(data)) return data;
       }
     } catch (err) {
       logger.error('[COUNTER] Failed to load counts:', err);

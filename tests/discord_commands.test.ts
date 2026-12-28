@@ -201,3 +201,20 @@ test('ignored messages never reach the agent, downloads or learning store', asyn
   assert.equal(calls,2);
   assert.equal(record.mock.callCount(),1);
 });
+
+test('only current watch overrides and request logs are loaded', t => {
+  const dir = fixture(t);
+  fs.writeFileSync(path.join(dir, 'response.json'), '{"1":{"mode":"off"}}');
+  assert.equal(new ResponseFilter(dir).getOverride('1'), undefined);
+  fs.writeFileSync(path.join(dir, 'watch.json'), '{"1":"off","2":{"mode":"mention"}}');
+  const filter = new ResponseFilter(dir);
+  assert.equal(filter.getOverride('1'), undefined);
+  assert.equal(filter.getOverride('2'), 'mention');
+
+  const requests = path.join(dir, 'requests.json');
+  const logs = [{ startedAt: '2026-01-01', lastUpdated: '2026-01-01', model: 'test', recv: 1, sent: 1 }];
+  fs.writeFileSync(requests, JSON.stringify(logs));
+  assert.deepEqual(new RequestCounter(dir).getLogs(), []);
+  fs.writeFileSync(requests, JSON.stringify({ logs }));
+  assert.deepEqual(new RequestCounter(dir).getLogs(), logs);
+});
