@@ -116,11 +116,11 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
     }
     const header = sync + goal.report + '\n';
     const priority = curiosityEnabled(env) && goal.task !== 'owner' ? impact.questions.ranked()[0] : undefined;
-    if (urgent(evidence)) return header + await evolveSource(env, evidence, { task: goal.task, priority });
     const project = await advanceProject(env, run, impact, now, async () => {
       const { dir,main } = await workspace(env);
       return (await snapshot(dir, main)).sources;
-    });
+    }, undefined, urgent(evidence));
+    if (urgent(evidence)) return header + await evolveSource(env, evidence, { task: goal.task, priority });
     if (project) {
       const result = await evolveSource(env, evidence, { task: goal.task, project });
       run.set('explored', String(now));

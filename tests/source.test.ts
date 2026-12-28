@@ -757,3 +757,21 @@ test('function evidence is bounded by the participating request and its active r
   next.functionResult(key, true);
   assert.equal((await open().nightly([])).impact.comparison('before','after',key).samples, 0);
 });
+
+test('removing the owner objective releases an unfinished plan even without new issues', async t => {
+  const { env, head } = await fixture(t);
+  const ai = { ...env, GROWTH_SOURCE_ENABLED: '1', GROWTH_CHAT_URL: 'https://model.invalid', GROWTH_MODEL: 'mock' };
+  const zero = { requests: 0, failures: 0, down: 0, corrections: 0 };
+  const now = Date.now(), prior = head();
+  const api = t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.doesNotMatch(String(init.body), /removed-objective/);
+    return Response.json({ choices: [{ message: { content: 'null' } }] });
+  });
+  await runWorkspaceCycle({ ...ai, GROWTH_SOURCE_OBJECTIVE: 'removed-objective' }, zero, now);
+  assert.equal(api.mock.callCount(), 0);
+  assert.match(await runWorkspaceCycle(ai, zero, now + 86_400_000), /自主探索/);
+  assert.match(await runWorkspaceCycle(ai, zero, now + 90 * 86_400_000), /自主探索/);
+  assert.equal(api.mock.callCount(), 2);
+  assert.equal(head(), prior);
+  await withControl(ai, async run => assert.ok(!run.get('project')));
+});

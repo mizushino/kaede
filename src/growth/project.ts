@@ -93,18 +93,24 @@ export async function research(env: NodeJS.ProcessEnv, topic: Topic, sources: Re
 }
 
 export async function advanceProject(env: NodeJS.ProcessEnv, run: Control, impact: WorkspaceImpact, now: number,
-  documents: () => Promise<Record<string,string>>, solve = askModel) {
-  if (!curiosityEnabled(env) || env.GROWTH_SOURCE_ENABLED !== '1' || env.GROWTH_PROJECTS_ENABLED === '0') return;
+  documents: () => Promise<Record<string,string>>, solve = askModel, reviewOnly = false) {
   const owner = digest(env.GROWTH_SOURCE_OBJECTIVE?.trim() || env.GROWTH_OBJECTIVES?.trim() || '');
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone }).format(now);
-  const p: Project | undefined = JSON.parse(run.get('project') || 'null');
+  let p: Project | undefined = JSON.parse(run.get('project') || 'null');
+  if (p && p.owner !== owner) {
+    // Retire only the old plan. Its Git changes and adoption checks are independent.
+    run.set('project', '');
+    p = undefined;
+  }
+  if (!curiosityEnabled(env) || env.GROWTH_SOURCE_ENABLED !== '1' || env.GROWTH_PROJECTS_ENABLED === '0') return;
+  if (reviewOnly && p?.stage !== 'review' && p?.stage !== 'measure') return;
   const save = (value: Project) => {
     run.remaining();
     run.set('project', JSON.stringify({ ...value, day }));
     if (value.stage === 'done') run.set('explored', String(now));
   };
   const ranked = impact.questions.ranked().filter(q => q.score > 0);
-  if (!p || p.owner !== owner || (p.stage === 'done' && now-p.started >= 2*week && p.day !== day)) {
+  if (!p || (p.stage === 'done' && now-p.started >= 2*week && p.day !== day)) {
     const topic = owner !== digest('') ? 'owner' : ranked[0]?.topic;
     if (topic) save({ owner, topic, started: now, day, stage: 'research' });
     return;
