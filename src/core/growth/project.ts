@@ -6,6 +6,7 @@ import { unsafeLesson } from './review.js';
 import { sensitive } from './skills.js';
 import { sum } from './report.js';
 import type { WorkspaceImpact } from './outcomes.js';
+import { defaultReferences } from './materials.js';
 import { workspace } from './workspace.js';
 import { curiosityEnabled } from './runner.js';
 
@@ -60,13 +61,12 @@ async function external(url: string) {
 
 export async function research(env: NodeJS.ProcessEnv, topic: keyof typeof topics, sources: Record<string,string>, solve = askModel, prior?: Pick<Project,'approach'|'evidence'>) {
   const docs = Object.entries(sources).filter(([name]) => /^(docs|knowledge)\/.+\.(md|txt)$/i.test(name)).map(([,text]) => text);
+  if (!Object.hasOwn(sources, 'knowledge/conversation.md')) docs.push(defaultReferences);
   if (env.GROWTH_RESEARCH_URL) docs.unshift(await external(env.GROWTH_RESEARCH_URL));
   const excerpts = docs.flatMap(text => text.split(/\r?\n/)).map(s => s.trim())
     .filter(s => s.length >= 12 && s.length <= 280 && !sensitive(s) && !unsafeLesson(s) && !/[<>]/.test(s)).slice(0,32);
-  const references = [...new Set([...excerpts,
-    '条件が一つだけ変わったときは残りの指定を引き継ぐ。',
-    '同じ変換を繰り返す場合は入力例と期待値を定めて関数を試す。',
-    '確認できないことは断定せず、何を確認すれば解決するかを伝える。'])];
+  const references = [...new Set(excerpts)];
+  if (!references.length) throw new Error('No usable research references');
   if (prior?.approach) {
     const found = references.find(text => digest(text) === prior.evidence);
     if (found) return { approach: prior.approach, evidence: digest(found), count: references.length, excerpt: found };

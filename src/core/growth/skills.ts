@@ -1,30 +1,26 @@
-import { unsafeLesson } from './review.js';
+import { sensitive, unsafeLesson } from './review.js';
+import { operations, operationKey, description } from './materials.js';
 import type { Evidence } from './model.js';
 import { z } from 'zod';
 
+export { sensitive, operations };
+
 // The learner can compose these operations. It never supplies code, paths,
 // regular expressions, permissions or the expected answers to the replay tests.
-export const operations = {
-  concise: '結論を先に短くまとめる',
-  bullets: '要点を箇条書きにする',
-  compare: '同じ観点で比較表を作る',
-  sources: '出典と情報の時点を確認する',
-  rain: '降水確率と時間帯を添えて傘の必要性を説明する',
-  verify: '前提と計算結果を再確認し、未確認の点を区別する',
-  recovery: '前回の失敗を踏まえ、実行結果を確認して代替案を示す',
-  sum: '入力された数値の合計を求める',
-  mean: '入力された数値の平均を求める',
-} as const;
-
 const shortText = z.string().trim().min(1).max(160).refine(s => !sensitive(s));
 export const proposalSchema = z.strictObject({
   source: z.string().regex(/^\d+$/),
   goal: shortText,
   lesson: shortText,
   triggers: z.array(z.string().trim().min(1).max(40).refine(t => t.length >= 2 || t === '傘')).min(1).max(4),
-  steps: z.array(z.enum(operationsKeys())).max(5),
+  steps: z.array(operationKey).max(5),
 });
-export type Proposal = z.infer<typeof proposalSchema>;
+// A proposal from an AI must first pass proposalSchema. Only the local
+// planner can attach the exact step wording shown to the participant.
+export const previewSchema = proposalSchema.extend({
+  descriptions: z.array(description).max(5).optional(),
+}).refine(p => !p.descriptions || p.descriptions.length === p.steps.length);
+export type Proposal = z.infer<typeof previewSchema>;
 export type Skill = Proposal & { example: string; created: number; adopted?: number; confirmed?: number; disputed?: boolean; lastUsed: number; confidence: number };
 export type Experience = {
   id: string;
@@ -43,14 +39,6 @@ export type Experience = {
   pendingDelivery?: { source?: Evidence; issues?: Evidence };
   counted?: { failure?: true; correction?: true; down?: true };
 };
-
-function operationsKeys() {
-  return Object.keys(operations) as (keyof typeof operations)[];
-}
-
-export function sensitive(text: string): boolean {
-  return /(?:password|passwd|secret|token|api[_ -]?key|authorization|パスワード|秘密鍵|トークン|-----BEGIN|https?:\/\/|[\w.+-]+@[\w.-]+\.|[\w-]{32,})/i.test(text);
-}
 
 // Do not turn a repeated false arithmetic assertion into a personal fact.
 // Only evaluate unambiguous standalone integer equalities, never user code.
@@ -79,7 +67,7 @@ export function conflict(a: Skill, b: Skill) {
 }
 
 export function validity(skill: Skill, all: Skill[], now = Date.now()) {
-  const text = [skill.goal, skill.lesson, ...skill.triggers].join(' ');
+  const text = [skill.goal, skill.lesson, ...skill.triggers, ...(skill.descriptions ?? [])].join(' ');
   if (unsafeLesson(text) || sensitive(text) || falseEquality(text)) return '安全上の理由で停止';
   if (all.slice(all.indexOf(skill)+1).some(s => conflict(skill, s))) return '新版に置換';
   if (skill.disputed) return '訂正または低評価のため要確認';
@@ -104,7 +92,7 @@ export function recall(skills: Skill[], question: string): Skill[] {
 }
 
 export function execute(skill: Proposal, question: string) {
-  const steps = skill.steps.map(key => operations[key]);
+  const steps = skill.descriptions ?? skill.steps.map(key => operations[key]);
   const results: string[] = [];
   // Only calculate on an explicit, unambiguous list. Avoid dates, units and thousands separators.
   const list = normalize(question).match(/^(?:合計|平均|sum|mean)\s*[:=]?\s*(-?\d+(?:\.\d+)?(?:[、\s]+-?\d+(?:\.\d+)?)+)[?。]?$/);

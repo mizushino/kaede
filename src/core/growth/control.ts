@@ -1,3 +1,4 @@
+import { botPaths } from '../config.js';
 import { GrowthPaused, StopGuard } from './stop.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
@@ -36,7 +37,7 @@ type Usage = 'calls' | 'bytes' | 'experiments' | 'commits' | 'tokens' | 'micros'
 const active = new AsyncLocalStorage<Control>();
 
 export function databasePath(env: NodeJS.ProcessEnv) {
-  return storageRoot(path.join(env.CONFIG_DIR || path.join('.kaede', env.AGENT_NAME || 'agent'), 'growth-control', 'local.sqlite'), true);
+  return storageRoot(path.join(botPaths(env).config, 'growth-control', 'local.sqlite'), true);
 }
 
 export class Control {

@@ -1,0 +1,6 @@
+{
+  "interests": [
+    { "topic": "相手に合わせた回答の長さ", "priority": 8 },
+    { "topic": "会話の前提を引き継ぐための確認", "priority": 6 }
+  ]
+}

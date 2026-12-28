@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { control, type Control } from './control.js';
 import type { Evidence } from './model.js';
+import { loadInterests } from './materials.js';
+import { curiosityEnabled } from './runner.js';
 import type { Outcomes } from './outcomes.js';
 
 export const week = 7 * 86_400_000;
@@ -13,6 +15,7 @@ const targets = {
   coverage: '不足する入力パターンやテストを補う',
   combine: '既存の機能を組み合わせて手間を減らす',
   owner: '管理者の目標を優先する',
+  interest: 'ワークスペースで選んだ関心事を調べる',
 };
 export type Task = keyof typeof targets;
 export const actions = {
@@ -63,7 +66,17 @@ function rates(o: Outcomes) {
     usefulness: o.up + o.down ? o.down / (o.up + o.down) : null,
   };
 }
-type Weekly = { start: number; task: Task; focus: keyof ReturnType<typeof rates>; baseline: number | null; owner: string };
+type Weekly = { start: number; task: Task; focus: keyof ReturnType<typeof rates>; baseline: number | null; owner: string; interest?: string };
+
+// A topic is workspace data. Persist only its hash and never interpolate
+// its text into system instructions, global reports or the shared journal.
+export function selectedInterest(env: NodeJS.ProcessEnv, run = control()) {
+  if (!curiosityEnabled(env) || env.GROWTH_OBJECTIVES?.trim() || env.GROWTH_SOURCE_OBJECTIVE?.trim()) return;
+  const goal: Weekly | null = JSON.parse(run?.get('goal') || 'null');
+  if (goal && goal.task !== 'interest') return;
+  const choices = loadInterests(env);
+  return (goal ? choices.find(item => digest(item.topic) === goal.interest) : choices[0])?.topic;
+}
 
 export function weeklyGoal(run: Control, env: NodeJS.ProcessEnv, o: Outcomes, now: number) {
   const owner = digest(env.GROWTH_SOURCE_OBJECTIVE?.trim() || env.GROWTH_OBJECTIVES?.trim() || '');
@@ -86,8 +99,17 @@ export function weeklyGoal(run: Control, env: NodeJS.ProcessEnv, o: Outcomes, no
     const count = (t: Task) => Number(counts.find(c => c.task === t)?.n || 0);
     const explore: Task[] = ['simplify', 'documentation', 'coverage', 'combine'];
     const leastTried = explore.filter(t => t !== previous?.task).sort((a,b) => count(a) - count(b))[0];
-    const task = owner !== digest('') ? 'owner' : current[focus] ? focus : leastTried;
-    goal = { start: now, task, focus, baseline: current[focus], owner };
+    // Alternate personal interests and maintenance so neither can starve
+    // the other. Rotate the priority-sorted topics without storing any text.
+    const choices = owner === digest('') && !current[focus] && curiosityEnabled(env) &&
+      previous?.task !== 'interest' ? loadInterests(env) : [];
+    const lastTopic = run.get('lastInterest');
+    const index = choices.findIndex(item => digest(item.topic) === lastTopic);
+    const choice = choices[index + 1] ?? choices[0];
+    const task = owner !== digest('') ? 'owner' : current[focus] ? focus : choice ? 'interest' : leastTried;
+    goal = { start: now, task, focus, baseline: current[focus], owner,
+      interest: choice ? digest(choice.topic) : undefined };
+    if (goal.interest) run.set('lastInterest', goal.interest);
     run.set('goal', JSON.stringify(goal));
     run.set('objective', targets[task]);
     run.set('review', review);

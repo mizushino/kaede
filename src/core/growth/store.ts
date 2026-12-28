@@ -5,7 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { Deliveries, type Consumer, skillImpact, WorkspaceImpact } from './outcomes.js';
 import { logger } from '../logger.js';
 import { storageRoot } from '../workspace_paths.js';
-import { execute, normalize, excerpt, proposalSchema, recall, replay, sensitive, validity, usable, conflict, type Experience, type Planner, type Skill } from './skills.js';
+import { execute, normalize, excerpt, previewSchema, recall, replay, sensitive, validity, usable, conflict, type Experience, type Planner, type Skill } from './skills.js';
 
 const DAY = 86_400_000;
 const MAX_SKILLS = 24;
@@ -39,7 +39,7 @@ function scoreText(score: Evaluation) {
 }
 
 function fingerprint(s: Skill) {
-  return createHash('sha256').update(JSON.stringify([s.triggers.map(normalize).sort(), normalize(s.lesson), s.steps])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([s.triggers.map(normalize).sort(), normalize(s.lesson), s.steps, ...(s.descriptions ?? [])])).digest('hex');
 }
 
 function makeRoom(p: Profile) {
@@ -146,8 +146,8 @@ export class GrowthStore {
     const backup = JSON.parse(fs.readFileSync(storageRoot(file + '.memory', true), 'utf8')) as Profile;
     const skills = [...backup.skills, ...(backup.archive ?? [])];
     for (const skill of skills) {
-      const { source, goal, lesson, triggers, steps } = skill;
-      proposalSchema.parse({ source, goal, lesson, triggers, steps });
+      const { source, goal, lesson, triggers, steps, descriptions } = skill;
+      previewSchema.parse({ source, goal, lesson, triggers, steps, descriptions });
       if (typeof skill.example !== 'string' || !Number.isFinite(skill.created)) throw new Error('Invalid memory');
       skill.disputed = true;
     }
@@ -297,7 +297,7 @@ export class GrowthStore {
       const events = snapshot.events.slice(-30).filter(e =>
         excerpt(e.question) && (!e.answer || excerpt(e.answer)) && (!e.correction || excerpt(e.correction)));
       if (!events.some(e => !e.reviewed)) return summary(snapshot);
-      const proposal = proposalSchema.nullable().parse(await this.planner(events, usable(snapshot.skills)));
+      const proposal = previewSchema.nullable().parse(await this.planner(events, usable(snapshot.skills)));
       control()?.remaining();
       // A forget, rollback or new rating may have occurred during model inference.
       const p = this.read(user);

@@ -1,3 +1,5 @@
+import { botPaths } from '../config.js';
+import { validateGrowthMaterials } from './materials.js';
 import { acceptanceRules } from './review.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -29,6 +31,7 @@ export async function diagnosis(env: NodeJS.ProcessEnv) {
     new Intl.DateTimeFormat('ja', { timeZone: config.timezone });
     return isPaused(env) ? '一時停止中' : !config.learning ? '無効' : config.cron ? '有効' : '手動のみ';
   });
+  await inspect('ワークスペースの学習設定と追加教材', async () => validateGrowthMaterials(env));
   const writable = async (dir: string) => {
     const stat = await statfs(dir);
     if (stat.bavail * stat.bsize < 100 * 1024 * 1024) throw new Error();
@@ -36,7 +39,7 @@ export async function diagnosis(env: NodeJS.ProcessEnv) {
     await rm(test, { recursive: true });
   };
   await inspect('学習データの保存先と空き容量', async () => {
-    const dir = storageRoot(env.CONFIG_DIR || path.join('.kaede', env.AGENT_NAME || 'agent'), true);
+    const dir = storageRoot(botPaths(env).config, true);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await writable(dir);
   });

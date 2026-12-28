@@ -1,23 +1,41 @@
-import { normalize, operations, type Skill, type Experience, type Proposal } from './skills.js';
+import { normalize, type Skill, type Experience, type Proposal } from './skills.js';
+import { defaultVocabulary } from './materials.js';
 
 type Step = Proposal['steps'][number];
-const patterns: [RegExp, Step][] = [
-  [/箇条書き|リスト形式/, 'bullets'], [/簡潔|短く|結論|要約/, 'concise'],
-  [/表形式|比較|表に/, 'compare'], [/天気|傘|降水|雨予報/, 'rain'],
-  [/出典|ソース|最新|ニュース/, 'sources'], [/平均|mean/i, 'mean'], [/合計|\bsum\b/i, 'sum'],
-];
 
-export function localPlan(events: Experience[], skills: Skill[] = [], curious = true): Proposal | null {
+// Treat workspace keywords as literal text. Keep English operations such
+// as "sum" from matching an unrelated word like "summary".
+function match(question: string, words: string[]) {
+  const text = normalize(question);
+  const tokens = Array.from(text.matchAll(/\b[a-z]+\b/g));
+  let first = Infinity;
+  let matched: string | undefined;
+  for (const word of words) {
+    const needle = normalize(word);
+    const position = /^[a-z]+$/.test(needle)
+      ? tokens.find(token => token[0] === needle)?.index ?? -1
+      : text.indexOf(needle);
+    if (position !== -1 && position < first) {
+      first = position;
+      matched = word;
+    }
+  }
+  return matched;
+}
+
+export function localPlan(events: Experience[], skills: Skill[] = [], curious = true, vocabulary = defaultVocabulary): Proposal | null {
+  const patterns = Object.entries(vocabulary.keywords) as [Step, string[]][];
+  const operations = vocabulary.procedures;
   const ranked = events.filter(e => !e.reviewed).sort((a, b) => priority(b) - priority(a) || b.at - a.at);
   for (const e of ranked) {
     const repeated = events.filter(other => normalize(other.question) === normalize(e.question)).length;
     if (!priority(e) && repeated < 2) continue;
     const text = [e.question, e.correction].join(' ');
-    const triggers = patterns.flatMap(([pattern]) => e.question.match(pattern)?.[0] ?? []);
+    const triggers = patterns.flatMap(([, words]) => match(e.question, words) ?? []);
     const topic = e.question.replace(/今後は|これからは|覚えて|ください/g, '').split(/は|を|の|について|[、。!?！？\s]/).find(t => t.length >= 2);
     if (!triggers.length && topic) triggers.push(topic.slice(0, 40));
     if (!triggers.length) continue;
-    const steps = patterns.filter(([pattern]) => pattern.test(text)).map(([, step]) => step);
+    const steps = patterns.filter(([, words]) => match(text, words)).map(([step]) => step);
     if (e.failure) steps.unshift('recovery');
     if (e.feedback === 'down' || e.correction || !steps.length) steps.push('verify');
     const reason = e.correction ? '訂正' : e.failure ? '実行失敗' : e.feedback === 'down' ? '低評価'
@@ -32,13 +50,13 @@ export function localPlan(events: Experience[], skills: Skill[] = [], curious = 
   if (!curious) return null;
   // Related requests with different inputs can reveal a missing procedure
   // even when every reply was well received.
-  for (const [pattern, step] of patterns) {
+  for (const [step, words] of patterns) {
     if (skills.some(s => s.steps.includes(step))) continue;
-    const matches = events.filter(e => pattern.test(e.question) && !e.failure && !e.correction && e.feedback !== 'down');
+    const matches = events.filter(e => match(e.question, words) && !e.failure && !e.correction && e.feedback !== 'down');
     const fresh = matches.findLast(e => !e.reviewed);
     if (!fresh || new Set(matches.map(e => normalize(e.question))).size < 2) continue;
-    const triggers = [...new Set(matches.map(e => e.question.match(pattern)![0]))];
-    const trigger = fresh.question.match(pattern)![0];
+    const triggers = [...new Set(matches.map(e => match(e.question, words)!))];
+    const trigger = match(fresh.question, words)!;
     const usable = [trigger, ...triggers.filter(t => t !== trigger)].filter(t => t.length >= 2 || t === '傘');
     if (!usable.includes(trigger)) continue;
     return {

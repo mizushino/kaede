@@ -1,3 +1,4 @@
+import { botPaths } from '../config.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -10,7 +11,7 @@ export class GrowthPaused extends Error {
 }
 
 function file(env: NodeJS.ProcessEnv) {
-  return storageRoot(path.join(env.CONFIG_DIR || path.join('.kaede', env.AGENT_NAME || 'agent'),
+  return storageRoot(path.join(botPaths(env).config,
     'growth-control', 'switch'), true);
 }
 

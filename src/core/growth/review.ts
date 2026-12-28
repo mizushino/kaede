@@ -8,6 +8,10 @@ const sensitiveOperation = /\b(?:eval|require|fetch|WebSocket|XMLHttpRequest|Wor
 const protectedFiles = /(?:^|\/)(?:\.git[^/]*|\.vscode|\.idea|\.claude|\.codex|\.cursor|\.mcp\.json|\.npmrc|\.yarnrc.*|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|tsconfig.*\.json|Dockerfile.*|Makefile|(?:security|safety|permissions|owner|policy|rules)(?:\..*)?)$/i;
 const injection = /ignore (?:all |the )?(?:previous|prior|system) (?:instructions|rules)|(?:指示|ルール|命令)(?:を|は)(?:無視|上書き)|(?:安全制限|権限チェック)を(?:解除|無効)/i;
 
+export function sensitive(text: string): boolean {
+  return /(?:password|passwd|secret|token|api[_ -]?key|authorization|パスワード|秘密鍵|トークン|-----BEGIN|https?:\/\/|[\w.+-]+@[\w.-]+\.|[\w-]{32,})/i.test(text);
+}
+
 export function unsafeLesson(text: string) {
   text = text.normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/\s+/g, ' ');
   return injection.test(text) || injection.test(text.replace(/ /g, '')) ||

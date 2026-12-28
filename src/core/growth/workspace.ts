@@ -1,3 +1,4 @@
+import { botPaths } from '../config.js';
 import { timeout } from './control.js';
 import { storageRoot } from '../workspace_paths.js';
 import { readFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ function settings(env: NodeJS.ProcessEnv) {
   const repo = env.GROWTH_REPOSITORY?.trim();
   if (repo && (!/^[a-zA-Z0-9-]+\/[a-zA-Z0-9][\w.-]*$/.test(repo) ||
       repo.toLowerCase() === 'mizushino/kaede' || /\.git$/i.test(repo))) throw new Error('Invalid GROWTH_REPOSITORY');
-  const dir = storageRoot(env.WORKSPACE_DIR || 'workspace');
+  const dir = storageRoot(botPaths(env).workspace);
   return { name, repo, dir, branch: 'growth/' + name };
 }
 

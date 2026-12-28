@@ -1,3 +1,4 @@
+import { botPaths } from '../config.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -6,14 +7,14 @@ import { limit } from './control.js';
 
 function usageFile(env: NodeJS.ProcessEnv, file: string) {
   const name = createHash('sha256').update(file).digest('hex');
-  return storageRoot(path.join(env.CONFIG_DIR || path.join('.kaede', env.AGENT_NAME || 'agent'), 'function-use', name), true);
+  return storageRoot(path.join(botPaths(env).config, 'function-use', name), true);
 }
 
 // No arguments, results or identities are recorded.
 export function usedFunction(full: string) {
   if (!/^(1|true|yes|on|enabled)$/i.test(process.env.GROWTH_ENABLED?.trim() ?? '')) return;
   try {
-    const relative = path.relative(path.resolve(process.env.WORKSPACE_DIR || 'workspace'), full);
+    const relative = path.relative(botPaths(process.env).workspace, full);
     const file = usageFile(process.env, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, '', { mode: 0o600 });
