@@ -359,6 +359,12 @@ export class CodexCodeProvider extends BaseProvider {
   }
 
   private resolveApprovalPolicy(): ApprovalMode {
+    const kaedeApproval = process.env.PERMISSION_AUTO_APPROVE?.trim().toLowerCase();
+    if (kaedeApproval === '*' || kaedeApproval === 'all') {
+      logger.log(`[${this.name}] PERMISSION_AUTO_APPROVE=${kaedeApproval}; forcing CODEX_APPROVAL_POLICY=never.`);
+      return 'never';
+    }
+
     const raw = (process.env.CODEX_APPROVAL_POLICY || 'never').trim();
     if (raw === 'on-request' || raw === 'untrusted') {
       logger.log(`[${this.name}] CODEX_APPROVAL_POLICY=${raw} cannot use Discord approval (Codex SDK has no external approval callback); forcing 'never'.`);

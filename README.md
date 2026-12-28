@@ -143,6 +143,20 @@ ENABLE_FUNCTION_TOOLS=0
 ENABLE_SCHEDULE_TOOLS=0
 ```
 
+#### Dream Mode（夜間の自律改善）
+
+`DREAM_ENABLED=1` にすると、Kaede は通常の会話とは分離した専用セッションで、毎晩ワークスペースを点検します。記憶の整理、バグ修正、小規模な機能追加、検証、実行レポートの送信を、Discord 上の承認待ちなしで行います。Dream Mode の実行権限は通常の Provider 設定を引き継ぐため、承認不要で拡張する場合は `PERMISSION_AUTO_APPROVE=*` を設定してください。Codex ではこの設定が `CODEX_APPROVAL_POLICY=never` を自動的に有効化します。
+
+```sh
+DREAM_ENABLED=1
+DREAM_CRON="0 3 * * *"          # node-cron、既定は毎日 03:00
+DREAM_TIMEZONE=Asia/Tokyo
+DREAM_CHANNEL_ID=123456789012345678
+DREAM_OBJECTIVES="会話で見つかった問題を修正し、有用な機能を増やす"
+```
+
+Dream Mode は `memory/` に長期知識、`dreams/` に各回のレポートを保存します。通常会話の文脈を汚さないよう、Dream 用の別セッションを使用します。同一の Dream Cycle が実行中の場合、次の周期は重複実行せずスキップします。
+
 #### 応答モード（誰に反応するかを絞る）
 
 すべてのメッセージに反応させずに、メンション・名前呼びかけ時だけ動かしたい場合に使います。

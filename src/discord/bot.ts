@@ -811,6 +811,7 @@ export class DiscordBot extends Bot {
       await this.warmupProvider();
       await this.discord.login(token);
       this.scheduler.restore();
+      this.dreamRunner.start();
       logger.log('[BOT] Connected to Discord');
     } catch (error) {
       logger.error('[BOT] Failed to connect:', error);
