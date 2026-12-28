@@ -26,7 +26,7 @@ if (action === 'pause' || action === 'resume') {
 } else if (action === 'monthly' || action === 'dashboard') {
   console.log(monthly(env,mode,action === 'dashboard'));
 } else if (action === 'progress') {
-  console.log(progress(env, 28));
+  console.log(progress(env, 'all'));
 } else if (action === 'doctor') {
   console.log(await diagnosis(env));
 } else if (action === 'init') {

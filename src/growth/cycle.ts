@@ -18,19 +18,20 @@ function diary(run: Control): Entry[] {
   return JSON.parse(run.get('diary') || '[]');
 }
 
-export function progress(env: NodeJS.ProcessEnv, count = 3) {
+export function progress(env: NodeJS.ProcessEnv, count: number | 'all' = 3) {
   const run = new Control(env);
   try {
     const item = issueTopics.find(k => k === run.get('issueCandidate'));
     const latest = run.get('lastCycle') || '';
     const candidate = item && !latest.includes('Kaedeへの依頼候補')
       ? '直近の依頼候補 (' + item + ') ' + previewIssue(item).title : '';
-    return [run.get('roadmap'), projectReport(run), run.get('workspaceReview'), costs(env,run), candidate,
+    const report = [run.get('roadmap'), projectReport(run), run.get('workspaceReview'), costs(env,run), candidate,
       curiosityEnabled(env) && run.get('explorationReview'),
       curiosityEnabled(env) && run.get('openQuestions'),
       !latest.includes('会話の確認テスト') && practiceReport(env, run), latest,
-      ...diary(run).reverse().slice(0,count).map(e => e.date + '　' + e.text)]
-      .filter(Boolean).join('\n').slice(0,1900);
+      ...diary(run).reverse().slice(0, count === 'all' ? undefined : count).map(e => e.date + '　' + e.text)]
+      .filter(Boolean).join('\n');
+    return count === 'all' ? report : report.slice(0, 1900);
   } finally { run.db.close(); }
 }
 
@@ -96,7 +97,7 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
       failed + deferred ? '次回は持ち越した処理を再確認します。' :
         curious ? '次は「' + run.get('objective') + '」に取り組みます。' : '',
     ].join('');
-    run.set('diary', JSON.stringify([...diary(run), { date, text }].slice(-28)));
+    run.set('diary', JSON.stringify([...diary(run), { date, text }]));
     run.set('lastCycle', lines.join('\n').slice(0,1500));
     if (run.get('backup') !== date) {
       try { backupControl(env,run); }

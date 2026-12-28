@@ -189,3 +189,30 @@ test('low demand or reusable procedures prevent speculative new tools', async t 
   assert.equal((await decision(false)).approach, 'procedure');
   assert.match(impact.questions.report(), /既存手順/);
 });
+
+test('all retained days remain live for late ratings and deletion, and old diary entries remain readable', async t => {
+  const {env,channels,store} = setup(t);
+  const cycle = () => growthCycle(env, loadGrowthConfig(env), channels);
+  store.record('3', '1', '古い質問');
+  store.reply('3', '1', '10', '回答');
+  const file = path.join(env.CONFIG_DIR, 'growth/1/2/3.json');
+  const profile = JSON.parse(fs.readFileSync(file, 'utf8'));
+  profile.events[0].at = Date.UTC(2020, 0, 1);
+  fs.writeFileSync(file, JSON.stringify(profile));
+  await withControl(env, async run => {
+    run.set('diary', JSON.stringify(Array.from({length: 30}, (_,i) => ({ date: '2020-01-01', text: String(i) }))));
+  });
+  await cycle();
+  assert.match(monthly(env, '2020-01'), /1件の依頼/);
+  store.feedback('3', '10', 'up');
+  await cycle();
+  assert.match(monthly(env, '2020-01'), /好評 100%/);
+  store.forget('3');
+  await cycle();
+  assert.match(monthly(env, '2020-01'), /記録はありません/);
+  await withControl(env, async run => {
+    const diary = JSON.parse(run.get('diary')!);
+    assert.equal(diary.length, 33);
+    assert.equal(diary[0].text, '0');
+  });
+});

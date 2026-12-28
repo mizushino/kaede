@@ -73,7 +73,7 @@ export function skillImpact(skill: Skill, events: Experience[]) {
   return '採用前後　' + compare(before, after);
 }
 
-// Rebuild from retained events so /forget, expiry and reaction removals also
+// Rebuild from retained events so /forget and reaction removals also
 // affect the comparison. Never publish identifiers, paths or message text.
 export function chatCounts() {
   return { requests: 0, replies: 0, corrected: 0, failures: 0, up: 0, down: 0, uncertain: 0,

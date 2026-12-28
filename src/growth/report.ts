@@ -5,15 +5,18 @@ type Days = Record<string, Counts>;
 const read = (run: Control): Days => JSON.parse(run.get('conversations') || '{}');
 
 export function saveConversations(run: Control, impact: WorkspaceImpact, now: number) {
-  const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone });
-  const cutoff = dates.format(now - 30*86400000).replaceAll('-', '');
-  const oldest = dates.format(now - 395*86400000).replaceAll('-', '');
-  const days: Days = {};
-  // Recompute live days, so a reaction change or a second run never adds the
-  // same conversation twice. Freeze older aggregates without identifiers.
-  for (const [date, row] of Object.entries(read(run))) if (date >= oldest && date <= cutoff) days[date] = row;
-  for (const [date, row] of impact.conversations) if (String(date)>cutoff) days[date] = row;
-  run.set('conversations', JSON.stringify(days));
+  // Preserve historical aggregates from before automatic learning. Older
+  // releases discarded their underlying events, so those rows cannot be
+  // rebuilt. All days with retained conversations remain live indefinitely.
+  if (run.get('legacyConversations') === undefined) {
+    const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone });
+    const cutoff = dates.format(now - 30 * 86_400_000).replaceAll('-', '');
+    const frozen = Object.entries(read(run)).filter(([date]) =>
+      date <= cutoff && !impact.conversations.has(Number(date)));
+    run.set('legacyConversations', JSON.stringify(Object.fromEntries(frozen)));
+  }
+  const legacy = JSON.parse(run.get('legacyConversations')!);
+  run.set('conversations', JSON.stringify({ ...legacy, ...Object.fromEntries(impact.conversations) }));
 }
 
 export function sum(rows: Counts[]) {
