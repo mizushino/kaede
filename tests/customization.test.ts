@@ -20,6 +20,9 @@ test('new workspace chat files are read on each turn, and protected paths are ne
   const prompt = buildIncomingMessagePrompt([], {workspaceDir:root, suffix:'Use send_message'});
   assert.match(prompt,/静かな口調/);
   assert.match(prompt,/Response style: short/);
+  assert.match(prompt,/推測と事実/);
+  assert.match(prompt,/AGENTS\.md/);
+  assert.doesNotMatch(prompt,/growth\/|@template:daily|npm run doctor|## 会話設定/);
   assert.ok(prompt.endsWith('Use send_message'));
   assert.equal(fs.existsSync(path.join(root, 'prompts/chat.md')), false);
   fs.writeFileSync(path.join(root, 'prompts/chat.md'), '先に例を挙げる');
@@ -29,4 +32,21 @@ test('new workspace chat files are read on each turn, and protected paths are ne
   fs.unlinkSync(path.join(root,'personality.md'));
   fs.symlinkSync(path.join(d,'secret'),path.join(root,'personality.md'));
   assert.doesNotMatch(chatInstructions(root,{ AGENTS_MD_PATH:path.join(d,'secret') }),/private-data|unsafe/);
+});
+
+test('conversation policy keeps subsections, ignores fenced headings and supports legacy instructions', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-policy-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const file = path.join(root, 'custom.md');
+  const env = { AGENTS_MD_PATH: file };
+  fs.writeFileSync(file, [
+    '# Manual', '```md', '## 会話の方針', 'example', '```', '## 会話の方針',
+    'Reply briefly', '### Examples', '~~~', '## sample', '~~~', 'Kept', '## Setup', 'manual only',
+  ].join('\r\n'));
+  const prompt = chatInstructions(root, env);
+  assert.match(prompt, /custom\.md/);
+  assert.match(prompt, /Reply briefly[\s\S]*Kept/);
+  assert.doesNotMatch(prompt, /Manual|example|manual only/);
+  fs.writeFileSync(file, '# Custom instructions\n## Style\nKeep me');
+  assert.match(chatInstructions(root, env), /# Custom instructions\n## Style\nKeep me/);
 });

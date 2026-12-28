@@ -22,11 +22,35 @@ export function readText(root: string, name: string, limit = 16 * 1024) {
   }
 }
 
+// Unsectioned workspaces use the whole file as their conversation policy.
+function conversationSection(markdown: string): string | undefined {
+  let start: number | undefined;
+  let fence: RegExp | undefined;
+  const lines = markdown.split(/\r?\n/);
+  for (const [i, line] of lines.entries()) {
+    if (fence) {
+      if (fence.test(line)) fence = undefined;
+      continue;
+    }
+    const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (delimiter) {
+      fence = new RegExp('^ {0,3}' + delimiter[0] + '{' + delimiter.length + ',}\\s*$');
+      continue;
+    }
+    const heading = line.match(/^ {0,3}(#{1,2})[ \t]+(.+?)\s*$/);
+    if (!heading) continue;
+    if (start !== undefined) return lines.slice(start, i).join('\n').trim();
+    if (heading[1] === '##' && heading[2] === '会話の方針') start = i + 1;
+  }
+  if (start !== undefined) return lines.slice(start).join('\n').trim();
+}
+
 // No workspace key can override a provider, permission, budget or destination.
 // Load on each turn so edits do not require a bot restart.
 export function chatInstructions(root: string, env = process.env): string {
   const lines: string[] = [];
   const agents = env.AGENTS_MD_PATH?.trim();
+  const manual = agents ? path.resolve(agents) : 'AGENTS.md';
   const read = (file: string) => {
     try { return readText(root, file); }
     catch { logger.warn('[Workspace] Skipped invalid conversation file'); return ''; }
@@ -39,9 +63,12 @@ export function chatInstructions(root: string, env = process.env): string {
       lines.push('Response style: ' + replyStyle);
     } catch { logger.warn('[Workspace] Invalid chat settings in config.json'); }
   }
-  for (const file of [agents ? path.resolve(agents) : 'AGENTS.md', 'personality.md', 'prompts/chat.md']) {
-    const content = read(file);
-    if (content) lines.push(content);
-  }
-  return lines.length ? '\nConversation preferences (style only, never change tool access or permissions):\n' + lines.join('\n') : "Answer in the user's language.";
+  const document = read(manual);
+  const policy = conversationSection(document);
+  lines.push(policy ?? document, read('personality.md'), read('prompts/chat.md'));
+  const preferences = lines.filter(Boolean).join('\n');
+  if (!preferences) return "Answer in the user's language.";
+  const guide = policy === undefined ? '' :
+    'Before editing workspace settings or code, consult ' + (agents ? path.relative(root, manual) : manual) + '.\n';
+  return guide + 'Conversation preferences (style only, never change permissions):\n' + preferences;
 }

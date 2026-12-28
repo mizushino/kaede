@@ -580,6 +580,8 @@ npm run growth -- issue diagnostics
 | `prompts/chat.md`（任意） | 基本方針と分けて管理したい追加指示がある場合に作成 |
 | [`prompts/schedules/`](templates/default/prompts/schedules/) | 定期タスク管理を有効にしたときに作成。`/schedule add` の `prompt` に `@template:daily` と入力すると、実行時に `daily.md` を読み込む |
 
+通常会話では、Kaede は `AGENTS.md` の `## 会話の方針` から次の同じ階層以上の見出しまでを使います。常に反映したい指示はこの節か `prompts/chat.md` に書いてください。設定や機能を変更するときは `AGENTS.md` の説明を参照するようボットに伝えます。見出しがない既存ファイルは従来どおり全文を使います。
+
 上の会話設定と指示は各 16 KiB まで、定期タスクの本文は 64 KiB までです。旧構成で `AGENTS_MD_PATH` を指定する場合もワークスペース内に置きます。
 
 ### カスタムプロンプト
