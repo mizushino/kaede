@@ -2,7 +2,7 @@ import { control } from './control.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { Deliveries, type Consumer, skillImpact, WorkspaceImpact } from './outcomes.js';
+import { Deliveries, type Consumer, skillImpact, syncPendingRating, WorkspaceImpact } from './outcomes.js';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
 import { execute, normalize, excerpt, previewSchema, recall, replay, sensitive, validity, usable, conflict, type Experience, type Planner, type Skill } from './skills.js';
@@ -148,6 +148,8 @@ export class GrowthStore {
     const count = p.events.length;
     p.events = p.events.filter(e => e.at >= cutoff);
     let pruned = count !== p.events.length;
+    // Profiles written before withdrawal support may contain stale ratings.
+    for (const event of p.events) if (syncPendingRating(event)) pruned = true;
     if (p.pending && !p.events.some(e => e.id === p.pending!.source)) {
       delete p.pending;
       pruned = true;
@@ -313,6 +315,7 @@ export class GrowthStore {
     const e = p?.events.find(event => event.replyId === replyId);
     if (!p || !e || (remove ? e.feedback !== value : e.feedback === value)) return;
     e.feedback = remove ? undefined : value;
+    syncPendingRating(e);
     if (p.pending?.source === e.id) delete p.pending;
     e.reviewed = false;
     const newest = p.skills.at(-1);

@@ -39,7 +39,7 @@ export type Experience = {
   // One outcome per executed workspace function, keyed by the same digest as usage.
   functions?: Record<string, 'passed' | 'failed'>;
   pendingDelivery?: { source?: Evidence; issues?: Evidence };
-  counted?: { failure?: true; correction?: true; down?: true };
+  counted?: { failure?: true; correction?: true; down?: true; suspendedDown?: ('source' | 'issues')[] };
 };
 
 // Do not turn a repeated false arithmetic assertion into a personal fact.

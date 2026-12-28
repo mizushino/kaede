@@ -70,7 +70,7 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
     }
     for (const kind of enabled) {
       try {
-        const evidence = deliveries.totals[kind];
+        const evidence = deliveries.prepare(kind);
         let consumed = true;
         const result = kind === 'source'
           ? await actions.source(env, evidence, now, impact, () => { consumed = false; })

@@ -477,3 +477,67 @@ test('managed bots use memory while migrations preserve existing channel enrollm
   assert.equal(channel().session('3'),session);
   assert.ok(!fs.existsSync(path.join(dir, 'memory')));
 });
+
+test('withdrawn ratings do not survive as active retries and re-adding resumes only the failed consumer', async t => {
+  const { store, file } = setup(t, async () => null);
+  const dir = path.resolve(path.dirname(file), '../../..');
+  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(['source', 'issues']);
+  store.record('3', '1', '質問')!.failure('tool');
+  store.reply('3', '1', '10', '回答');
+  store.feedback('3', '10', 'down');
+  const first = await cycle();
+  assert.equal(first.deliveries.prepare('issues').down, 1);
+  first.deliveries.acknowledge('issues');
+  store.feedback('3', '10', 'up');
+  const retry = await cycle();
+  assert.deepEqual(retry.deliveries.prepare('source'), { requests: 1, failures: 1, down: 0, corrections: 0 });
+  assert.equal(retry.deliveries.prepare('issues').down, 0);
+  retry.deliveries.acknowledge('source');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].pendingDelivery, undefined);
+  store.feedback('3', '10', 'down');
+  const restored = await cycle();
+  assert.equal(restored.metrics.down, 0);
+  assert.deepEqual(restored.deliveries.prepare('source'), { requests: 0, failures: 0, down: 1, corrections: 0 });
+  assert.equal(restored.deliveries.prepare('issues').down, 0);
+  restored.deliveries.acknowledge('source');
+  store.feedback('3', '10', 'down', true);
+  store.feedback('3', '10', 'down');
+  assert.equal((await cycle()).deliveries.prepare('source').down, 0);
+});
+
+test('a changed rating between consumers and a late re-addition cannot be lost to an old acknowledgement', async t => {
+  const { store, file } = setup(t, async () => null);
+  const dir = path.resolve(path.dirname(file), '../../..');
+  const cycle = () => new GrowthChannels(dir, '1', async () => null).nightly(['source', 'issues']);
+  store.record('3', '1', '質問');
+  store.reply('3', '1', '10', '回答');
+  store.feedback('3', '10', 'down');
+  const { deliveries } = await cycle();
+  assert.equal(deliveries.prepare('source').down, 1);
+  store.feedback('3', '10', 'down', true);
+  deliveries.acknowledge('source');
+  assert.deepEqual(deliveries.prepare('issues'), { requests: 1, failures: 0, down: 0, corrections: 0 });
+  store.feedback('3', '10', 'down');
+  deliveries.acknowledge('issues');
+  const next = await cycle();
+  assert.equal(next.deliveries.prepare('source').down, 0);
+  assert.equal(next.deliveries.prepare('issues').down, 1);
+  store.forget('3');
+  assert.equal(next.deliveries.prepare('issues').down, 0);
+});
+
+test('older profiles with withdrawn downvotes are repaired even when the affected consumer is disabled', async t => {
+  const { store, file } = setup(t, async () => null);
+  const dir = path.resolve(path.dirname(file), '../../..');
+  store.record('3', '1', '質問');
+  store.reply('3', '1', '10', '回答');
+  await store.nightly();
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.events[0].counted.down = true;
+  saved.events[0].pendingDelivery = { issues: { requests: 0, failures: 0, down: 1, corrections: 0 } };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  await store.nightly();
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].pendingDelivery, undefined);
+  const next = await new GrowthChannels(dir, '1', async () => null).nightly(['issues']);
+  assert.equal(next.deliveries.totals.issues.down, 0);
+});
