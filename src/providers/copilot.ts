@@ -116,6 +116,7 @@ export class CopilotCodeProvider extends BaseProvider {
 
 				if (event.type === 'tool.execution_complete') {
 					const data = event.data;
+					if (!data.success) this.context.messenger.onToolFailure?.();
 					if (this.sendMessageToolCalls.delete(data.toolCallId)) {
 						this.lastSendMessageCompletedAt = Date.now();
 						finish(resolve);

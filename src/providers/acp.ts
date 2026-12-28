@@ -658,6 +658,7 @@ export abstract class AcpProvider extends BaseProvider {
   }
 
   protected handleToolProgress(update: ToolSnapshot): void {
+    if (update.status === 'failed') this.context.messenger.onToolFailure?.();
     const toolName = this.describeToolName(update);
     const detail = this.describeToolDetail(toolName, update);
 

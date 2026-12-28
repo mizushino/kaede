@@ -91,7 +91,7 @@ export class McpAgent extends BaseAgent {
     const tag = this.logTag();
     try {
       const prompt = this.buildPrompt(items);
-      logger.log(`[${tag}] Sending prompt (attempt ${attempt}):\n${prompt.slice(0, 300)}`);
+      logger.log(`[${tag}] Sending prompt (attempt ${attempt}):\n${items.some(i => i.message.growth) ? '[personal turn]' : prompt.slice(0, 300)}`);
 
       this.counter.startRequest(tag, items.length);
       try {

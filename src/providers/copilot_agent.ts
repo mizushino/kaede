@@ -268,7 +268,7 @@ messageId: (Optional - use the ID of the message you want to reply to from the J
 			const prompt = this.buildPrompt(items);
 			const attachments = items.flatMap(item => item.attachments ?? []);
 
-			logger.log(`[${this.model}] Sending prompt (attempt ${attempt}):\n${prompt.slice(0, 300)}`);
+			logger.log(`[${this.model}] Sending prompt (attempt ${attempt}):\n${items.some(i => i.message.growth) ? '[personal turn]' : prompt.slice(0, 300)}`);
 
 			this.counter.startRequest(this.model, items.length);
 			sentBeforeAttempt = this.counter.getCurrentSentCount();

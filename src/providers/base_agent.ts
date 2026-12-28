@@ -109,7 +109,17 @@ export abstract class BaseAgent implements Agent {
         this.messenger.setStatus('👀 check_message');
 
         logger.log(`[${this.logTag()}] Processing ${items.length} message(s)`);
-        await this.sendMessages(items);
+        const growth = items.flatMap(item => item.message.growth ?? []);
+        const failed = (kind: 'tool' | 'provider') => growth.forEach(g => g.failure(kind));
+        if (growth.length) this.messenger.onToolFailure = () => failed('tool');
+        try {
+          if (!await this.sendMessages(items)) failed('provider');
+        } catch (error) {
+          failed('provider');
+          throw error;
+        } finally {
+          this.messenger.onToolFailure = undefined;
+        }
       }
     } catch (err) {
       loopError = err;
@@ -125,14 +135,15 @@ export abstract class BaseAgent implements Agent {
     if (loopError) throw loopError;
   }
 
-  protected async sendMessages(items: QueuedMessage[]): Promise<void> {
+  protected async sendMessages(items: QueuedMessage[]): Promise<boolean> {
     for (let attempt = 1; attempt <= this.maxRetries; attempt++) {
       const outcome = await this.attemptSend(items, attempt);
-      if (outcome === 'done' || outcome === 'fatal') return;
+      if (outcome !== 'retry') return outcome === 'done';
       if (attempt < this.maxRetries) {
         await new Promise(r => setTimeout(r, attempt * 2_000));
       }
     }
+    return false;
   }
 
   async dispose(): Promise<void> {

@@ -18,6 +18,7 @@ const STATUS_THROTTLE_MS = 1000;
 
 export abstract class Messenger {
   protected _channelId: string;
+  onToolFailure?: () => void;
 
   constructor(channelId: string) {
     this._channelId = channelId;

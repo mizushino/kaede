@@ -188,6 +188,7 @@ export class CodexCodeProvider extends BaseProvider {
         const cmd = item as CommandExecutionItem;
         this.context.messenger.setStatus(this.formatToolStatus('bash', cmd.command));
         if (phase === 'item.completed' && typeof cmd.exit_code === 'number' && cmd.exit_code !== 0) {
+          this.context.messenger.onToolFailure?.();
           logger.log(`[${this.name}] command failed (exit ${cmd.exit_code}): ${cmd.command.slice(0, 120)}`);
         }
         return;
@@ -202,6 +203,7 @@ export class CodexCodeProvider extends BaseProvider {
 
       case 'mcp_tool_call': {
         const call = item as McpToolCallItem;
+        if (phase === 'item.completed' && call.status === 'failed') this.context.messenger.onToolFailure?.();
         const normalized = this.normalizeToolName(call.tool);
         const detail = this.formatToolDetail(normalized, this.coerceArgs(call.arguments));
 

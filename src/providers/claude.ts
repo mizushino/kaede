@@ -422,6 +422,13 @@ export class ClaudeCodeProvider extends BaseProvider {
         }
         return;
 
+      case 'user':
+        if (Array.isArray(message.message.content) &&
+          message.message.content.some(part => part.type === 'tool_result' && part.is_error)) {
+          this.context.messenger.onToolFailure?.();
+        }
+        return;
+
       case 'tool_use_summary':
         this.setDetectedStatus(message.summary);
         return;

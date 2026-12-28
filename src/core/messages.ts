@@ -3,6 +3,10 @@ export interface IncomingMessage {
   channelId: string;
   author: string;
   content: string;
+  growth?: {
+    hints: { lesson: string; steps: string[]; results: string[] }[];
+    failure: (kind: 'tool' | 'provider') => void;
+  };
 }
 
 export interface QueuedMessage {
