@@ -1,9 +1,13 @@
+import { growthCycle } from './growth/cycle.js';
+import { isPaused } from './growth/stop.js';
 import { functionsPath, storageRoot } from './workspace_paths.js';
 import type { ModelListing } from '../providers/base_agent.js';
 import type { ContextUsageInfo, ReasoningEffort } from '../providers/provider.js';
 import { RequestCounter } from './counter.js';
 import { Scheduler } from './scheduler.js';
-import { DreamRunner, loadDreamConfig } from './dream.js';
+import { GrowthRunner, loadGrowthConfig } from './growth/runner.js';
+import type { GrowthChannels } from './growth/store.js';
+import type { IncomingMessage } from './messages.js';
 import type { Messenger } from './messenger.js';
 import fs from 'fs';
 import path from 'path';
@@ -29,7 +33,7 @@ export interface Agent {
   reasoningEffort?: ReasoningEffort | '';
   messenger: Messenger;
   setModel(model: string, reasoningEffort?: ReasoningEffort | ''): Promise<void>;
-  processMessage(message: { id: string; channelId: string; author: string; content: string }, attachments: string[], files?: string[]): Promise<void>;
+  processMessage(message: IncomingMessage, attachments: string[], files?: string[]): Promise<void>;
   getContextUsage(): Promise<ContextUsageInfo | null>;
   dispose(): Promise<void>;
   deleteSession(): Promise<void>;
@@ -61,7 +65,8 @@ export abstract class Bot {
   protected readonly sessionScope: SessionScope;
   protected readonly counter: RequestCounter;
   protected readonly scheduler: Scheduler;
-  protected readonly dreamRunner: DreamRunner;
+  protected readonly growthRunner: GrowthRunner;
+  protected growth?: GrowthChannels;
   protected sessions = new Map<string, Agent>();
   private processedMessages = new Set<string>();
 
@@ -79,7 +84,9 @@ export abstract class Bot {
       path.join(this.configDir, 'schedules.json'),
       (entry) => this.onScheduleFire(entry),
     );
-    this.dreamRunner = new DreamRunner(loadDreamConfig(), (prompt) => this.onDreamFire(prompt));
+    this.growthRunner = new GrowthRunner(loadGrowthConfig(), {
+      reflect: () => this.reflectOnGrowth(),
+    });
     fs.mkdirSync(this.workspaceDir, { recursive: true });
     fs.mkdirSync(this.temporaryDir, { recursive: true });
     fs.mkdirSync(this.configDir, { recursive: true });
@@ -168,7 +175,7 @@ export abstract class Bot {
     await writeFile(destPath, buffer);
   }
 
-  protected resolveSessionKey(channelId: string, guildId?: string): string {
+  protected resolveSessionKey(channelId: string, guildId?: string, userId?: string): string {
     const scopeId = this.sessionScope === 'server' && guildId ? guildId : channelId;
     return `${this.agentName}_${scopeId}`;
   }
@@ -184,8 +191,8 @@ export abstract class Bot {
     }
   }
 
-  protected async getOrCreateAgent(channelId: string, guildId?: string): Promise<Agent> {
-    const sessionKey = this.resolveSessionKey(channelId, guildId);
+  protected async getOrCreateAgent(channelId: string, guildId?: string, userId?: string): Promise<Agent> {
+    const sessionKey = this.resolveSessionKey(channelId, guildId, userId);
     let agent = this.sessions.get(sessionKey);
     if (!agent) {
       logger.log(`[BOT] Creating ${this.providerType} agent (model: ${this.model || 'default'}, scope: ${this.sessionScope}) for ${this.sessionScope === 'server' ? 'server' : 'channel'} ${sessionKey}`);
@@ -200,23 +207,8 @@ export abstract class Bot {
     return agent;
   }
 
-  /** Background work must not pollute a human channel's conversation session. */
-  protected async getOrCreateBackgroundAgent(channelId: string, purpose: string): Promise<Agent> {
-    const sessionKey = `${this.agentName}_${purpose}`;
-    let agent = this.sessions.get(sessionKey);
-    if (!agent) {
-      logger.log(`[BOT] Creating ${this.providerType} background agent: ${purpose}`);
-      await this.loadAgentClass();
-      agent = this.createAgent(this.createMessenger(channelId), sessionKey);
-      this.sessions.set(sessionKey, agent);
-    } else if (agent.messenger.channelId !== channelId) {
-      agent.messenger.setActiveChannel(channelId);
-    }
-    return agent;
-  }
-
-  protected async clearAgent(channelId: string, guildId?: string): Promise<Agent | undefined> {
-    const sessionKey = this.resolveSessionKey(channelId, guildId);
+  protected async clearAgent(channelId: string, guildId?: string, userId?: string): Promise<Agent | undefined> {
+    const sessionKey = this.resolveSessionKey(channelId, guildId, userId);
     let agent = this.sessions.get(sessionKey);
     if (agent) {
       await agent.dispose();
@@ -288,22 +280,17 @@ export abstract class Bot {
     }
   }
 
-  /** Run the nightly autonomous improvement cycle in an isolated provider session. */
-  private async onDreamFire(prompt: string): Promise<void> {
-    const channelId = this.dreamRunner.config.channelId;
-    const agent = await this.getOrCreateBackgroundAgent(channelId, 'dream');
-    await agent.processMessage({
-      id: `dream_${Date.now()}`,
-      channelId,
-      author: 'dream-runner',
-      content: `<@${this.getBotId()}> ${prompt}`,
-    }, [], []);
+  private async reflectOnGrowth(): Promise<void> {
+    if (!this.growth) throw new Error('Growth not ready');
+    if (isPaused(process.env)) return;
+    // Scheduled work has no messenger. Reports are read through explicit commands.
+    await growthCycle(process.env, this.growthRunner.config, this.growth);
   }
 
   async shutdown(): Promise<void> {
     logger.log('[BOT] Shutting down...');
     this.scheduler.dispose();
-    this.dreamRunner.stop();
+    this.growthRunner.stop();
     await Promise.all(
       [...this.sessions.values()].map(agent => agent.dispose())
     );

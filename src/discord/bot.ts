@@ -1,3 +1,4 @@
+import { studyHint } from '../core/growth/practice.js';
 import {
   Client,
   GatewayIntentBits,
@@ -11,6 +12,7 @@ import {
 } from 'discord.js';
 import path from 'path';
 import { execSync } from 'child_process';
+import { growthCommand, handleGrowthCommand, setupGrowth } from './growth.js';
 import { Bot } from '../core/bot.js';
 import { Messenger } from '../core/messenger.js';
 import { DiscordMessenger } from './messenger.js';
@@ -64,6 +66,7 @@ export class DiscordBot extends Bot {
     const prompts = this.promptLoader.getAllPrompts();
 
     const commands = [
+      ...(this.growth ? [growthCommand] : []),
       new SlashCommandBuilder()
         .setName('clear')
         .setDescription('Clear the current AI session'),
@@ -237,9 +240,13 @@ export class DiscordBot extends Bot {
   }
 
   private async handleSlashCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (interaction.commandName === 'growth') {
+      await handleGrowthCommand(interaction, this.growth, this.resetGrowthSession);
+      return;
+    }
     if (interaction.commandName === 'clear') {
       await interaction.deferReply();
-      await this.clearAgent(interaction.channelId, interaction.guildId ?? undefined);
+      await this.clearAgent(interaction.channelId, interaction.guildId ?? undefined, interaction.user.id);
       await interaction.editReply('🔄 Session cleared');
       return;
     }
@@ -328,7 +335,7 @@ export class DiscordBot extends Bot {
 
     if (interaction.commandName === 'context') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const sessionKey = this.resolveSessionKey(interaction.channelId, interaction.guildId ?? undefined);
+      const sessionKey = this.resolveSessionKey(interaction.channelId, interaction.guildId ?? undefined, interaction.user.id);
       const agent = this.sessions.get(sessionKey);
       if (!agent) {
         await interaction.editReply({ content: '🧠 No active session yet. Send a message first.' });
@@ -434,14 +441,14 @@ export class DiscordBot extends Bot {
         await interaction.editReply(await this.buildModelListReply());
       } else if (sub === 'get') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const agent = await this.getOrCreateAgent(interaction.channelId, interaction.guildId ?? undefined);
+        const agent = await this.getOrCreateAgent(interaction.channelId, interaction.guildId ?? undefined, interaction.user.id);
         const current = agent.reasoningEffort ? ` (reasoning: ${agent.reasoningEffort})` : '';
         await interaction.editReply({ content: `Current model: \`${agent.model}\`${current}` });
       } else if (sub === 'set') {
         await interaction.deferReply();
         const modelId = interaction.options.getString('model_id', true);
         const effort = (interaction.options.getString('effort') ?? '') as 'low' | 'medium' | 'high' | 'xhigh' | '';
-        const agent = await this.getOrCreateAgent(interaction.channelId, interaction.guildId ?? undefined);
+        const agent = await this.getOrCreateAgent(interaction.channelId, interaction.guildId ?? undefined, interaction.user.id);
         await agent.setModel(modelId, effort);
         const effortNote = effort ? ` / reasoning: \`${effort}\`` : '';
         await interaction.editReply(`✅ Switched model to \`${modelId}\`${effortNote}`);
@@ -551,7 +558,7 @@ export class DiscordBot extends Bot {
       }
 
       // Send to agent
-      const agent = await this.getOrCreateAgent(interaction.channelId, interaction.guildId ?? undefined);
+      const agent = await this.getOrCreateAgent(interaction.channelId, interaction.guildId ?? undefined, interaction.user.id);
       const incoming = {
         id: interaction.id,
         channelId: interaction.channelId,
@@ -644,10 +651,33 @@ export class DiscordBot extends Bot {
     }
   }
 
+  private resetGrowthSession = (session: string) => {
+    const key = this.agentName + '_growth_' + session;
+    const agent = this.sessions.get(key);
+    this.sessions.delete(key);
+    if (agent) void agent.dispose().then(() => agent.deleteSession()).catch(() => logger.warn('[Growth] Failed to clear old session'));
+  };
+
+  protected override resolveSessionKey(channelId: string, guildId?: string, userId?: string) {
+    if (guildId && userId && this.growth) {
+      const session = this.growth.forChannel(channelId).session(userId);
+      if (session) return this.agentName + '_growth_' + session;
+    }
+    return super.resolveSessionKey(channelId, guildId, userId);
+  }
+
   private setupEventHandlers(): void {
     this.discord.once('clientReady', async () => {
       logger.log(`[BOT] Ready as ${this.discord.user?.tag}`);
       this.discord.user?.setPresence({ status: 'idle', activities: [] });
+      if (this.growthRunner.config.learning) {
+        try {
+          this.growth = setupGrowth(this.discord, this.configDir, this.resetGrowthSession);
+        } catch {
+          logger.error('[Growth] Check GROWTH_CHAT_URL and CONFIG_DIR. Learning disabled.');
+        }
+      }
+      if (this.growth) this.growthRunner.start();
       await this.registerSlashCommands();
     });
 
@@ -711,16 +741,32 @@ export class DiscordBot extends Bot {
         }
       }
 
-      const agent = await this.getOrCreateAgent(message.channel.id, message.guildId ?? undefined);
+      // Resolve the session and lookup in the same turn, before awaiting provider startup.
+      const agentPromise = this.getOrCreateAgent(message.channel.id, message.guildId ?? undefined, message.author.id);
+      let growth;
+      if (message.guildId && !message.author.bot && !message.webhookId && this.growth) {
+        try {
+          growth = this.growth.forChannel(message.channelId).record(message.author.id, message.id, message.content, message.reference?.messageId);
+        } catch { logger.warn('[Growth] Failed to record experience'); }
+      }
       const incoming = {
         id: message.id,
         channelId: message.channel.id,
         author: message.author.username,
+        growth,
         content: message.content,
       };
-      await agent.processMessage(incoming, imageAttachments, fileAttachments).catch(err => {
+      try {
+        const agent = await agentPromise;
+        if (growth && !growth.withheld && growth.hints.length < 3 && agent.model === this.model) {
+          const hint = studyHint(process.env, message.content);
+          if (hint) growth.hints.push(hint);
+        }
+        await agent.processMessage(incoming, imageAttachments, fileAttachments);
+      } catch (err) {
+        growth?.failure('provider');
         logger.error('[BOT] processMessage failed:', err);
-      });
+      }
     });
   }
 
@@ -811,7 +857,6 @@ export class DiscordBot extends Bot {
       await this.warmupProvider();
       await this.discord.login(token);
       this.scheduler.restore();
-      this.dreamRunner.start();
       logger.log('[BOT] Connected to Discord');
     } catch (error) {
       logger.error('[BOT] Failed to connect:', error);
