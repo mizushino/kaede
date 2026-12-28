@@ -11,7 +11,6 @@ import type { IncomingMessage, QueuedMessage } from './messages.js';
 import type { Messenger } from './messenger.js';
 import fs from 'fs';
 import path from 'path';
-import { writeFile } from 'fs/promises';
 import { logger } from './logger.js';
 import { runtimeConfig, providers } from './config.js';
 
@@ -166,13 +165,6 @@ export abstract class Bot {
       this.processedMessages = new Set([...this.processedMessages].slice(-500));
     }
     return false;
-  }
-
-  protected async downloadAttachment(url: string, destPath: string): Promise<void> {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Download failed: ${response.status}`);
-    const buffer = Buffer.from(await response.arrayBuffer());
-    await writeFile(destPath, buffer, { flag: 'wx', mode: 0o600 });
   }
 
   protected resolveSessionKey(channelId: string, guildId?: string, userId?: string): string {

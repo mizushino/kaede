@@ -11,11 +11,13 @@ import { logger } from '../core/logger.js';
 import { ResponseFilter } from './response_filter.js';
 import { complete, definitions, dispatch } from './commands/index.js';
 import type { Commands } from './commands/types.js';
+import { pruneAttachments } from '../security/attachments.js';
 import { receive } from './messages.js';
 
 export class DiscordBot extends Bot {
   readonly discord: Client;
   private closeBridge?: () => void;
+  private readonly attachmentSweep: NodeJS.Timeout;
   private readonly functions = new FunctionService(this.functionsDir);
   private promptLoader: PromptLoader;
   private responseFilter: ResponseFilter;
@@ -36,6 +38,9 @@ export class DiscordBot extends Bot {
     const promptsDir = process.env.PROMPTS_DIR;
     this.promptLoader = new PromptLoader(promptsDir);
 
+    const sweep = () => void pruneAttachments(this.temporaryDir).catch(() => logger.warn('[BOT] Could not clean up expired attachments'));
+    sweep();
+    this.attachmentSweep = setInterval(sweep, 60 * 60 * 1000).unref();
     this.setupEventHandlers();
   }
 
@@ -129,7 +134,6 @@ export class DiscordBot extends Bot {
         filter: this.responseFilter, growth: this.growth, temp: this.temporaryDir, model: this.model,
         duplicate: id => this.isDuplicate(id),
         agent: (channel, guild, user) => this.getOrCreateAgent(channel, guild, user),
-        download: (url, file) => this.downloadAttachment(url, file),
       }, message).catch(() => logger.warn('[BOT] Could not process incoming message'));
     });
   }
@@ -158,6 +162,7 @@ export class DiscordBot extends Bot {
   }
 
   async shutdown(): Promise<void> {
+    clearInterval(this.attachmentSweep);
     this.closeBridge?.();
     const token = process.env.DISCORD_BOT_TOKEN;
     if (token && this.discord.user) {

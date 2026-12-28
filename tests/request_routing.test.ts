@@ -9,10 +9,13 @@ import { RequestCounter } from '../src/core/counter.js';
 import type { Messenger } from '../src/core/messenger.js';
 import type { Scheduler } from '../src/core/scheduler.js';
 import { activeRequest, deferReplyIfPending, type ActiveRequest } from '../src/core/queue_state.js';
+import { GrowthChannels } from '../src/growth/store.js';
 import { run as custom } from '../src/discord/commands/custom.js';
 import type { Commands } from '../src/discord/commands/types.js';
+import { receive, type MessageContext } from '../src/discord/messages.js';
 import { McpAgent } from '../src/providers/mcp_agent.js';
 import { BaseProvider } from '../src/providers/provider.js';
+import { pruneAttachments, receiveAttachments } from '../src/security/attachments.js';
 
 const input = { id: '11', channelId: '2', requesterId: '3', author: 'person', content: '質問' };
 function fixture(t: TestContext, send: (request: ActiveRequest, data: {content:string; files?:string[]}[]) => Promise<void>) {
@@ -99,4 +102,81 @@ test('independent counters survive interleaved sends and a retry is suppressed o
   });
   await agent.processMessage(input, []);
   assert.deepEqual(counter.getLogs().map(row => [row.model, row.sent]), [['test:default', 1], ['other', 2]]);
+});
+
+test('attachment download cannot reorder turns or retroactively opt a user into learning', async t => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  t.mock.method(globalThis, 'fetch', async () => {
+    started.resolve();
+    await finish.promise;
+    return new Response('local attachment');
+  });
+  const seen: string[] = [];
+  const { agent, root } = fixture(t, async (_, data) => {
+    seen.push(data[0].content);
+    if (seen.length === 1) {
+      const [file] = data[0].files!;
+      assert.equal(fs.readFileSync(file, 'utf8'), 'local attachment');
+    }
+  });
+  const growth = new GrowthChannels(root, '1', async () => null);
+  const ctx = {
+    growth, agent: async () => agent, filter: { shouldRespond: () => true },
+    duplicate: () => false, model: 'default', temp: root,
+  } as unknown as MessageContext;
+  const msg = {
+    ...input, author: { username: input.author, id: '3' }, client: { user: { id: '1' } }, guildId: '44',
+    attachments: new Map([['1', { name: 'test.txt', size: 16, url: 'mock', contentType: 'text/plain' }]]),
+  };
+  const first = receive(ctx, msg as unknown as Message);
+  await started.promise;
+  growth.forChannel('2').join('3');
+  const second = receive(ctx, { ...msg, id: '12', content: '次の質問', attachments: new Map() } as unknown as Message);
+  finish.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(seen, ['質問', '次の質問']);
+  const profile = JSON.parse(fs.readFileSync(path.join(root, 'growth/1/2/3.json'), 'utf8'));
+  assert.deepEqual(profile.events.map((e: {id:string}) => e.id), ['12']);
+  assert.equal(fs.readdirSync(root).some(name => name.startsWith('kaede-incoming-')), false);
+});
+
+test('incoming files enforce a combined byte limit, clean partial downloads and leave provider state alone', async t => {
+  const { root } = fixture(t, async () => {});
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('1234'));
+  const file = { name: 'test.txt', size: 4, contentType: null, url: 'mock' };
+  await assert.rejects(receiveAttachments(root, [file, { ...file, size: 32 * 1024 * 1024 }], [], []), /32 MiB/);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(fs.readdirSync(root), []);
+  const name = 'kaede-incoming-00000000-0000-0000-0000-000000000000_a.txt';
+  fs.writeFileSync(path.join(root, name), 'expired');
+  fs.writeFileSync(path.join(root, 'other.txt'), 'keep');
+  await pruneAttachments(root);
+  assert.ok(fs.existsSync(path.join(root, name)));
+  await pruneAttachments(root, Date.now() + 90_000_000);
+  assert.deepEqual(fs.readdirSync(root), ['other.txt']);
+});
+
+test('invalid attachments do not discard other queued messages or mix users in the same channel', async t => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const seen: string[][] = [];
+  const { agent, errors } = fixture(t, async (req, data) => {
+    seen.push(data.map(item => item.content));
+    if (seen.length === 1) {
+      started.resolve();
+      await finish.promise;
+      assert.equal(deferReplyIfPending(req, { channelId: '2', content: 'first answer' }), undefined);
+    }
+  });
+  const first = agent.processMessage(input, []);
+  await started.promise;
+  const other = { ...input, requesterId: '4' };
+  const invalid = agent.processMessage(other, [], [], async () => { throw new Error('invalid attachment'); });
+  const valid = agent.processMessage({ ...other, content: '質問2' }, []);
+  const last = agent.processMessage({ ...input, content: '質問3' }, []);
+  finish.resolve();
+  await Promise.all([first, invalid, valid, last]);
+  assert.deepEqual(errors, ['2:invalid attachment']);
+  assert.deepEqual(seen, [['質問'], ['質問2'], ['質問3']]);
 });
