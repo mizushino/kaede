@@ -41,7 +41,7 @@ export class McpAgent extends BaseAgent {
     workspaceDir: string,
     model: string,
     counter: RequestCounter,
-    scheduler: Scheduler,
+    scheduler: Scheduler | undefined,
     sessionKey?: string,
     botUserId?: string,
   ) {
@@ -55,7 +55,7 @@ export class McpAgent extends BaseAgent {
   }
 
   protected logTag(): string {
-    return `${this.config.providerName}:${this.model || 'default'}`;
+    return `${this.config.providerName}:${this.activeModel || 'default'}`;
   }
 
   protected buildPrompt(items: QueuedMessage[]): string {
@@ -72,21 +72,20 @@ export class McpAgent extends BaseAgent {
       const prompt = this.buildPrompt(items);
       logger.log(`[${tag}] Sending prompt (attempt ${attempt})`);
 
-      this.counter.startRequest(tag, items.length);
-      const unbindQueue = bindMcpQueue(this.sessionKey, this.queue, this.model);
+      const unbindQueue = bindMcpQueue(this.sessionKey, this.request!);
       try {
         await this.provider.sendPrompt(prompt, {
-          model: this.model || undefined,
-          reasoningEffort: this.reasoningEffort || undefined,
+          model: this.activeModel || undefined,
+          reasoningEffort: this.activeEffort || undefined,
         });
       } finally {
         unbindQueue();
-        this.counter.finalizeRequest();
       }
 
       logger.log(`[${tag}] Prompt completed`);
       return 'done';
     } catch (err) {
+      if (this.request?.meter.sent) return 'done';
       const msg = (err as Error).message || '';
       logger.log(`[${tag}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 

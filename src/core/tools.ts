@@ -1,12 +1,10 @@
 import { defineTool } from '@github/copilot-sdk';
 import type { ToolResultObject } from '@github/copilot-sdk';
 import { z } from 'zod';
-import type { QueuedMessage } from './messages.js';
 import type { Messenger } from './messenger.js';
-import type { RequestCounter } from './counter.js';
 import type { Scheduler } from './scheduler.js';
 import { logger } from './logger.js';
-import { deferReplyIfPending } from './queue_state.js';
+import { deferReplyIfPending, type ActiveRequest } from './queue_state.js';
 import { areScheduleManagementToolsEnabled } from './tool_features.js';
 
 function hasInternalSummary(content?: string): boolean {
@@ -16,10 +14,9 @@ function hasInternalSummary(content?: string): boolean {
 
 export interface ToolContext {
   model: string;
-  queue: QueuedMessage[];
+  request(): ActiveRequest | undefined;
   messenger: Messenger;
-  counter: RequestCounter;
-  scheduler: Scheduler;
+  scheduler?: Scheduler;
 }
 
 function toolSuccess(value: unknown): ToolResultObject {
@@ -55,7 +52,9 @@ export function createTools(ctx: ToolContext) {
           return toolSuccess({ success: true, messagesSent: 1 });
         }
 
-        const deferred = deferReplyIfPending(ctx, { channelId, content, messageId, imagePath });
+        const request = ctx.request();
+        if (!request || channelId !== request.channelId) return toolFailure('Reply channel does not match the current request');
+        const deferred = deferReplyIfPending(request, { channelId, content, messageId, imagePath });
         if (deferred) {
           logger.log(`[${ctx.model}] Deferred send_message because ${deferred.pendingCount} newer message(s) were queued`);
           ctx.messenger.stopTyping();
@@ -64,7 +63,7 @@ export function createTools(ctx: ToolContext) {
 
         try {
           const messagesSent = await ctx.messenger.sendMessage(channelId, content, messageId, imagePath);
-          ctx.counter.incrementSendMessage();
+          request.meter.sentMessages(messagesSent);
           ctx.messenger.stopTyping();
           return toolSuccess({ success: true, messagesSent });
         } catch (err: unknown) {
@@ -106,7 +105,8 @@ export function createTools(ctx: ToolContext) {
 
   ];
 
-  if (areScheduleManagementToolsEnabled()) {
+  const scheduler = ctx.scheduler;
+  if (scheduler && areScheduleManagementToolsEnabled()) {
     return [
       ...tools,
       defineTool('add_schedule', {
@@ -121,7 +121,7 @@ export function createTools(ctx: ToolContext) {
         skipPermission: true,
         handler: async ({ cron, channelId, prompt, description, guildId }) => {
           try {
-            const entry = ctx.scheduler.add({ cron, channelId, prompt, description, guildId });
+            const entry = scheduler.add({ cron, channelId, prompt, description, guildId });
             return toolSuccess({ success: true, schedule: entry });
           } catch (err: unknown) {
             return toolFailure((err as Error).message);
@@ -133,7 +133,7 @@ export function createTools(ctx: ToolContext) {
         parameters: z.object({}),
         skipPermission: true,
         handler: async () => {
-          return toolSuccess({ schedules: ctx.scheduler.list() });
+          return toolSuccess({ schedules: scheduler.list() });
         },
       }),
       defineTool('remove_schedule', {
@@ -143,7 +143,7 @@ export function createTools(ctx: ToolContext) {
         }),
         skipPermission: true,
         handler: async ({ id }) => {
-          const removed = ctx.scheduler.remove(id);
+          const removed = scheduler.remove(id);
           return removed ? toolSuccess({ success: true }) : toolFailure(`Schedule "${id}" not found`);
         },
       }),

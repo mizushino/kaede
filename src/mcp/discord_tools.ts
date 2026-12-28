@@ -1,7 +1,7 @@
 import { type Client, TextChannel, ThreadChannel, AttachmentBuilder } from 'discord.js';
 import path from 'node:path';
 import { z } from 'zod';
-import { deferMcpReply } from '../core/queue_state.js';
+import { activeRequest, deferReplyIfPending } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
 
 const SendMessageSchema = z.object({
@@ -27,7 +27,9 @@ export class DiscordTools {
 
   async sendMessage(args: unknown, sessionKey: string) {
     const parsed = SendMessageSchema.parse(args);
-    const deferred = deferMcpReply(sessionKey, parsed);
+    const request = activeRequest(sessionKey);
+    if (sessionKey && !request) throw new Error('No active Discord turn');
+    const deferred = request && deferReplyIfPending(request, parsed);
     if (deferred) {
       return { content: [{ type: 'text' as const, text: JSON.stringify(deferred) }] };
     }
@@ -47,6 +49,7 @@ export class DiscordTools {
       ? await (await channel.messages.fetch(parsed.messageId)).reply(options)
       : await channel.send(options);
 
+    request?.meter.sentMessages();
     return {
       content: [{ type: 'text' as const, text: `Message sent successfully. Message ID: ${sent.id}` }],
     };

@@ -1,4 +1,9 @@
+import type { ReasoningEffort } from '../providers/provider.js';
+
 export interface IncomingMessage {
+  /** Internal routing information. Never included in the model input. */
+  requesterId?: string;
+  model?: string;
   /** Only Discord messages (no kind) have an ID that can be used for a reply. */
   kind?: 'command' | 'schedule' | 'draft';
   id: string;
@@ -12,6 +17,9 @@ export interface IncomingMessage {
 }
 
 export interface QueuedMessage {
+  model?: string;
+  effort?: ReasoningEffort | '';
+  prepare?: () => Promise<void | (() => Promise<void>)>;
   message: IncomingMessage;
   attachments: string[];
   files: string[];

@@ -1,3 +1,4 @@
+import { sameConversation, type ActiveRequest } from '../core/queue_state.js';
 import type { Agent } from '../core/bot.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { IncomingMessage, QueuedMessage } from '../core/messages.js';
@@ -26,11 +27,16 @@ export abstract class BaseAgent implements Agent {
   readonly messenger: Messenger;
   readonly workspaceDir: string;
   readonly counter: RequestCounter;
-  readonly scheduler: Scheduler;
+  readonly scheduler: Scheduler | undefined;
   readonly sessionKey: string;
   readonly botUserId: string;
   readonly queue: QueuedMessage[] = [];
 
+  protected request?: ActiveRequest;
+  private applied?: { model: string; effort?: ReasoningEffort | '' };
+  private disposed = false;
+  protected get activeModel() { return this.applied?.model ?? this.model; }
+  protected get activeEffort() { return this.applied?.effort ?? this.reasoningEffort; }
   protected processingPromise: Promise<void> | null = null;
   protected readonly maxRetries = DEFAULT_MAX_RETRIES;
 
@@ -39,7 +45,7 @@ export abstract class BaseAgent implements Agent {
     workspaceDir: string,
     model: string,
     counter: RequestCounter,
-    scheduler: Scheduler,
+    scheduler: Scheduler | undefined,
     sessionKey?: string,
     botUserId?: string,
   ) {
@@ -64,81 +70,95 @@ export abstract class BaseAgent implements Agent {
   protected abstract attemptSend(items: QueuedMessage[], attempt: number): Promise<'done' | 'retry' | 'fatal'>;
 
   async setModel(model: string, reasoningEffort?: ReasoningEffort | ''): Promise<void> {
+    // The active provider may be in the middle of another user's turn.
+    // Switch at the boundary of the next request with these settings.
     this.model = model;
     if (reasoningEffort !== undefined) this.reasoningEffort = reasoningEffort;
-    await this.provider.setModel();
   }
 
   async getContextUsage(): Promise<ContextUsageInfo | null> {
     return this.provider.getContextUsage();
   }
 
-  async processMessage(message: IncomingMessage, attachments: string[], files: string[] = []): Promise<void> {
-    this.queue.push({ message, attachments, files });
-    logger.log(`[${this.logTag()}] Queued message (${this.queue.length} pending) [ch:${this.messenger.channelId}]`);
-
-    if (!this.processingPromise) {
-      this.processingPromise = this.runProcessingLoop();
-    }
-    const promise = this.processingPromise;
-    await promise;
-
-    // Race guard: a message may have been pushed after the loop drained but
-    // before its `finally` cleared `processingPromise`. If so, the loop exited
-    // before processing the remaining items, so restart it here.
-    if (this.queue.length > 0 && !this.processingPromise) {
-      this.processingPromise = this.runProcessingLoop();
-      await this.processingPromise;
-    }
+  async processMessage(message: IncomingMessage, attachments: string[], files: string[] = [], prepare?: QueuedMessage['prepare']): Promise<void> {
+    if (this.disposed) return;
+    this.queue.push({ message, attachments, files, prepare, model: message.model ?? this.model, effort: this.reasoningEffort });
+    if (!this.processingPromise) this.processingPromise = this.runProcessingLoop();
+    await this.processingPromise;
   }
 
-  protected async runProcessingLoop(): Promise<void> {
-    let loopError: unknown;
+  private async runProcessingLoop(): Promise<void> {
     try {
-      while (this.queue.length) {
-        const items = this.queue.splice(0);
-
-        await this.messenger.startTyping();
-        this.messenger.setStatus('👀 check_message');
-
-        logger.log(`[${this.logTag()}] Processing ${items.length} message(s)`);
-        const growth = items.flatMap(item => item.message.growth ?? []);
-        const failed = (kind: 'tool' | 'provider') => growth.forEach(g => g.failure(kind));
-        if (growth.length) this.messenger.onToolFailure = () => failed('tool');
+      while (this.queue.length && !this.disposed) {
+        const first = this.queue.shift()!;
+        const { channelId, requesterId, kind } = first.message;
+        const turn = { channelId, requesterId, kind, model: first.model ?? this.model, effort: first.effort };
+        const batch = [first];
+        while (this.queue.length && sameConversation(turn, this.queue[0])) batch.push(this.queue.shift()!);
+        if (this.messenger.channelId !== channelId) this.messenger.setActiveChannel(channelId);
+        this.messenger.requesterId = requesterId;
+        const cleanups: (() => Promise<void>)[] = [];
+        const items: QueuedMessage[] = [];
+        const failed = (reason: 'tool' | 'provider') => items.forEach(item => item.message.growth?.failure(reason));
         try {
-          if (!await this.sendMessages(items)) failed('provider');
+          await this.messenger.startTyping();
+          this.messenger.setStatus('👀 check_message');
+          for (const item of batch) {
+            if (this.disposed) break;
+            try {
+              const cleanup = await item.prepare?.();
+              if (cleanup) cleanups.push(cleanup);
+              items.push(item);
+            } catch (error) {
+              // One failed download must not discard unrelated follow-ups.
+              item.message.growth?.failure('tool');
+              if (!this.disposed) await this.messenger.sendError((error as Error).message).catch(() => {});
+            }
+          }
+          if (this.disposed) break;
+          if (!items.some(item => item.message.kind !== 'draft')) continue;
+          if (items.some(item => item.message.growth)) this.messenger.onToolFailure = () => failed('tool');
+          if (this.applied && (this.applied.model !== turn.model || this.applied.effort !== turn.effort)) {
+            await this.provider.setModel();
+          }
+          this.applied = { model: turn.model, effort: turn.effort };
+          if (!await this.sendMessages(items, turn)) failed('provider');
         } catch (error) {
           failed('provider');
-          throw error;
+          logger.error(`[${this.logTag()}] Processing error:`, error);
+          if (!this.disposed) await this.messenger.sendError((error as Error).message || String(error)).catch(() => {});
         } finally {
           this.messenger.onToolFailure = undefined;
+          this.messenger.requesterId = undefined;
+          for (const release of cleanups) await release().catch(() => logger.warn('[BOT] Failed to remove temporary attachments'));
         }
       }
-    } catch (err) {
-      loopError = err;
-      logger.error(`[${this.logTag()}] Processing error:`, err);
-      await this.messenger.sendError((err as Error).message || String(err)).catch(() => {});
     } finally {
       this.processingPromise = null;
       this.messenger.stopTyping();
       this.messenger.clearStatus();
       this.messenger.setIdle();
     }
-    if (loopError) throw loopError;
   }
 
-  protected async sendMessages(items: QueuedMessage[]): Promise<boolean> {
-    for (let attempt = 1; attempt <= this.maxRetries; attempt++) {
-      const outcome = await this.attemptSend(items, attempt);
-      if (outcome !== 'retry') return outcome === 'done';
-      if (attempt < this.maxRetries) {
-        await new Promise(r => setTimeout(r, attempt * 2_000));
+  private async sendMessages(items: QueuedMessage[], turn: Omit<ActiveRequest, 'queue' | 'meter'>): Promise<boolean> {
+    const received = items.filter(item => item.message.kind !== 'draft').length;
+    for (let attempt = 1; attempt <= this.maxRetries && !this.disposed; attempt++) {
+      this.request = { ...turn, queue: this.queue, meter: this.counter.startRequest(this.logTag(), received) };
+      try {
+        const outcome = await this.attemptSend(items, attempt);
+        if (outcome !== 'retry') return outcome === 'done';
+      } finally {
+        this.request = undefined;
       }
+      if (attempt < this.maxRetries) await new Promise(r => setTimeout(r, attempt * 2_000));
     }
     return false;
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
+    this.queue.length = 0;
     this.messenger.dispose();
     await this.provider.dispose();
   }

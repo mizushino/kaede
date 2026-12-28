@@ -7,7 +7,7 @@ import { RequestCounter } from './counter.js';
 import { Scheduler } from './scheduler.js';
 import { GrowthRunner, loadGrowthConfig } from '../growth/runner.js';
 import type { GrowthChannels } from '../growth/store.js';
-import type { IncomingMessage } from './messages.js';
+import type { IncomingMessage, QueuedMessage } from './messages.js';
 import type { Messenger } from './messenger.js';
 import fs from 'fs';
 import path from 'path';
@@ -32,7 +32,7 @@ export interface Agent {
   reasoningEffort?: ReasoningEffort | '';
   messenger: Messenger;
   setModel(model: string, reasoningEffort?: ReasoningEffort | ''): Promise<void>;
-  processMessage(message: IncomingMessage, attachments: string[], files?: string[]): Promise<void>;
+  processMessage(message: IncomingMessage, attachments: string[], files?: string[], prepare?: QueuedMessage['prepare']): Promise<void>;
   getContextUsage(): Promise<ContextUsageInfo | null>;
   dispose(): Promise<void>;
   deleteSession(): Promise<void>;
@@ -203,10 +203,6 @@ export abstract class Bot {
         agent = this.createAgent(this.createMessenger(channelId), sessionKey);
         this.sessions.set(sessionKey, agent);
       }
-    }
-    if (agent.messenger.channelId !== channelId) {
-      // Update active channel for typing indicators and status
-      agent.messenger.setActiveChannel(channelId);
     }
     return agent;
   }

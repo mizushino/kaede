@@ -18,6 +18,8 @@ const STATUS_THROTTLE_MS = 1000;
 
 export abstract class Messenger {
   protected _channelId: string;
+  /** Discord user for the current request. Never supplied by the model. */
+  public requesterId?: string;
   onToolFailure?: () => void;
 
   constructor(channelId: string) {
@@ -62,7 +64,7 @@ export abstract class Messenger {
    * Request user input via platform-specific mechanism (e.g. Discord reactions/messages).
    * Returns { answer, wasFreeform }.
    */
-  abstract requestUserInput(question: string, choices?: string[], allowFreeform?: boolean): Promise<{ answer: string; wasFreeform: boolean }>;
+  abstract requestUserInput(question: string, choices?: string[], allowFreeform?: boolean, mode?: 'approval'): Promise<{ answer: string; wasFreeform: boolean }>;
 
   // --- Platform hooks (override in subclass) ---
 

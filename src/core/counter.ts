@@ -19,7 +19,6 @@ const LOG_RETENTION_DAYS = 90;
 
 export class RequestCounter {
   private logs: RequestLogEntry[];
-  private currentLog: RequestLogEntry | null = null;
   private filePath: string;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -53,58 +52,32 @@ export class RequestCounter {
   private saveSync(): void {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      // Include currentLog in saved data for real-time persistence
-      const allLogs = this.currentLog ? [...this.logs, this.currentLog] : this.logs;
-      const data: PersistedData = { logs: allLogs };
+      const data: PersistedData = { logs: this.logs };
       fs.writeFileSync(this.filePath, JSON.stringify(data, null, 2));
     } catch (err) {
       logger.error('[COUNTER] Failed to save counts:', err);
     }
   }
 
-  /** Start a new request log entry. */
-  startRequest(model: string, receivedCount: number): void {
-    if (this.currentLog) {
-      this.logs.push(this.currentLog);
-    }
-    this.currentLog = {
-      startedAt: new Date().toISOString(),
-      lastUpdated: new Date().toISOString(),
-      model,
-      recv: receivedCount,
-      sent: 0,
-    };
+  /** Each attempt owns its log, even while another channel is sending. */
+  startRequest(model: string, receivedCount: number) {
+    const now = new Date().toISOString();
+    const entry = { startedAt: now, lastUpdated: now, model, recv: receivedCount, sent: 0 };
     this.pruneOldLogs();
+    this.logs.push(entry);
     this.scheduleSave();
-  }
-
-  /** Increment sent count for the current request. */
-  incrementSendMessage(): void {
-    if (this.currentLog) {
-      this.currentLog.sent++;
-      this.currentLog.lastUpdated = new Date().toISOString();
-    }
-    this.scheduleSave();
-  }
-
-  /** Sent messages recorded for the currently running request. */
-  getCurrentSentCount(): number {
-    return this.currentLog?.sent ?? 0;
-  }
-
-  /** Finalize the current request log. */
-  finalizeRequest(): void {
-    if (this.currentLog) {
-      this.logs.push(this.currentLog);
-      this.currentLog = null;
-    }
-    this.scheduleSave();
+    return {
+      get sent() { return entry.sent; },
+      sentMessages: (count = 1) => {
+        entry.sent += count;
+        entry.lastUpdated = new Date().toISOString();
+        this.scheduleSave();
+      },
+    };
   }
 
   getLogs(): RequestLogEntry[] {
-    const all = [...this.logs];
-    if (this.currentLog) all.push(this.currentLog);
-    return all;
+    return [...this.logs];
   }
 
   /** Get daily aggregation (JST), optionally filtered by model. */
@@ -142,10 +115,6 @@ export class RequestCounter {
   }
 
   flush(): void {
-    if (this.currentLog) {
-      this.logs.push(this.currentLog);
-      this.currentLog = null;
-    }
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;

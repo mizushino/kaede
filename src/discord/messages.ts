@@ -60,7 +60,7 @@ export async function receive(ctx: MessageContext, message: Message) {
       if (hint) growth.hints.push(hint);
     }
     await agent.processMessage({
-      id: message.id, channelId: message.channelId, author: message.author.username, content: message.content, growth,
+      id: message.id, requesterId: message.author.id, channelId: message.channelId, author: message.author.username, content: message.content, growth,
     }, images, files);
   } catch {
     growth?.failure('provider');

@@ -11,7 +11,7 @@ import type { RequestCounter } from '../src/core/counter.js';
 import { FunctionService } from '../src/core/function_service.js';
 import type { QueuedMessage } from '../src/core/messages.js';
 import type { Messenger } from '../src/core/messenger.js';
-import { bindMcpQueue, deferMcpReply } from '../src/core/queue_state.js';
+import { activeRequest, bindMcpQueue, deferReplyIfPending } from '../src/core/queue_state.js';
 import { Scheduler } from '../src/core/scheduler.js';
 import { createTools as copilotTools } from '../src/core/tools.js';
 import { discordMcp, forgetTools, invokeBridge, serveTools } from '../src/mcp/bridge.js';
@@ -146,26 +146,28 @@ test('MCP returns only a count and passes the draft and new input to the next tu
 });
 
 test('MCP queue bindings isolate sessions and ignore cleanup from a previous request', t => {
-  const input = { message: pending, attachments: [], files: [] };
+  const input = { message: pending, model: 'model', attachments: [], files: [] };
   const previous = [input];
   const current = [input, input];
-  const release = bindMcpQueue('chat', previous, 'model');
-  const releaseCurrent = bindMcpQueue('chat', current, 'model');
+  const options = { model: 'model', channelId: '123', meter: { sent: 0, sentMessages() {} } };
+  const release = bindMcpQueue('chat', { ...options, queue: previous });
+  const releaseCurrent = bindMcpQueue('chat', { ...options, queue: current });
   t.after(releaseCurrent);
   release();
-  assert.equal(deferMcpReply('other', draft), undefined);
-  assert.deepEqual(deferMcpReply('chat', draft), { ...deferred, pendingCount: 2 });
+  assert.equal(activeRequest('other'), undefined);
+  assert.deepEqual(deferReplyIfPending(activeRequest('chat')!, draft), { ...deferred, pendingCount: 2 });
   assert.deepEqual(previous, [input]);
   assert.equal(current.length, 3);
   releaseCurrent();
-  assert.equal(deferMcpReply('chat', draft), undefined);
+  assert.equal(activeRequest('chat'), undefined);
 });
 
 test('Copilot defers distinct drafts in order without returning unread data or sending twice', async () => {
-  const queue: QueuedMessage[] = [{ message: pending, attachments: ['private-url'], files: ['private-file'] }];
+  const queue: QueuedMessage[] = [{ model: 'test', message: pending, attachments: ['private-url'], files: ['private-file'] }];
   let sent = 0;
   const tools = copilotTools({
-    queue, model: 'test', scheduler: {} as Scheduler, counter: { incrementSendMessage() {} } as RequestCounter,
+    model: 'test', scheduler: {} as Scheduler,
+    request: () => ({ queue, model: 'test', channelId: '123', meter: { sent: 0, sentMessages() {} } }),
     messenger: { stopTyping() {}, async sendMessage() { return ++sent; } } as unknown as Messenger,
   });
   const tool = tools.find(t => t.name === 'send_message')!;

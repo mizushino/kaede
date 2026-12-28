@@ -221,7 +221,7 @@ export class CopilotAgent extends BaseAgent {
 	protected readonly provider: CopilotCodeProvider;
 	readonly functionLoader: FunctionLoader;
 
-	constructor(messenger: Messenger, workspaceDir: string, model: string, counter: RequestCounter, scheduler: Scheduler, sessionKey?: string, botUserId?: string) {
+	constructor(messenger: Messenger, workspaceDir: string, model: string, counter: RequestCounter, scheduler: Scheduler | undefined, sessionKey?: string, botUserId?: string) {
 		super(messenger, workspaceDir, model, counter, scheduler, sessionKey, botUserId);
 		this.reasoningEffort = DEFAULT_REASONING_EFFORT;
 		this.clientManager = CopilotAgent.getClientManager();
@@ -236,20 +236,19 @@ export class CopilotAgent extends BaseAgent {
 			functionLoader: this.functionLoader,
 			permissionConfig: loadPermissionConfig(),
 			botUserId: this.botUserId,
-			getModel: () => this.model,
-			getReasoningEffort: () => this.reasoningEffort,
+			getModel: () => this.activeModel,
+			getReasoningEffort: () => this.activeEffort,
 			createToolContext: () => ({
-				model: this.model,
-				queue: this.queue,
+				model: this.activeModel,
+				request: () => this.request,
 				messenger: this.messenger,
-				counter: this.counter,
 				scheduler: this.scheduler,
 			}),
 		});
 	}
 
 	protected logTag(): string {
-		return this.model;
+		return this.activeModel;
 	}
 
 	protected buildPrompt(items: QueuedMessage[]): string {
@@ -257,41 +256,32 @@ export class CopilotAgent extends BaseAgent {
 	}
 
 	protected async attemptSend(items: QueuedMessage[], attempt: number): Promise<'done' | 'retry' | 'fatal'> {
-		let sentBeforeAttempt = 0;
-		let sentAfterAttempt = 0;
 		try {
 			const prompt = this.buildPrompt(items);
 			const attachments = items.flatMap(item => item.attachments ?? []);
 
-			logger.log(`[${this.model}] Sending prompt (attempt ${attempt})`);
+			logger.log(`[${this.activeModel}] Sending prompt (attempt ${attempt})`);
 
-			this.counter.startRequest(this.model, items.length);
-			sentBeforeAttempt = this.counter.getCurrentSentCount();
-			try {
-				await this.provider.sendPrompt(prompt, { attachments });
-			} finally {
-				sentAfterAttempt = this.counter.getCurrentSentCount();
-				this.counter.finalizeRequest();
-			}
+			await this.provider.sendPrompt(prompt, { attachments });
 
-			logger.log(`[${this.model}] Processing complete`);
+			logger.log(`[${this.activeModel}] Processing complete`);
 			return 'done';
 		} catch (err) {
 			const msg = (err as Error).message || '';
-			if (sentAfterAttempt > sentBeforeAttempt) {
-				logger.log(`[${this.model}] Processing complete`);
+			if (this.request?.meter.sent) {
+				logger.log(`[${this.activeModel}] Processing complete`);
 				return 'done';
 			}
-			logger.log(`[${this.model}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
+			logger.log(`[${this.activeModel}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 			const action = await this.provider.handleSendError(err as Error);
 			if (action === 'stop') return 'fatal';
 			if (this.shouldRetry(action, attempt)) return 'retry';
 			if (action === 'connection') {
-				logger.error(`[${this.model}] Connection failed after ${this.maxRetries} retries, message dropped`);
+				logger.error(`[${this.activeModel}] Connection failed after ${this.maxRetries} retries, message dropped`);
 				return 'fatal';
 			}
 
-			logger.error(`[${this.model}] Error:`, err);
+			logger.error(`[${this.activeModel}] Error:`, err);
 			await this.messenger.sendError(msg);
 			return 'fatal';
 		}
