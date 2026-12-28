@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import '../load-env.js';
+import { usedFunction } from '../core/growth/maintenance.js';
 import { functionsPath, storageRoot, workspacePath } from '../core/workspace_paths.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -580,6 +581,7 @@ class KaedeMcpServer {
       };
     }
 
+    usedFunction(workspacePath(FUNCTIONS_DIR, filename));
     const result = await tool.handler(parsed.args ?? {});
     return {
       content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],

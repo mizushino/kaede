@@ -1,3 +1,4 @@
+import { usedFunction } from './growth/maintenance.js';
 import { workspacePath } from './workspace_paths.js';
 import { defineTool } from '@github/copilot-sdk';
 import type { Tool } from '@github/copilot-sdk';
@@ -47,7 +48,10 @@ export class FunctionLoader {
             description: t.description,
             parameters: t.parameters,
             skipPermission: true,
-            handler: t.handler,
+            handler: async args => {
+              usedFunction(workspacePath(this.functionsDir, file));
+              return t.handler(args);
+            },
           }));
         }
         if (rawTools.length) logger.log(`[functions] ${file}: ${rawTools.length} tool(s)`);
@@ -144,6 +148,7 @@ export class FunctionLoader {
             const rawTools = await this.importFunction(this.sanitize(filename), ctx);
             const t = rawTools.find(t => t.name === tool);
             if (!t) return { error: `Tool '${tool}' not found. Available: ${rawTools.map(t => t.name).join(', ')}` };
+            usedFunction(workspacePath(this.functionsDir, this.sanitize(filename)));
             return await t.handler(args ?? {});
           } catch (err: unknown) {
             return { error: (err as Error).message };
