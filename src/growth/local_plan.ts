@@ -27,26 +27,39 @@ function positive(e: Experience) {
   return !e.failure && !e.correction && e.feedback !== 'down';
 }
 
-// Preserve evidence of repetition without sending reviewed conversations again.
-export function reviewedPatterns(event: Experience, reviewed: Experience[], curious: boolean, vocabulary: typeof defaultVocabulary) {
-  if (!reviewed.length) return;
-  const question = normalize(event.question);
-  const repeated = reviewed.filter(e => normalize(e.question) === question).length;
-  const others = curious && positive(event)
-    ? reviewed.filter(e => positive(e) && normalize(e.question) !== question) : [];
-  const related = others.length ? Object.entries(vocabulary.keywords)
-    .filter(([, words]) => match(question, words) && others.some(e => match(e.question, words)))
-    .map(([key]) => key) : [];
-  return { previousMatches: repeated || undefined, relatedSteps: related.length ? related : undefined };
+function questionCounts(events: Experience[]) {
+  const counts = new Map<string, number>();
+  for (const event of events) {
+    const question = normalize(event.question);
+    counts.set(question, (counts.get(question) ?? 0) + 1);
+  }
+  return counts;
+}
+
+// Index the full history once. The planner receives only repetition counts
+// and matching operation names, never the text of reviewed conversations.
+export function reviewedPatterns(reviewed: Experience[], curious: boolean, vocabulary: typeof defaultVocabulary) {
+  const counts = questionCounts(reviewed);
+  const prior = curious ? [...new Set(reviewed.filter(positive).map(e => normalize(e.question)))] : [];
+  const related = Object.entries(vocabulary.keywords).map(([step, words]) => ({
+    step, words, examples: prior.filter(question => match(question, words)),
+  }));
+  return (event: Experience) => {
+    const question = normalize(event.question);
+    const steps = positive(event) ? related
+      .filter(({ words, examples }) => examples.some(other => other !== question) && match(question, words))
+      .map(({ step }) => step) : [];
+    return { previousMatches: counts.get(question), relatedSteps: steps.length ? steps : undefined };
+  };
 }
 
 export function localPlan(events: Experience[], skills: Skill[] = [], curious = true, vocabulary = defaultVocabulary): Proposal | null {
   const patterns = Object.entries(vocabulary.keywords) as [Step, string[]][];
   const operations = vocabulary.procedures;
+  const counts = questionCounts(events);
   const ranked = events.filter(e => !e.reviewed).sort((a, b) => priority(b) - priority(a) || b.at - a.at);
   for (const e of ranked) {
-    const repeated = events.filter(other => normalize(other.question) === normalize(e.question)).length;
-    if (!priority(e) && repeated < 2) continue;
+    if (!priority(e) && counts.get(normalize(e.question))! < 2) continue;
     const text = [e.question, e.correction].join(' ');
     const triggers = patterns.flatMap(([, words]) => match(e.question, words) ?? []);
     const topic = e.question.replace(/今後は|これからは|覚えて|ください/g, '').split(/は|を|の|について|[、。!?！？\s]/).find(t => t.length >= 2);

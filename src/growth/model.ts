@@ -11,6 +11,9 @@ const count = z.number().int().nonnegative();
 export const metricsSchema = z.object({ requests: count, down: count, corrections: count, failures: count });
 export type Evidence = z.infer<typeof metricsSchema>;
 
+// Retrying the same payload cannot help. Reflection can split the observations.
+export class InputTooLarge extends PermanentFailure {}
+
 export function usesAiReflection(env: NodeJS.ProcessEnv) {
   return (env.GROWTH_REFLECT_WITH_AI?.trim() || '1') === '1';
 }
@@ -19,7 +22,7 @@ function providerName(env: NodeJS.ProcessEnv) {
   return env.AGENT_PROVIDER?.trim().toLowerCase() || 'copilot';
 }
 
-// Bind consent to the destination, without persisting command arguments or credentials.
+// Keep practice results scoped to the provider without persisting command arguments or credentials.
 export function growthAiOrigin(env: NodeJS.ProcessEnv): string | undefined {
   if (!usesAiReflection(env)) return;
   if (env.GROWTH_CHAT_URL?.trim()) return new URL(env.GROWTH_CHAT_URL).origin;
@@ -63,6 +66,7 @@ async function infer(env: NodeJS.ProcessEnv, instructions: string, prompt: strin
         { role: 'system', content: instructions }, { role: 'user', content: prompt },
       ] }),
     });
+    if (response.status === 413) throw new InputTooLarge('Growth input too large');
     if (!response.ok && response.status < 500 && ![408, 429].includes(response.status)) {
       throw new PermanentFailure('Growth inference failed');
     }
