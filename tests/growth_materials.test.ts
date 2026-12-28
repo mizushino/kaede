@@ -7,7 +7,8 @@ import { withControl } from '../src/growth/control.js';
 import { diagnosis } from '../src/growth/health.js';
 import { createPlanner } from '../src/growth/planner.js';
 import { propose } from '../src/growth/proposal.js';
-import { validateGrowthEdit, validateGrowthMaterials, loadExercises, loadVocabulary, loadInterests } from '../src/growth/materials.js';
+import { OpenQuestions } from '../src/growth/questions.js';
+import { defaultPolicy, growthPolicy, validateGrowthEdit, validateGrowthMaterials, loadExercises, loadVocabulary, loadInterests } from '../src/growth/materials.js';
 import { research } from '../src/growth/project.js';
 import { exercises, practice, studyHint } from '../src/growth/practice.js';
 import { GrowthStore } from '../src/growth/store.js';
@@ -335,5 +336,38 @@ test('Growth accepts only chat settings that the runtime and setup wizard can us
   }
   for (const file of ['AGENTS.md','personality.md','prompts/chat.md']) {
     assert.throws(() => validateGrowthEdit(file,'例'.repeat(6000)), /too large/);
+  }
+});
+
+test('workspace priorities and reuse preferences are bounded, editable and independent from protections', async t => {
+  const { env, write } = fixture(t);
+  const issues = new OpenQuestions();
+  for (let i = 0; i < 4; i++) {
+    const event = { id: String(i), question: 'private', at: Date.now() };
+    issues.observe({ ...event, failure: 'tool' }, false, false);
+    issues.observe({ ...event, correction: 'private' }, false, false);
+  }
+  assert.equal(issues.ranked()[0].topic, 'context');
+  write('interests.json', {
+    strategy: 'reuse', review: { days: 9, metric: 'accuracy' },
+    questions: { capability: { impact: 5, effort: 1, upkeep: 1 } },
+  });
+  const policy = growthPolicy(env);
+  assert.equal(policy.review.days, 9);
+  assert.equal(policy.review.minSamples, defaultPolicy.review.minSamples);
+  assert.equal(issues.ranked(policy)[0].topic, 'capability');
+  assert.equal(issues.ranked(policy)[0].allowTool, false);
+  const plan = async () => ({ file: 'functions/new.ts', find: '', replace: 'export {}' });
+  const proposeTool = (task: 'simplify' | 'owner') => propose(env, {}, { requests: 0, failures: 0, corrections: 0, down: 0 },
+    { idle: [], review: [], duplicates: [], archived: [] }, { exploration: 'goal', task, plan });
+  assert.equal(await proposeTool('simplify'), null);
+  assert.equal((await proposeTool('owner'))?.length, 1);
+  for (const invalid of [{ strategy: 'ignore' }, { review: { minSamples: 1 } }, { review: { days: 365 } },
+    { review: { autoRollback: false } }, { questions: { style: { impact: 200, effort: 1, upkeep: 1 } } },
+    { questions: { owner: {} } }, { cooldownDays: 0 }, { permissions: 'all' }, { maxCommits: 99 }]) {
+    write('interests.json', invalid);
+    assert.throws(() => validateGrowthMaterials(env));
+    assert.throws(() => validateGrowthEdit('growth/interests.json', JSON.stringify(invalid)));
+    assert.deepEqual(growthPolicy(env), defaultPolicy);
   }
 });

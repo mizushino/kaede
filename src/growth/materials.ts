@@ -17,7 +17,24 @@ const dictionary = z.partialRecord(operationKey, z.array(keyword).max(24));
 export const description = text(100);
 const descriptions = z.partialRecord(operationKey, description);
 export const explorationTasks = ['simplify', 'documentation', 'coverage', 'combine'] as const;
+const issue = z.enum(['context', 'recovery', 'capability', 'evidence', 'style', 'tool']);
+const weight = z.number().int().min(1).max(5);
+const weights = z.strictObject({ impact: weight, effort: weight, upkeep: weight });
+const review = z.strictObject({
+  days: z.number().int().min(1).max(21),
+  minSamples: z.number().int().min(5).max(100),
+  metric: z.enum(['balanced', 'reliability', 'accuracy', 'usefulness']),
+});
+const policy = z.object({
+  strategy: z.enum(['balanced', 'reuse']),
+  cooldownDays: z.number().int().min(7).max(56),
+  review,
+  questions: z.record(issue, weights),
+});
 const priorities = z.strictObject({
+  ...policy.partial().shape,
+  questions: z.partialRecord(issue, weights).optional(),
+  review: review.partial().optional(),
   interests: z.array(z.strictObject({
     topic: text(80),
     priority: z.number().int().min(1).max(10),
@@ -40,6 +57,7 @@ export const operations = Object.freeze(z.record(operationKey, text(100))
   .parse(JSON.parse(template('growth/procedures.json'))));
 const keywords = dictionary.parse(JSON.parse(template('growth/keywords.json')));
 export const defaultReferences = template('knowledge/conversation.md');
+export const defaultPolicy = policy.parse(JSON.parse(template('growth/interests.json')));
 export const defaultVocabulary = { keywords, procedures: operations };
 
 // Both live settings and Git proposals use these schemas. Replace parser
@@ -106,6 +124,16 @@ function preferences(env: NodeJS.ProcessEnv) {
 export function loadGrowthPreferences(env: NodeJS.ProcessEnv) {
   try { return preferences(env); }
   catch { return undefined; }
+}
+
+export function growthPolicy(env: NodeJS.ProcessEnv) {
+  const settings = loadGrowthPreferences(env);
+  return {
+    strategy: settings?.strategy ?? defaultPolicy.strategy,
+    cooldownDays: settings?.cooldownDays ?? defaultPolicy.cooldownDays,
+    review: { ...defaultPolicy.review, ...settings?.review },
+    questions: { ...defaultPolicy.questions, ...settings?.questions },
+  };
 }
 
 export function loadInterests(env: NodeJS.ProcessEnv) {

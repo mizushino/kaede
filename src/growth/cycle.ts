@@ -1,6 +1,7 @@
 import { backupControl } from './backup.js';
 import { costs, saveConversations } from './report.js';
 import { projectReport } from './project.js';
+import { growthPolicy } from './materials.js';
 import { diagnosis } from './health.js';
 import { BudgetExceeded, Control, withControl } from './control.js';
 import { GrowthPaused } from './stop.js';
@@ -51,7 +52,7 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
       run.set('checked', date);
     }
     const curious = curiosityEnabled(env);
-    const questions = curious ? impact.questions.report() : '';
+    const questions = curious ? impact.questions.report(growthPolicy(env)) : '';
     if (questions !== (run.get('openQuestions') || '')) run.set('openQuestions', questions);
     if (curious) {
       const goal = weeklyGoal(run, env, impact.recent, now);

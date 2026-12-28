@@ -1,4 +1,5 @@
 import { advanceProject } from './project.js';
+import { growthPolicy } from './materials.js';
 import { BudgetExceeded, control, withControl } from './control.js';
 import { urgent, weeklyGoal, week } from './strategy.js';
 import { audit } from './maintenance.js';
@@ -115,7 +116,7 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
       } catch { sync = '送信保留中\n'; }
     }
     const header = sync + goal.report + '\n';
-    const priority = curiosityEnabled(env) && goal.task !== 'owner' ? impact.questions.ranked()[0] : undefined;
+    const priority = curiosityEnabled(env) && goal.task !== 'owner' ? impact.questions.ranked(growthPolicy(env))[0] : undefined;
     const project = await advanceProject(env, run, impact, now, async () => {
       const { dir,main } = await workspace(env);
       return (await snapshot(dir, main)).sources;

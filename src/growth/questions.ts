@@ -1,14 +1,14 @@
 import type { Experience } from './skills.js';
+import { defaultPolicy } from './materials.js';
 
-// Relative effort and maintenance estimates, not elapsed time or AI charges.
 // Only these fixed categories and aggregate counts can leave the observation step.
 export const questions = {
-  context: { title: '訂正された条件の取り違えを防ぐ', impact: 4, effort: 2, upkeep: 1 },
-  recovery: { title: '回答できなかった依頼の復旧手順を見直す', impact: 5, effort: 3, upkeep: 1 },
-  capability: { title: '実行できなかった依頼の代替手段を調べる', impact: 4, effort: 4, upkeep: 3 },
-  evidence: { title: '根拠の不足した回答を減らす', impact: 3, effort: 2, upkeep: 1 },
-  style: { title: '低評価の回答の長さや形式を見直す', impact: 2, effort: 1, upkeep: 1 },
-  tool: { title: '繰り返す作業の手順を簡略化する', impact: 2, effort: 3, upkeep: 2 },
+  context: '訂正された条件の取り違えを防ぐ',
+  recovery: '回答できなかった依頼の復旧手順を見直す',
+  capability: '実行できなかった依頼の代替手段を調べる',
+  evidence: '根拠の不足した回答を減らす',
+  style: '低評価の回答の長さや形式を見直す',
+  tool: '繰り返す作業の手順を簡略化する',
 };
 type Topic = keyof typeof questions;
 
@@ -31,19 +31,20 @@ export class OpenQuestions {
     this.counts.set(topic, counts);
   }
 
-  ranked() {
+  ranked(policy = defaultPolicy) {
     return [...this.counts].map(([topic, { count, existing }]) => {
-      const { title, impact, effort, upkeep } = questions[topic];
+      const title = questions[topic];
+      const { impact, effort, upkeep } = policy.questions[topic];
       // Reuse an existing procedure first. A new tool needs recurrent demand
       // sufficient to justify both its implementation and its ongoing cost.
       const score = count * impact - (existing ? 1 : effort + upkeep);
-      const allowTool = !existing && count >= 2 && score >= 3;
+      const allowTool = policy.strategy === 'balanced' && !existing && count >= 2 && score >= 3;
       return { topic, title, count, existing, score, allowTool };
     }).sort((a, b) => b.score - a.score || b.count - a.count || a.topic.localeCompare(b.topic));
   }
 
-  report() {
-    const rows = this.ranked();
+  report(policy = defaultPolicy) {
+    const rows = this.ranked(policy);
     if (!rows.length) return '';
     return '未解決の課題（推定・優先順）\n' + rows.map(q =>
       q.title + '　' + q.count + '件・' + (q.existing ? '既存手順を再確認' :

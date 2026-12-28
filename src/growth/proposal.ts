@@ -4,6 +4,7 @@ import { actions, goalInstructions, recentLessons, selectedInterest, urgent, typ
 import { archiveDir, type audit } from './maintenance.js';
 import { askModel, metricsSchema, type Evidence } from './model.js';
 import type { Priority } from './questions.js';
+import { growthPolicy } from './materials.js';
 import { growthObjectives } from './runner.js';
 
 const editSchema = z.strictObject({
@@ -25,7 +26,7 @@ export type Options = {
 };
 
 function requestEdits(env: NodeJS.ProcessEnv, sources: Record<string, string>, metrics: Evidence,
-  { duplicates, idle, review }: ReturnType<typeof audit>, options: Options, max: number) {
+  { duplicates, idle, review }: ReturnType<typeof audit>, options: Options, max: number, reuse: boolean) {
   const { project, exploration } = options;
   // A weekly documentation goal must not hide code needed to investigate a new failure.
   const documents = project ? !project.tool : options.task === 'documentation' && !urgent(metrics);
@@ -49,7 +50,7 @@ function requestEdits(env: NodeJS.ProcessEnv, sources: Record<string, string>, m
     goalInstructions(env, owner, exploration),
     project?.brief,
     options.priority && 'Consider the aggregate issue in priority. Check existing tools first. Prefer reuse and low upkeep.',
-    options.priority && !options.priority.allowTool && 'Do not add a new function. Improve existing behavior or guidance.',
+    reuse && 'Do not add a new function. Improve existing behavior or guidance.',
     options.priority?.allowTool && 'For a new tool, include "reusable":false only after checking that existing tools cannot solve the problem.',
     lessons.length && 'Avoid failed approaches described in lessons.',
     'Propose only verifiable improvements. Do not invent facts. Return null if no change is justified.',
@@ -74,15 +75,17 @@ export async function propose(env: NodeJS.ProcessEnv, sources: Record<string, st
   const max = Math.min(limit(env.GROWTH_CANDIDATES, 3, 5), run?.available('experiments') ?? 5);
   if (!max) throw new BudgetExceeded('experiments');
   const metrics = metricsSchema.parse(evidence);
+  const reuse = options.priority?.allowTool === false ||
+    (!!options.exploration && options.task !== 'owner' && growthPolicy(env).strategy === 'reuse');
   const raw = options.plan ? await options.plan(available, metrics)
-    : await requestEdits(env, available, metrics, auditResult, options, max);
+    : await requestEdits(env, available, metrics, auditResult, options, max, reuse);
   run?.remaining();
   if (raw === null) return null;
   const edits = z.array(editSchema).min(1).max(5).parse(Array.isArray(raw) ? raw : [raw]).slice(0, max);
   const allowed = edits.filter(edit => {
     if (!/^functions\//i.test(edit.file) || Object.hasOwn(available, edit.file)) return true;
     if (options.project) return options.project.tool;
-    return !options.priority || (options.priority.allowTool && edit.reusable === false);
+    return !reuse && (!options.priority || edit.reusable === false);
   });
   return allowed.length ? allowed : null;
 }

@@ -2,5 +2,16 @@
   "interests": [
     { "topic": "相手に合わせた回答の長さ", "priority": 8 },
     { "topic": "会話の前提を引き継ぐための確認", "priority": 6 }
-  ]
+  ],
+  "strategy": "balanced",
+  "cooldownDays": 14,
+  "review": { "days": 7, "minSamples": 5, "metric": "balanced" },
+  "questions": {
+    "context":    { "impact": 4, "effort": 2, "upkeep": 1 },
+    "recovery":   { "impact": 5, "effort": 3, "upkeep": 1 },
+    "capability": { "impact": 4, "effort": 4, "upkeep": 3 },
+    "evidence":   { "impact": 3, "effort": 2, "upkeep": 1 },
+    "style":      { "impact": 2, "effort": 1, "upkeep": 1 },
+    "tool":       { "impact": 2, "effort": 3, "upkeep": 2 }
+  }
 }

@@ -6,13 +6,13 @@ import { unsafeLesson } from './review.js';
 import { sensitive } from './skills.js';
 import { questions, type Priority } from './questions.js';
 import type { WorkspaceImpact } from './outcomes.js';
-import { defaultReferences } from './materials.js';
+import { defaultReferences, growthPolicy } from './materials.js';
 import { workspace } from './workspace.js';
 import { curiosityEnabled, growthObjectives } from './runner.js';
 
 type Topic = 'owner' | keyof typeof questions;
 function title(topic: Topic) {
-  return topic === 'owner' ? '管理者が指定した目標' : questions[topic].title;
+  return topic === 'owner' ? '管理者が指定した目標' : questions[topic];
 }
 const approaches = {
   procedure: '具体例を含む会話手順を作る',
@@ -109,7 +109,7 @@ export async function advanceProject(env: NodeJS.ProcessEnv, run: Control, impac
     run.set('project', JSON.stringify({ ...value, day }));
     if (value.stage === 'done') run.set('explored', String(now));
   };
-  const ranked = impact.questions.ranked().filter(q => q.score > 0);
+  const ranked = impact.questions.ranked(growthPolicy(env)).filter(q => q.score > 0);
   if (!p || (p.stage === 'done' && now-p.started >= 2*week && p.day !== day)) {
     const topic = owner !== digest('') ? 'owner' : ranked[0]?.topic;
     if (topic) save({ owner, topic, started: now, day, stage: 'research' });
