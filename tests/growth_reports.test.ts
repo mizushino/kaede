@@ -6,11 +6,11 @@ import os from 'node:os';
 import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
 import { monthly } from '../src/growth/report.js';
 import { GrowthChannels } from '../src/growth/store.js';
-import { growthCycle } from '../src/growth/cycle.js';
+import { growthCycle, progress } from '../src/growth/cycle.js';
 import { loadGrowthConfig } from '../src/growth/runner.js';
 import { research } from '../src/growth/project.js';
 import { handleGrowthCommand } from '../src/discord/growth.js';
-import { databasePath } from '../src/growth/control.js';
+import { withControl, databasePath } from '../src/growth/control.js';
 
 function setup(t: TestContext) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaede-reports-'));
@@ -97,4 +97,37 @@ test('research accepts only approved static sources, rejects redirection and ung
   assert.equal(fetch.mock.callCount(),1);
   assert.match(found.excerpt,/public example/);
   await assert.rejects(research(env,'context',docs,async()=>({approach:'function',reference:111})));
+});
+
+test('unresolved questions reflect current consent and late feedback without retaining user text', async t => {
+  const { env, channels, store } = setup(t);
+  const cycle = (settings: NodeJS.ProcessEnv = env) => growthCycle(settings, loadGrowthConfig(settings), channels);
+  store.record('3', '01', 'private-case-A')!.failure('provider');
+  store.record('3', '02', 'private-case-B');
+  store.reply('3', '02', '12', 'private-case-Bは実行できません');
+  store.record('3', '03', 'private-case-C');
+  store.reply('3', '03', '13', 'private-case-Cは未確認です');
+  await cycle();
+  await cycle();
+  const report = () => progress(env);
+  assert.match(report(), /回答できなかった.*1件/);
+  assert.match(report(), /代替手段.*1件・観察継続/);
+  assert.match(report(), /根拠の不足.*1件/);
+  assert.doesNotMatch(report(), /private-case|実行できません/);
+  store.record('3', '04', '訂正 private-case-D', '13');
+  await cycle();
+  assert.match(report(), /訂正された条件.*1件/);
+  assert.doesNotMatch(report(), /根拠の不足|private-case/);
+  await withControl(env, async run => {
+    assert.doesNotMatch(run.get('openQuestions')!, /private-case/);
+    run.set('workspaceReview', '自己改修レビュー　観察継続');
+  });
+  assert.match(report(), /自己改修レビュー　観察継続/);
+  await cycle({ ...env, GROWTH_CURIOSITY_ENABLED: '0' });
+  assert.doesNotMatch(report(), /未解決の課題/);
+  await cycle();
+  assert.match(report(), /未解決の課題/);
+  store.forget('3');
+  await cycle();
+  assert.doesNotMatch(report(), /未解決の課題/);
 });

@@ -25,6 +25,7 @@ export function progress(env: NodeJS.ProcessEnv, count = 3) {
     const candidate = item && !latest.includes('Kaedeへの依頼候補')
       ? '直近の依頼候補 (' + item + ') ' + previewIssue(item).title : '';
     return [run.get('roadmap'), projectReport(run), run.get('workspaceReview'), costs(env,run), candidate,
+      curiosityEnabled(env) && run.get('openQuestions'),
       !latest.includes('会話の確認テスト') && practiceReport(env, run), latest,
       ...diary(run).reverse().slice(0,count).map(e => e.date + '　' + e.text)]
       .filter(Boolean).join('\n').slice(0,1900);
@@ -50,6 +51,8 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
       run.set('checked', date);
     }
     const curious = curiosityEnabled(env);
+    const questions = curious ? impact.questions.report() : '';
+    if (questions !== (run.get('openQuestions') || '')) run.set('openQuestions', questions);
     if (curious) {
       const goal = weeklyGoal(run, env, impact.recent, now);
       if (!config.source) lines.push(goal.report);

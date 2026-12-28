@@ -1,3 +1,4 @@
+import { OpenQuestions } from './questions.js';
 import type { Evidence } from './model.js';
 import { recall, type Experience, type Skill } from './skills.js';
 
@@ -77,6 +78,7 @@ export function chatCounts() {
 export type Counts = ReturnType<typeof chatCounts>;
 
 export class WorkspaceImpact {
+  readonly questions = new OpenQuestions();
   readonly conversations = new Map<number, Counts>();
   private readonly formatter: Intl.DateTimeFormat;
   constructor(zone = 'Asia/Tokyo') {
@@ -94,7 +96,8 @@ export class WorkspaceImpact {
       this.conversations.set(date, row);
       row.requests++;
       const key = event.question.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
-      if (topics.has(key)) row.repeated++;
+      const repeated = topics.has(key);
+      if (repeated) row.repeated++;
       topics.add(key);
       if (event.failure) row.failures++;
       if (event.replyId) row.replies++;
@@ -102,7 +105,9 @@ export class WorkspaceImpact {
       if (event.feedback) row[event.feedback]++;
       if (event.used?.length) row.used++;
       if (event.withheld) row.held++;
-      if (event.answer && /確認できません|分かりません|わかりません|未確認|不明です|not sure|cannot verify/i.test(event.answer)) row.uncertain++;
+      const uncertain = /確認できません|分かりません|わかりません|未確認|不明です|自信がありません|not sure|cannot verify/i.test(event.answer ?? '');
+      if (uncertain) row.uncertain++;
+      this.questions.observe(event, repeated, uncertain);
       if (event.forecast !== undefined && event.feedback && event.used?.length === 1) {
         row.rated++;
         row.predicted += event.forecast;
