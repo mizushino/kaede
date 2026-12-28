@@ -113,12 +113,6 @@ export class CodexCodeProvider extends BaseProvider {
     await this.ensureThreadStateLoaded();
     this.context.messenger.activeRequest?.signal?.throwIfAborted();
 
-    const codex = this.getCodex();
-    const threadOptions = this.buildThreadOptions(options);
-    const thread: Thread = this.threadId
-      ? codex.resumeThread(this.threadId, threadOptions)
-      : codex.startThread(threadOptions);
-
     const abort = new AbortController();
     this.currentAbort = abort;
 
@@ -126,9 +120,7 @@ export class CodexCodeProvider extends BaseProvider {
 
     try {
       logger.log(`[${this.name}] Sending turn (thread=${this.threadId ?? 'new'})`);
-      const { events } = await thread.runStreamed(prompt, { signal: abort.signal });
-
-      for await (const event of events) {
+      for await (const event of this.threadEvents(prompt, this.buildThreadOptions(options), abort.signal)) {
         if (event.type === 'thread.started') {
           this.threadId = event.thread_id;
           await this.persistThreadState();
@@ -151,6 +143,33 @@ export class CodexCodeProvider extends BaseProvider {
     if (turnFailed) {
       throw new Error(turnFailed);
     }
+  }
+
+  private async *threadEvents(prompt: string, options: ThreadOptions, signal: AbortSignal) {
+    const codex = this.getCodex();
+    const id = this.threadId;
+    if (id) {
+      let receivedEvent = false;
+      try {
+        const thread: Thread = codex.resumeThread(id, options);
+        const { events } = await thread.runStreamed(prompt, { signal });
+        for await (const event of events) {
+          receivedEvent = true;
+          yield event;
+        }
+        return;
+      } catch (error) {
+        // Never replay a turn after the CLI has started streaming work.
+        const missing = `Error: thread/resume: thread/resume failed: no rollout found for thread id ${id} (code -32600)`;
+        if (receivedEvent || !(error instanceof Error) || !error.message.trimEnd().endsWith('\n' + missing)) throw error;
+        signal.throwIfAborted();
+        this.context.messenger.activeRequest?.signal?.throwIfAborted();
+        logger.log('[codex] Saved thread not found. Starting a new thread.');
+      }
+    }
+    // Keep the old reference until thread.started supplies its replacement.
+    const { events } = await codex.startThread(options).runStreamed(prompt, { signal });
+    yield* events;
   }
 
   private handleEvent(event: ThreadEvent): string | null {

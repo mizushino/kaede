@@ -156,6 +156,45 @@ test('Codex retries unreadable state, preserves malformed data, and reports fail
   await assert.rejects(reopened.deleteSession());
 });
 
+test('Codex replaces only a missing saved thread before any events arrive', async t => {
+  const context = setup(t);
+  context.messenger = { clearStatus() {}, stopTyping() {} } as Messenger;
+  const file = sessionFile('codex-threads', context.sessionKey);
+  await writeSessionFile(file, { threadId: 'kept' });
+  const provider = new CodexCodeProvider(context);
+  const missing = (id: string) => new Error('Codex Exec exited with code 1: Reading prompt from stdin...\n' +
+    `Error: thread/resume: thread/resume failed: no rollout found for thread id ${id} (code -32600)\n`);
+  let failure = new Error('connection failed');
+  let started = false;
+  let created = 0;
+  provider['getCodex'] = () => ({
+    resumeThread(id: string) {
+      assert.equal(id, 'kept');
+      return { runStreamed: async () => ({ events: (async function* () {
+        if (started) yield { type: 'turn.started' };
+        throw failure;
+      })() }) };
+    },
+    startThread() {
+      created++;
+      return { runStreamed: async () => ({ events: [{ type: 'thread.started', thread_id: 'fresh' }] }) };
+    },
+  }) as unknown as ReturnType<CodexCodeProvider['getCodex']>;
+  const send = () => provider.sendPrompt('hello');
+  await assert.rejects(send(), failure);
+  failure = missing('unrelated');
+  await assert.rejects(send(), failure);
+  failure = missing('kept');
+  started = true;
+  await assert.rejects(send(), failure);
+  assert.equal(created, 0);
+  assert.equal((await readSessionFile(file, 'threadId'))?.id, 'kept');
+  started = false;
+  await send();
+  assert.equal(created, 1);
+  assert.equal((await readSessionFile(file, 'threadId'))?.id, 'fresh');
+});
+
 test('clearing while Codex reads its local session prevents sending the old prompt', async t => {
   const context = setup(t);
   const controller = new AbortController();
