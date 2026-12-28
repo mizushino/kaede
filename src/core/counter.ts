@@ -16,6 +16,7 @@ interface PersistedData {
 }
 
 const LOG_RETENTION_DAYS = 90;
+const jstDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' });
 
 export class RequestCounter {
   private logs: RequestLogEntry[];
@@ -80,13 +81,18 @@ export class RequestCounter {
     return [...this.logs];
   }
 
-  /** Get daily aggregation (JST), optionally filtered by model. */
+  /** Last N calendar dates in Japan, including today. Omit dates with no traffic. */
   getDailyStats(days: number = 7): { date: string; requests: number; recv: number; sent: number; models: Record<string, number> }[] {
     const buckets = new Map<string, { requests: number; recv: number; sent: number; models: Record<string, number> }>();
+    const now = Date.now();
+    const first = jstDay.format(now - (days - 1) * 86_400_000);
 
-    for (const log of this.getLogs()) {
-      const date = toJSTDate(log.startedAt);
-      const b = buckets.get(date) ?? { requests: 0, recv: 0, sent: 0, models: {} };
+    for (const log of this.logs) {
+      const time = Date.parse(log.startedAt);
+      if (!Number.isFinite(time) || time > now) continue;
+      const date = jstDay.format(time);
+      if (date < first) continue;
+      const b = buckets.get(date) ?? { requests: 0, recv: 0, sent: 0, models: Object.create(null) };
       b.requests++;
       b.recv += log.recv;
       b.sent += log.sent;
@@ -96,13 +102,12 @@ export class RequestCounter {
 
     return Array.from(buckets.entries())
       .map(([date, stats]) => ({ date, ...stats }))
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, days);
+      .sort((a, b) => b.date.localeCompare(a.date));
   }
 
   /** Get total counts by model */
   getModelTotals(): Record<string, number> {
-    const totals: Record<string, number> = {};
+    const totals: Record<string, number> = Object.create(null);
     for (const log of this.getLogs()) {
       totals[log.model] = (totals[log.model] || 0) + 1;
     }
@@ -121,11 +126,4 @@ export class RequestCounter {
     }
     this.saveSync();
   }
-}
-
-/** Convert ISO timestamp to JST date string (YYYY-MM-DD) */
-function toJSTDate(iso: string): string {
-  const d = new Date(iso);
-  const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' });
-  return formatter.format(d);
 }

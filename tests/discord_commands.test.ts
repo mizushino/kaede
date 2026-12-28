@@ -6,6 +6,7 @@ import os from 'node:os';
 import type { AutocompleteInteraction, ChatInputCommandInteraction, Message } from 'discord.js';
 import { MessageFlags } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
+import { RequestCounter } from '../src/core/counter.js';
 import { allowed, complete, definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
 import { choices } from '../src/discord/commands/restart.js';
@@ -113,6 +114,39 @@ test('session changes respect the actual scope and show it privately, including 
   await exercise('server', '999', true, false);
   await exercise('channel', '999', true, true);
   await exercise('channel', '999', false, false);
+});
+
+test('stats use calendar days in Japan and preserve the full breakdown in a private attachment', async t => {
+  const dir = fixture(t);
+  const midnight = Date.parse('2027-01-01T00:00:00+09:00');
+  t.mock.method(Date, 'now', () => midnight + 1);
+  const log = (time: number, model: string) => ({ startedAt: new Date(time).toISOString(), model, recv: 2, sent: 3 });
+  const logs = [log(midnight, 'today'), log(midnight - 1, 'yesterday'), log(midnight + 100, 'future')];
+  const day = 86_400_000;
+  for (let n = 6; n <= 90; ++n) logs.push(log(midnight - n * day, 'model-' + n));
+  fs.writeFileSync(path.join(dir, 'requests.json'), JSON.stringify({ logs }));
+  const counter = new RequestCounter(dir);
+  assert.deepEqual(counter.getDailyStats(1).map(item => item.date), ['2027-01-01']);
+  assert.deepEqual(counter.getDailyStats().map(item => item.date), ['2027-01-01', '2026-12-31', '2026-12-26']);
+  const ctx = { counter, responseFilter: new ResponseFilter(dir), providerType: 'copilot', model: 'test' } as Commands;
+  async function stats(days: number | null) {
+    let result!: { content: string; files?: { attachment: Buffer }[] };
+    await dispatch(ctx, {
+      commandName: 'stats', channelId: '123', options: { getInteger: () => days },
+      async deferReply({ flags }: { flags: number }) { assert.equal(flags, MessageFlags.Ephemeral); },
+      async editReply(value: typeof result) { result = value; },
+    } as unknown as ChatInputCommandInteraction);
+    assert.ok(result.content.length <= 2000);
+    return result;
+  }
+  const short = await stats(null);
+  assert.match(short.content, /3 req \(↓6 ↑9\)/);
+  assert.equal(short.files, undefined);
+  const long = await stats(90);
+  assert.match(long.content, /86 req \(↓172 ↑258\)/);
+  const report = long.files![0].attachment.toString();
+  assert.match(report, /model-89\(1\)/);
+  assert.doesNotMatch(report, /future|model-90/);
 });
 
 test('text watch is standalone, admin-only, and never accepts bots or webhooks', async t => {

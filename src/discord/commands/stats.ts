@@ -6,7 +6,7 @@ export const command = new SlashCommandBuilder()
   .setDescription('Show request usage statistics')
   .addIntegerOption(opt =>
     opt.setName('days')
-      .setDescription('Number of days to show (default: 7)')
+      .setDescription('今日を含む集計日数（日本時間、既定は7日）')
       .setRequired(false)
       .setMinValue(1)
       .setMaxValue(90));
@@ -32,7 +32,7 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
   const totalReq = daily.reduce((s, d) => s + d.requests, 0);
   const totalRecv = daily.reduce((s, d) => s + d.recv, 0);
   const totalSent = daily.reduce((s, d) => s + d.sent, 0);
-  const modelTotals: Record<string, number> = {};
+  const modelTotals: Record<string, number> = Object.create(null);
   for (const d of daily) {
     for (const [m, c] of Object.entries(d.models)) {
       modelTotals[m] = (modelTotals[m] || 0) + c;
@@ -44,12 +44,12 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
 
   const watchMode = ctx.responseFilter.getEffectiveMode(interaction.channelId);
   const modelLabel = ctx.model ? `\`${ctx.providerType}\` / \`${ctx.model}\`` : `\`${ctx.providerType}\``;
-  await interaction.editReply({
-    content:
-      `## 📊 Request Statistics\n` +
-      `🤖 Model: ${modelLabel}\n` +
-      `👀 Watch: \`${watchMode}\`\n\n` +
-      `## 📆 Last ${days} Day${days === 1 ? '' : 's'} (↓recv ↑sent)\n${dailyLines}\n\n` +
-      `## 📋 ${days}-Day Total\n${totalReq} req (↓${totalRecv} ↑${totalSent}) [${modelSummary}]`,
+  const watch = `👀 Watch: \`${watchMode}\``;
+  const total = `## 📋 ${days}-Day Total (JST)\n${totalReq} req (↓${totalRecv} ↑${totalSent})`;
+  const content = `## 📊 Request Statistics\n🤖 Model: ${modelLabel}\n${watch}\n\n` +
+    `## 📆 Last ${days} Day${days === 1 ? '' : 's'} (JST, ↓recv ↑sent)\n${dailyLines}\n\n${total} [${modelSummary}]`;
+  await interaction.editReply(content.length <= 2000 ? { content } : {
+    content: `${total}\n${watch}\n日別・モデル別の内訳は添付ファイルにあります。`,
+    files: [{ attachment: Buffer.from(content), name: 'stats.txt' }],
   });
 }
