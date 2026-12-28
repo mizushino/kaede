@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { type Client, type Message, type ChatInputCommandInteraction, TextChannel } from 'discord.js';
+import { DiscordMessenger } from '../src/discord/messenger.js';
 import { DiscordTools } from '../src/mcp/discord_tools.js';
 import { RequestCounter } from '../src/core/counter.js';
 import type { Messenger } from '../src/core/messenger.js';
@@ -179,4 +180,43 @@ test('invalid attachments do not discard other queued messages or mix users in t
   await Promise.all([first, invalid, valid, last]);
   assert.deepEqual(errors, ['2:invalid attachment']);
   assert.deepEqual(seen, [['質問'], ['質問2'], ['質問3']]);
+});
+
+test('Discord native and MCP replies share UTF-16 safe splitting, references and image handling', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-send-'));
+  const previous = process.env.WORKSPACE_DIR;
+  process.env.WORKSPACE_DIR = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.WORKSPACE_DIR;
+    else process.env.WORKSPACE_DIR = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(root, 'test.png'), 'mock image');
+  const sent: { content?: string; reply?: {messageReference: string}; files?: unknown[] }[] = [];
+  const channel = Object.create(TextChannel.prototype);
+  channel.send = async (data: typeof sent[number]) => {
+    sent.push(data);
+    return { id: String(sent.length) };
+  };
+  const client = { channels: { fetch: async () => channel } } as unknown as Client;
+  const messenger = new DiscordMessenger(client, '2');
+  const discord = new DiscordTools(client);
+  const content = 'あ'.repeat(1999) + '🍁' + '明日'.repeat(550);
+  const { agent, counter, errors } = fixture(t, async req => {
+    messenger.activeRequest = req;
+    assert.equal(await messenger.sendMessage('2', content, '11', 'test.png'), 2);
+    const result = await discord.sendMessage({ channelId: '2', content, messageId: '11', imagePath: 'test.png' }, 'server');
+    assert.match(result.content[0].text, /Message ID: 3/);
+    await messenger.sendMessage('2', undefined, undefined, 'test.png');
+  });
+  await agent.processMessage(input, []);
+  assert.deepEqual(errors, []);
+  assert.equal(counter.getLogs()[0].sent, 5);
+  for (const i of [0, 2]) {
+    const pair = sent.slice(i, i + 2);
+    assert.equal(pair.map(x => x.content).join(''), content);
+    assert.ok(pair.every(x => x.content!.length <= 2000 && x.content!.isWellFormed()));
+    assert.deepEqual(pair.map(x => [x.reply?.messageReference, x.files?.length]), [['11', undefined], [undefined, 1]]);
+  }
+  assert.equal(sent[4].files?.length, 1);
 });

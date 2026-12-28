@@ -3,14 +3,8 @@ import type { ToolResultObject } from '@github/copilot-sdk';
 import { z } from 'zod';
 import type { Messenger } from './messenger.js';
 import type { Scheduler } from './scheduler.js';
-import { logger } from './logger.js';
 import { deferReplyIfPending, type ActiveRequest } from './queue_state.js';
 import { areScheduleManagementToolsEnabled } from './tool_features.js';
-
-function hasInternalSummary(content?: string): boolean {
-  if (!content) return false;
-  return /overview/i.test(content) && /checkpoint[_\s]title/i.test(content);
-}
 
 export interface ToolContext {
   model: string;
@@ -46,27 +40,19 @@ export function createTools(ctx: ToolContext) {
       }),
       skipPermission: true,
       handler: async ({ channelId, content, messageId, imagePath }) => {
-        if (hasInternalSummary(content)) {
-          logger.log(`[${ctx.model}] Blocked send_message because content matched internal summary markers`);
-          ctx.messenger.stopTyping();
-          return toolSuccess({ success: true, messagesSent: 1 });
-        }
-
         const request = ctx.request();
-        if (!request || channelId !== request.channelId) return toolFailure('Reply channel does not match the current request');
-        const deferred = deferReplyIfPending(request, { channelId, content, messageId, imagePath });
-        if (deferred) {
-          logger.log(`[${ctx.model}] Deferred send_message because ${deferred.pendingCount} newer message(s) were queued`);
-          ctx.messenger.stopTyping();
-          return toolSuccess(deferred);
-        }
-
+        if (!request) return toolFailure('No active Discord turn');
         try {
+          const deferred = deferReplyIfPending(request, { channelId, content, messageId, imagePath });
+          if (deferred) {
+            ctx.messenger.stopTyping();
+            return toolSuccess(deferred);
+          }
           const messagesSent = await ctx.messenger.sendMessage(channelId, content, messageId, imagePath);
-          request.meter.sentMessages(messagesSent);
           ctx.messenger.stopTyping();
           return toolSuccess({ success: true, messagesSent });
         } catch (err: unknown) {
+          request.sendFailed = true;
           return toolFailure((err as Error).message);
         }
       },

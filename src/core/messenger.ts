@@ -14,7 +14,6 @@ export interface ChannelInfo {
 }
 
 const TYPING_INTERVAL = 8_000;
-const MESSAGE_MAX_LENGTH = 2000;
 const STATUS_THROTTLE_MS = 1000;
 
 export abstract class Messenger {
@@ -151,34 +150,5 @@ export abstract class Messenger {
     }
     this.lastStatus = '';
     this.lastStatusChangeTime = 0;
-  }
-
-  // --- Message splitting (shared logic) ---
-
-  splitMessage(content: string, maxLength = MESSAGE_MAX_LENGTH): string[] {
-    if (content.length <= maxLength) return [content];
-
-    const chunks: string[] = [];
-    let remaining = content;
-
-    while (remaining.length > 0) {
-      if (remaining.length <= maxLength) {
-        chunks.push(remaining);
-        break;
-      }
-
-      let splitIndex = remaining.lastIndexOf('\n', maxLength);
-      if (splitIndex <= 0) {
-        splitIndex = remaining.lastIndexOf(' ', maxLength);
-      }
-      if (splitIndex <= 0) {
-        splitIndex = maxLength;
-      }
-
-      chunks.push(remaining.slice(0, splitIndex));
-      remaining = remaining.slice(splitIndex).trimStart();
-    }
-
-    return chunks;
   }
 }

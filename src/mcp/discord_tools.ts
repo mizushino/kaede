@@ -1,8 +1,7 @@
-import { type Client, TextChannel, ThreadChannel, AttachmentBuilder } from 'discord.js';
-import path from 'node:path';
+import { type Client, TextChannel, ThreadChannel } from 'discord.js';
 import { z } from 'zod';
 import { activeRequest, deferReplyIfPending } from '../core/queue_state.js';
-import { attachmentBytes } from '../security/attachments.js';
+import { sendDiscordMessage } from '../discord/delivery.js';
 
 const SendMessageSchema = z.object({
   channelId: z.string(),
@@ -26,30 +25,20 @@ export class DiscordTools {
   constructor(private readonly discord: Client) {}
 
   async sendMessage(args: unknown, sessionKey: string) {
-    const parsed = SendMessageSchema.parse(args);
     const request = activeRequest(sessionKey);
     if (sessionKey && !request) throw new Error('No active Discord turn');
-    const deferred = request && deferReplyIfPending(request, parsed);
-    if (deferred) {
-      return { content: [{ type: 'text' as const, text: JSON.stringify(deferred) }] };
+    let sent;
+    try {
+      const parsed = SendMessageSchema.parse(args);
+      const deferred = request && deferReplyIfPending(request, parsed);
+      if (deferred) {
+        return { content: [{ type: 'text' as const, text: JSON.stringify(deferred) }] };
+      }
+      sent = await sendDiscordMessage(this.discord, parsed, request);
+    } catch (error) {
+      if (request) request.sendFailed = true;
+      throw error;
     }
-
-    const channel = await this.discord.channels.fetch(parsed.channelId);
-    if (!(channel instanceof TextChannel || channel instanceof ThreadChannel)) {
-      throw new Error('Channel not found or not a text channel');
-    }
-
-    const options: { content?: string; files?: AttachmentBuilder[] } = {};
-    if (parsed.content) options.content = parsed.content;
-    if (parsed.imagePath) {
-      options.files = [new AttachmentBuilder(await attachmentBytes(parsed.imagePath), { name: path.basename(parsed.imagePath) })];
-    }
-
-    const sent = parsed.messageId
-      ? await (await channel.messages.fetch(parsed.messageId)).reply(options)
-      : await channel.send(options);
-
-    request?.meter.sentMessages();
     return {
       content: [{ type: 'text' as const, text: `Message sent successfully. Message ID: ${sent.id}` }],
     };

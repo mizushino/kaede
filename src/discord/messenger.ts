@@ -1,7 +1,6 @@
 import { askDiscordQuestion } from './questions.js';
-import { Client, ActivityType, TextChannel, ThreadChannel, AttachmentBuilder } from 'discord.js';
-import { attachmentBytes } from '../security/attachments.js';
-import path from 'path';
+import { Client, ActivityType, TextChannel, ThreadChannel } from 'discord.js';
+import { sendDiscordMessage } from './delivery.js';
 import { Messenger } from '../core/messenger.js';
 import type { MessageInfo, ChannelInfo } from '../core/messenger.js';
 import { logger } from '../core/logger.js';
@@ -15,32 +14,8 @@ export class DiscordMessenger extends Messenger {
   }
 
   async sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string): Promise<number> {
-    const channel = await this.client.channels.fetch(channelId);
-    if (!channel || !(channel instanceof TextChannel || channel instanceof ThreadChannel)) {
-      throw new Error('Channel not found or not a text channel');
-    }
-
-    const files: AttachmentBuilder[] = [];
-    if (imagePath) {
-      const fileData = await attachmentBytes(imagePath);
-      files.push(new AttachmentBuilder(fileData, { name: path.basename(imagePath) }));
-    }
-
-    const chunks = content ? this.splitMessage(content) : [''];
-
-    for (let i = 0; i < chunks.length; i++) {
-      const options: Record<string, unknown> = {};
-      if (chunks[i]) options.content = chunks[i];
-      if (i === 0 && replyTo) {
-        options.reply = { messageReference: replyTo, failIfNotExists: false };
-      }
-      if (i === chunks.length - 1 && files.length > 0) {
-        options.files = files;
-      }
-      await channel.send(options);
-    }
-
-    return chunks.length;
+    const sent = await sendDiscordMessage(this.client, { channelId, content, messageId: replyTo, imagePath }, this.activeRequest);
+    return sent.count;
   }
 
   async getMessages(channelId: string, limit: number): Promise<MessageInfo[]> {

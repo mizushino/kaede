@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { RequestCounter } from './counter.js';
 import type { QueuedMessage } from './messages.js';
 
-type Reply = { channelId: string; content?: string; messageId?: string; imagePath?: string };
+export type Reply = { channelId: string; content?: string; messageId?: string; imagePath?: string };
 
 export interface ActiveRequest {
   signal?: AbortSignal;
@@ -44,8 +44,14 @@ export function bindMcpQueue(sessionKey: string, request: ActiveRequest) {
 }
 
 export function deferReplyIfPending(request: ActiveRequest, reply: Reply) {
+  request.signal?.throwIfAborted();
+  if (request.partialSend) throw new Error('Partial reply already sent. Do not resend.');
   const { channelId, messageId, imagePath, content } = reply;
   if (request.channelId !== channelId) throw new Error('Reply channel does not match the current request');
+  if (!imagePath && !content?.trim()) throw new Error('A message or attachment is required');
+  if (content && /overview/i.test(content) && /checkpoint[_\s]title/i.test(content)) {
+    throw new Error('Internal summaries cannot be sent');
+  }
   const { queue, model, effort, requesterId } = request;
   let end = 0;
   while (end < queue.length && sameConversation(request, queue[end])) end++;
@@ -65,5 +71,9 @@ export function deferReplyIfPending(request: ActiveRequest, reply: Reply) {
       model, effort, attachments: [], files: [],
     });
   }
+  request.deferred = true;
+  // A corrected reply was accepted into the queue. A failed earlier tool
+  // argument must not turn that successful deferral into a delivery error.
+  request.sendFailed = false;
   return { queued: true, reason: 'new_messages_waiting', pendingCount: end - first };
 }
