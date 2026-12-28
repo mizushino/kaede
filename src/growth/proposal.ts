@@ -3,6 +3,7 @@ import { BudgetExceeded, control, limit } from './control.js';
 import { actions, goalInstructions, recentLessons, selectedInterest, urgent, type Task } from './strategy.js';
 import { archiveDir, type audit } from './maintenance.js';
 import { askModel, metricsSchema, type Evidence } from './model.js';
+import type { Priority } from './questions.js';
 import { growthObjectives } from './runner.js';
 
 const editSchema = z.strictObject({
@@ -10,6 +11,7 @@ const editSchema = z.strictObject({
   find: z.string().max(4000),
   replace: z.string().max(12000),
   test: z.string().min(32).max(6000).optional(),
+  reusable: z.boolean().optional(),
   action: z.enum(Object.keys(actions) as (keyof typeof actions)[]).optional(),
 });
 type Plan = (sources: Record<string, string>, evidence: Evidence) => Promise<unknown>;
@@ -17,6 +19,7 @@ export type Check = (dir: string, regression?: string) => Promise<boolean>;
 export type Edit = z.infer<typeof editSchema>;
 export type Options = {
   revert?: boolean; plan?: Plan; check?: Check; exploration?: string; task?: Task;
+  priority?: Priority;
   project?: { brief: string; reference?: string; tool: boolean; finish: (sha?: string) => void };
   move?: { file: string; restore: boolean };
 };
@@ -45,6 +48,9 @@ function requestEdits(env: NodeJS.ProcessEnv, sources: Record<string, string>, m
     'Never change policies, permissions, dependencies, existing tests or credentials. Avoid network, shell and file I/O. Return null when these are required.',
     goalInstructions(env, owner, exploration),
     project?.brief,
+    options.priority && 'Consider the aggregate issue in priority. Check existing tools first. Prefer reuse and low upkeep.',
+    options.priority && !options.priority.allowTool && 'Do not add a new function. Improve existing behavior or guidance.',
+    options.priority?.allowTool && 'For a new tool, include "reusable":false only after checking that existing tools cannot solve the problem.',
     lessons.length && 'Avoid failed approaches described in lessons.',
     'Propose only verifiable improvements. Do not invent facts. Return null if no change is justified.',
     'Otherwise return a JSON array of up to ' + max + ' distinct alternatives for ONE file. Use an exact unique snippet or empty find for a new relative path.',
@@ -56,6 +62,7 @@ function requestEdits(env: NodeJS.ProcessEnv, sources: Record<string, string>, m
   ].filter(Boolean).join('\n'), {
     sources: files, metrics: Object.values(metrics).some(Boolean) ? metrics : undefined,
     audit: Object.keys(audit).length ? audit : undefined, lessons: lessons.length ? lessons : undefined,
+    priority: options.priority,
     interest: exploration ? selectedInterest(env) : undefined, reference: project?.reference,
   });
 }
@@ -71,5 +78,11 @@ export async function propose(env: NodeJS.ProcessEnv, sources: Record<string, st
     : await requestEdits(env, available, metrics, auditResult, options, max);
   run?.remaining();
   if (raw === null) return null;
-  return z.array(editSchema).min(1).max(5).parse(Array.isArray(raw) ? raw : [raw]).slice(0, max);
+  const edits = z.array(editSchema).min(1).max(5).parse(Array.isArray(raw) ? raw : [raw]).slice(0, max);
+  const allowed = edits.filter(edit => {
+    if (!/^functions\//i.test(edit.file) || Object.hasOwn(available, edit.file)) return true;
+    if (options.project) return options.project.tool;
+    return !options.priority || (options.priority.allowTool && edit.reusable === false);
+  });
+  return allowed.length ? allowed : null;
 }

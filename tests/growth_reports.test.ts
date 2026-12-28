@@ -8,8 +8,10 @@ import { monthly } from '../src/growth/report.js';
 import { GrowthChannels } from '../src/growth/store.js';
 import { growthCycle, progress } from '../src/growth/cycle.js';
 import { loadGrowthConfig } from '../src/growth/runner.js';
-import { research } from '../src/growth/project.js';
+import { advanceProject, research } from '../src/growth/project.js';
 import { handleGrowthCommand } from '../src/discord/growth.js';
+import { WorkspaceImpact } from '../src/growth/outcomes.js';
+import { propose } from '../src/growth/proposal.js';
 import { withControl, databasePath } from '../src/growth/control.js';
 
 function setup(t: TestContext) {
@@ -130,4 +132,61 @@ test('unresolved questions reflect current consent and late feedback without ret
   store.forget('3');
   await cycle();
   assert.doesNotMatch(report(), /未解決の課題/);
+});
+
+test('project ranking weighs impact, frequency and effort while keeping the owner first', async t => {
+  const { env } = setup(t);
+  const settings = { ...env, GROWTH_SOURCE_ENABLED: '1' };
+  const impact = new WorkspaceImpact();
+  const at = Date.now();
+  const event = (id: string) => ({ id, question: 'private-' + id, at });
+  impact.observe([
+    { ...event('1'), failure: 'provider' },
+    { ...event('2'), failure: 'tool' },
+    { ...event('3'), correction: 'private-user' },
+    { ...event('4'), correction: 'private-email' },
+  ]);
+  assert.deepEqual(impact.questions.ranked().map(q => q.topic), ['context', 'recovery', 'capability']);
+  assert.doesNotMatch(JSON.stringify(impact.questions.ranked()), /private/);
+  await withControl(settings, async run => {
+    const choose = (options: NodeJS.ProcessEnv) =>
+      advanceProject(options, run, impact, at, async () => assert.fail('research starts on a later day'));
+    await choose(settings);
+    assert.equal(JSON.parse(run.get('project')!).topic, 'context');
+    await choose({ ...settings, GROWTH_SOURCE_OBJECTIVE: 'private owner objective' });
+    assert.equal(JSON.parse(run.get('project')!).topic, 'owner');
+    assert.doesNotMatch(run.get('project')!, /private/);
+  });
+});
+
+test('low demand or reusable procedures prevent speculative new tools', async t => {
+  const { env } = setup(t);
+  const impact = new WorkspaceImpact();
+  const attempt = (id: string, used?: string[]) => impact.observe([{
+    id, at: Date.now(), question: 'private-' + id, failure: 'tool', used,
+  }]);
+  const current = () => impact.questions.ranked()[0];
+  const proposal = (reusable?: boolean) => propose(env, {}, { requests: 1, failures: 1, corrections: 0, down: 0 },
+    { duplicates: [], idle: [], review: [], archived: [] }, {
+      plan: async () => ({ file: 'functions/new.ts', find: '', replace: 'export {}', reusable }),
+      priority: current(),
+    });
+  const decision = (reusable: boolean) => research(env, 'capability', { 'functions/old.ts': 'private-code' },
+    async (_env, _prompt, data) => {
+      assert.doesNotMatch(JSON.stringify(data), /private-/);
+      return { approach: 'function', reference: 0, reusable };
+    }, undefined, current());
+  attempt('1');
+  assert.equal((await decision(false)).approach, 'procedure');
+  assert.equal(await proposal(false), null);
+  attempt('2');
+  attempt('3');
+  assert.equal((await decision(true)).approach, 'procedure');
+  assert.equal((await decision(false)).approach, 'function');
+  assert.equal(await proposal(), null);
+  assert.equal(await proposal(true), null);
+  assert.equal((await proposal(false))?.length, 1);
+  attempt('4', ['private-skill']);
+  assert.equal((await decision(false)).approach, 'procedure');
+  assert.match(impact.questions.report(), /既存手順/);
 });

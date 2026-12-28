@@ -115,7 +115,8 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
       } catch { sync = '送信保留中\n'; }
     }
     const header = sync + goal.report + '\n';
-    if (urgent(evidence)) return header + await evolveSource(env, evidence, { task: goal.task });
+    const priority = curiosityEnabled(env) && goal.task !== 'owner' ? impact.questions.ranked()[0] : undefined;
+    if (urgent(evidence)) return header + await evolveSource(env, evidence, { task: goal.task, priority });
     const project = await advanceProject(env, run, impact, now, async () => {
       const { dir,main } = await workspace(env);
       return (await snapshot(dir, main)).sources;
@@ -132,7 +133,10 @@ export async function runWorkspaceCycle(env: NodeJS.ProcessEnv, evidence: Eviden
     if (!curiosityEnabled(env)) return header + '新たな改善課題なし';
     const last = Number(run.get('explored'));
     if (now - last < week) return header + '次の自主探索まで待機中';
-    const result = await evolveSource(env, evidence, { task: goal.task, exploration: goal.objective });
+    const result = await evolveSource(env, evidence, {
+      task: goal.task, exploration: goal.objective,
+      priority: env.GROWTH_PROJECTS_ENABLED === '0' && priority && priority.score > 0 ? priority : undefined,
+    });
     run.set('explored', String(now));
     return header + '自主探索　' + goal.objective + '\n' + result;
   });
