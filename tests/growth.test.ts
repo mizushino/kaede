@@ -95,6 +95,32 @@ test('forget during reflection cancels the old result, even after rejoining', as
   assert.doesNotMatch(store.status('3'), /ニュース|確認待ち/);
 });
 
+test('reflection resumes old failures and late feedback without growing a batch or losing new requests', async t => {
+  const batches: string[][] = [];
+  const { store, open } = setup(t, async events => {
+    assert.ok(events.length <= 30);
+    batches.push(events.filter(e => !e.reviewed).map(e => e.id));
+    if (batches.length === 1) throw new Error('temporary');
+    return null;
+  });
+  store.record('3', '1', '最初の依頼')!.failure('tool');
+  store.reply('3', '1', '101', '回答');
+  await assert.rejects(store.reflect('3'), /temporary/);
+  for (let i = 2; i <= 34; i++) store.record('3', String(i), '新しい依頼');
+  store.record('3', '35', '最後の依頼')!.failure('provider');
+  await open().reflect('3');
+  assert.equal(batches[1].length, 30);
+  assert.equal(batches[1][0], '1');
+  assert.equal(batches[1].at(-1), '35');
+  await open().reflect('3');
+  assert.deepEqual(batches[2], ['30', '31', '32', '33', '34']);
+  store.feedback('3', '101', 'down');
+  await open().reflect('3');
+  assert.deepEqual(batches[3], ['1']);
+  await open().reflect('3');
+  assert.equal(batches.length, 4);
+});
+
 test('exclude secrets, bound retention, handle reaction removal and reject a proposal', async t => {
   const { store, file } = setup(t);
   store.record('3', '1', 'token = private');

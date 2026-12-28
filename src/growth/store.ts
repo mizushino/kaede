@@ -15,6 +15,7 @@ function memoryRoot(configDir: string) {
 
 const DAY = 86_400_000;
 const MAX_SKILLS = 24;
+const REFLECTION_BATCH_SIZE = 30;
 type Evaluation = ReturnType<typeof replay>;
 type Report = {
   at: number;
@@ -38,6 +39,21 @@ type Profile = {
 function report(profile: Profile, status: Report['status'], goal: string, score?: Evaluation) {
   profile.reports.push({ at: Date.now(), goal, status, score });
   profile.reports = profile.reports.slice(-30);
+}
+
+// Late feedback can reopen any retained event. Give unresolved problems first
+// place, then work through the backlog oldest first and fill with recent context.
+function reflectionBatch(events: Experience[]) {
+  const eligible = events.filter(e =>
+    excerpt(e.question) && (!e.answer || excerpt(e.answer)) && (!e.correction || excerpt(e.correction)));
+  const urgent = (e: Experience) => !!(e.failure || e.correction || e.feedback === 'down');
+  const pending = eligible.filter(e => !e.reviewed);
+  const selected = new Set([
+    ...pending.filter(urgent), ...pending.filter(e => !urgent(e)),
+    ...eligible.filter(e => e.reviewed).reverse(),
+  ].slice(0, REFLECTION_BATCH_SIZE));
+  // Preserve chronology so corrections still point at the right question.
+  return eligible.filter(e => selected.has(e));
 }
 
 function scoreText(score: Evaluation) {
@@ -297,11 +313,10 @@ export class GrowthStore {
     const snapshot = this.read(user);
     if (!snapshot) return this.status(user);
     if (this.aiOrigin && snapshot.aiOrigin !== this.aiOrigin) return '振り返り用AIが変更されました。送信に同意する場合は /growth join を再実行してください。';
-    if (snapshot.pending || !snapshot.events.slice(-30).some(e => !e.reviewed)) return summary(snapshot);
+    if (snapshot.pending || !snapshot.events.some(e => !e.reviewed)) return summary(snapshot);
     this.busy.add(user);
     try {
-      const events = snapshot.events.slice(-30).filter(e =>
-        excerpt(e.question) && (!e.answer || excerpt(e.answer)) && (!e.correction || excerpt(e.correction)));
+      const events = reflectionBatch(snapshot.events);
       if (!events.some(e => !e.reviewed)) return summary(snapshot);
       const proposal = previewSchema.nullable().parse(await this.planner(events, usable(snapshot.skills)));
       control()?.remaining();
