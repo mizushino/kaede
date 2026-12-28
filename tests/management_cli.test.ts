@@ -6,6 +6,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { resolveBotEnv } from '../src/core/config.js';
+import { chatInstructions, readConversation } from '../src/core/customization.js';
 import { terminal, type ConsoleIO } from '../src/cli/dialog.js';
 import { locations, read, tree, transaction } from '../src/cli/files.js';
 import { doctor } from '../src/cli/inspect.js';
@@ -284,6 +285,22 @@ function choose(overrides: Record<string, string | undefined>): ConsoleIO {
     },
   };
 }
+
+test('doctor reports the same oversized conversation files that runtime skips, without their contents', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  const oversized = 'SAMPLE-token' + '文'.repeat(5600);
+  const names = ['AGENTS.md', 'prompts/chat.md', 'personality.md'];
+  for (const name of names) fs.writeFileSync(path.join(p.work, name), oversized);
+  fs.writeFileSync(path.join(p.work, 'config.json'), JSON.stringify({ language: 'ja', replyStyle: 'old-style' }) + ' '.repeat(16384));
+  const lines: string[] = [];
+  assert.equal(await doctor({ ...input(), print: text => lines.push(text) }, root, p.id), false);
+  for (const name of [...names, 'config.json']) {
+    assert.ok(lines.some(line => line.includes(name) && line.includes('16 KiB')), name);
+  }
+  assert.doesNotMatch(lines.join('\n'), /SAMPLE-token|old-style/);
+  assert.doesNotMatch(chatInstructions(p.work, {}), /SAMPLE-token|old-style/);
+});
 
 test('setup and doctor count eligible sources separately from local changes without disclosing or adding them', async t => {
   const { root, p } = fixture(t);

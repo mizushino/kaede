@@ -4,12 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate as validCron } from 'node-cron';
 import { assertAvailableWorkspace, botPaths, listBots, providers, resolveBotEnv } from '../core/config.js';
-import { chatSettings } from '../core/customization.js';
+import { readConversation } from '../core/customization.js';
 import { validateGrowthMaterials } from '../growth/materials.js';
 import { loadGrowthConfig } from '../growth/runner.js';
 import { workspaceSummary } from '../growth/health.js';
 import { type ConsoleIO, OperatorError } from './dialog.js';
-import { read, safePath } from './files.js';
+import { safePath } from './files.js';
 import { featureSummary } from './wizard.js';
 
 function providerName(env: NodeJS.ProcessEnv) {
@@ -82,10 +82,13 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
   if (env.KAEDE_MANAGED) {
     await check('管理設定と認証ファイルのアクセス権', () => ['policy.json', '.env'].every(f =>
       (statSync(safePath(path.join(paths.config, f))).mode & 0o077) === 0));
-    await check('会話設定と人格ファイル', () => {
-      chatSettings.parse(JSON.parse(read(path.join(paths.workspace, 'config.json'))));
-      return Buffer.byteLength(read(path.join(paths.workspace, 'personality.md'))) <= 16384;
-    });
+  }
+  const { issues } = readConversation(paths.workspace, env);
+  if (!issues.length) io.print('✅ 会話設定と指示ファイル');
+  for (const { file, kind, detail } of issues) {
+    ok = false;
+    const repairable = env.KAEDE_MANAGED && kind !== 'unsafe' && (file === 'config.json' || file === 'personality.md');
+    io.print('⚠️ 会話設定 ' + file + '　' + detail + (repairable ? '。npm run setup -- ' + id + ' で修復できます。' : ''));
   }
   await check('GROWTH の教材と定期設定', () => {
     validateGrowthMaterials({ WORKSPACE_DIR: paths.workspace });
