@@ -1,0 +1,348 @@
+import { withControl } from '../src/core/growth/control.js';
+import { WorkspaceImpact } from '../src/core/growth/outcomes.js';
+import { history } from '../src/core/growth/strategy.js';
+import { automaticRollback, inspectWorkspace } from '../src/core/growth/source.js';
+import { fileURLToPath } from 'node:url';
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { initWorkspace, activeRevision } from '../src/core/growth/workspace.js';
+import { evolveSource, runWorkspaceCycle } from '../src/core/growth/source.js';
+
+const metrics = { requests: 6, corrections: 2, down: 1, failures: 1 };
+const file = 'functions/counter.ts';
+const edit = {
+  file, find: 'return a - b', replace: 'return a + b',
+  test: `import assert from 'node:assert/strict';
+import { sum } from '../functions/counter.ts';
+assert.equal(sum(2, 3), 5);`,
+};
+function git(cwd: string, ...args: string[]) {
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], { cwd, encoding: 'utf8' }).trim();
+}
+async function fixture(t: TestContext) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kaede-source-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  git(root, 'init', '-q', '-b', 'main');
+  await fs.writeFile(path.join(root, 'core.ts'), 'parent');
+  git(root, 'add', 'core.ts');
+  git(root, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'parent');
+  const env = { WORKSPACE_DIR: path.join(root, 'workspace'), CONFIG_DIR: path.join(root, 'config'), AGENT_NAME: 'child' };
+  const dir = await initWorkspace(env, 'local');
+  assert.equal(git(dir, 'ls-files'), '');
+  await fs.mkdir(path.join(dir, 'functions'));
+  await fs.writeFile(path.join(dir, file), 'export function sum(a: number, b: number) { return a - b; }');
+  git(dir, 'add', file);
+  git(dir, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'seed');
+  await fs.writeFile(path.join(dir, '.env'), 'ignored');
+  await fs.writeFile(path.join(dir, file), 'staged user edits');
+  git(dir, 'add', file);
+  return { env, root, dir, head: () => git(dir, 'rev-parse', 'growth/child') };
+}
+
+test('child reproduces a real bug, commits only the tested pair and reverts without changing parent', async t => {
+  const { env, root, dir, head } = await fixture(t);
+  const original = git(dir, 'rev-parse', 'main');
+  const parent = git(root, 'rev-parse', 'HEAD');
+  assert.notEqual(parent, original);
+  const checks: boolean[] = [];
+  // Only this hardcoded fixture is executed locally. Real model output always uses Docker.
+  const check = async (cwd: string, regression?: string) => {
+    assert.equal(await fs.stat(path.join(cwd, '.env')).catch(() => null), null);
+    const files = regression ? [regression] : (await fs.readdir(path.join(cwd, 'tests')).catch(() => [])).map(f => 'tests/' + f);
+    try {
+      for (const f of files) execFileSync(process.execPath, ['--experimental-strip-types', f], { cwd, stdio: 'pipe' });
+      checks.push(true);
+      return true;
+    } catch {
+      checks.push(false);
+      return false;
+    }
+  };
+  await evolveSource(env, metrics, { plan: async sources => {
+    assert.deepEqual(Object.keys(sources), [file]);
+    return edit;
+  }, check });
+  assert.deepEqual(checks, [true, false, true, true]);
+  const improved = head();
+  assert.notEqual(improved, original);
+  assert.match(git(dir, 'show', improved + ':' + file), /return a \+ b/);
+  assert.equal(git(dir, 'diff', '--name-only', original, improved).split('\n').length, 2);
+  assert.equal(git(root, 'rev-parse', 'HEAD'), parent);
+  assert.equal(git(dir, 'show', ':' + file), 'staged user edits');
+  assert.equal(await fs.readFile(path.join(dir, file), 'utf8'), 'staged user edits');
+  assert.equal(git(dir, 'rev-parse', 'main'), original);
+  assert.equal(git(dir, 'remote'), '');
+  await evolveSource(env, metrics, { revert: true, check });
+  assert.equal(git(dir, 'diff', original, head()), '');
+  assert.equal(git(dir, 'rev-parse', head() + '^'), improved);
+});
+
+test('protected paths, missing reproduction, regressions and unverified push all leave child unchanged', async t => {
+  const { env, head } = await fixture(t);
+  const before = head();
+  const plan = async () => edit;
+  await assert.rejects(initWorkspace(env, 'local'));
+  await assert.rejects(initWorkspace({ ...env, GROWTH_REPOSITORY: 'Mizushino/Kaede' }, 'private'), /Invalid/);
+  await assert.rejects(evolveSource({ ...env, GROWTH_PUSH: '1' }, metrics, { plan }), /Unverified/);
+  for (const target of ['../core.ts', '/etc/hosts', '.git/config', '.env', 'x/../core.ts', 'x\\..\\core.ts', '.github/workflows/bad.yml']) {
+    await assert.rejects(evolveSource(env, metrics, { plan: async () => ({ ...edit, file: target }) }), /Invalid/);
+  }
+  await assert.rejects(evolveSource(env, metrics, { plan, check: async () => true }), /does not reproduce/);
+  const outcomes = [true, false, true, false];
+  await assert.rejects(evolveSource(env, metrics, { plan, check: async () => outcomes.shift()! }), /Candidate failed/);
+  await assert.rejects(evolveSource(env, metrics, { plan, check: async () => { throw new Error('offline'); } }), /offline/);
+  assert.equal(head(), before);
+});
+
+test('source experiments inherit native chat authentication even with local-only reflection', async t => {
+  const { env, head } = await fixture(t);
+  const before = head();
+  const result = await evolveSource({
+    ...env, PATH: process.env.PATH, GROWTH_REFLECT_WITH_AI: '0', GROWTH_ISSUE_TOKEN: 'not-for-sdk',
+    AGENT_PROVIDER: 'codex', AGENT_MODEL: 'growth-model', CODEX_API_KEY: 'test-codex',
+    CODEX_BASE_URL: 'https://codex.invalid', CODEX_PATH: fileURLToPath(new URL('fixtures/growth-cli.mjs', import.meta.url)),
+  }, metrics);
+  assert.equal(result, 'ワークスペース変更なし');
+  assert.equal(head(), before);
+});
+
+test('workspace includes docs, prompts, settings, functions and skills without any core history', async t => {
+  const { env, root, dir, head } = await fixture(t);
+  const files = ['AGENTS.md', 'prompts/返信.md', 'settings.json', '.agents/skills/demo/SKILL.md', 'src/core/readme.md'];
+  for (const file of files) {
+    const replace = file.endsWith('.json') ? '{"a":true}' : 'version 1';
+    await evolveSource(env, metrics, { plan: async () => ({ file, find: '', replace }) });
+    assert.equal(git(dir, 'show', head() + ':' + file), replace);
+    assert.equal(await fs.stat(path.join(dir, file)).catch(() => null), null);
+  }
+  await evolveSource(env, metrics, { plan: async sources => {
+    assert.equal(sources['AGENTS.md'], 'version 1');
+    return { file: 'AGENTS.md', find: '1', replace: '2' };
+  }});
+  assert.equal(git(dir, 'show', head() + ':AGENTS.md'), 'version 2');
+  assert.equal(git(dir, 'log', '--format=%s').includes('parent'), false);
+  assert.equal(await fs.readFile(path.join(root, 'core.ts'), 'utf8'), 'parent');
+});
+
+test('workspace rejects traversal, nested repos, untracked collisions and invalid changes', async t => {
+  const { env, root, dir, head } = await fixture(t);
+  const before = head();
+  await fs.symlink(root, path.join(dir, 'link'));
+  await fs.mkdir(path.join(dir, 'nested', '.git'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'local.md'), 'private');
+  for (const file of ['link/core.ts', 'nested/doc.md', 'local.md', '.git/HEAD', '.env.test', '../escape', 'bad.json', 'no-test.ts']) {
+    await assert.rejects(evolveSource(env, metrics, { plan: async () => ({ file, find: '', replace: 'hello' }) }));
+  }
+  await assert.rejects(evolveSource({ ...env, AGENT_NAME: 'sibling' }, metrics), /Wrong workspace/);
+  await assert.rejects(initWorkspace({ ...env, WORKSPACE_DIR: '.' }, 'local'));
+  await assert.rejects(initWorkspace({ ...env, WORKSPACE_DIR: 'src/core' }, 'local'));
+  await assert.rejects(initWorkspace({ ...env, WORKSPACE_DIR: path.join(dir, 'link', 'outside') }, 'local'));
+  await assert.rejects(initWorkspace(env, 'fork'));
+  assert.equal(head(), before);
+  assert.equal(await fs.readFile(path.join(dir, 'local.md'), 'utf8'), 'private');
+});
+
+test('reject a Git symlink before the planner sees any data, and prevent branch redirection', async t => {
+  const { dir, env, root } = await fixture(t);
+  const main = git(dir, 'rev-parse', 'main');
+  await fs.symlink(path.join(root, 'core.ts'), path.join(dir, 'outside'));
+  git(dir, 'add', 'outside');
+  git(dir, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'link');
+  const plan = async () => { throw new Error('unexpected model call'); };
+  await assert.rejects(evolveSource(env, metrics, { plan }), /regular workspace files/);
+  git(dir, 'symbolic-ref', 'refs/heads/growth/child', 'refs/heads/main');
+  await assert.rejects(evolveSource(env, metrics, { plan }), /branch in use/);
+  assert.equal(git(dir, 'rev-parse', 'main^'), main);
+});
+
+test('concurrent changes cannot replace main or a newer growth commit', async t => {
+  const { dir, env, head } = await fixture(t);
+  const main = git(dir, 'rev-parse', 'main');
+  const propose = (file: string) => ({ file, find: '', replace: 'draft' });
+  await assert.rejects(evolveSource(env, metrics, { plan: async () => {
+    await evolveSource(env, metrics, { plan: async () => propose('first.md') });
+    return propose('second.md');
+  }}), /update-ref/);
+  assert.equal(git(dir, 'rev-parse', 'main'), main);
+  assert.equal(git(dir, 'diff', '--name-only', main, head()), 'first.md');
+});
+
+test('autonomous exploration rotates weekly and never credits an unmerged proposal', async t => {
+  const { env, dir, head } = await fixture(t);
+  const before = activeRevision(env);
+  assert.equal(before, git(dir, 'rev-parse', 'main'));
+  const zero = { requests: 0, down: 0, corrections: 0, failures: 0 };
+  const ai = { ...env, GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'mock' };
+  const prompts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    prompts.push(JSON.parse(String(init.body)).messages[0].content);
+    const edit = prompts.length === 1 ? { file: 'guide.md', find: '', replace: 'sample' } : null;
+    return Response.json({ choices: [{ message: { content: JSON.stringify(edit) } }] });
+  });
+  const now = Date.now();
+  await runWorkspaceCycle({ ...ai, GROWTH_CURIOSITY_ENABLED: '0' }, zero, now);
+  assert.equal(prompts.length, 0);
+  assert.match(await runWorkspaceCycle(ai, zero, now), /自主探索/);
+  assert.equal(activeRevision(env), before);
+  assert.notEqual(head(), before);
+  await runWorkspaceCycle(ai, zero, now + 86_400_000);
+  assert.equal(prompts.length, 1);
+  await runWorkspaceCycle(ai, zero, now + 7 * 86_400_000);
+  assert.equal(prompts.length, 2);
+  assert.notEqual(prompts[0], prompts[1]);
+  await runWorkspaceCycle(ai, metrics, now + 7 * 86_400_000);
+  assert.doesNotMatch(prompts[2], /Explore this question/);
+  git(dir, 'restore', '--staged', file);
+  git(dir, 'merge', '--ff-only', 'growth/child');
+  assert.equal(activeRevision(env), head());
+});
+
+test('multiple proposals compete under identical checks, failed changes are remembered and excluded', async t => {
+  const { env, head } = await fixture(t);
+  const worse = { ...edit, replace: 'return 42' };
+  const larger = { ...edit, replace: 'return Number(a + b)' };
+  let baselineAttempts = 0;
+  const check = async (dir: string, test?: string) => {
+    const text = await fs.readFile(path.join(dir, file), 'utf8');
+    if (!test && text.includes('a - b') && ++baselineAttempts === 1) throw new Error('temporary');
+    return !test || text.includes('a + b');
+  };
+  await withControl(env, async run => {
+    const result = await evolveSource(env, metrics, { plan: async () => [worse, larger, edit], check });
+    assert.match(result, /案3を選択/);
+    assert.equal(baselineAttempts, 2);
+    assert.match(JSON.stringify(history(run)), /検証に失敗/);
+    assert.doesNotMatch(JSON.stringify(history(run)), /return 42/);
+    assert.match(git(env.WORKSPACE_DIR, 'show', head() + ':' + file), /return a \+ b/);
+  });
+});
+
+test('a known failing patch is not rerun on the same base after restart', async t => {
+  const { env, head } = await fixture(t);
+  const old = head();
+  const check = t.mock.fn(async () => true);
+  const attempt = () => withControl(env, () => evolveSource(env, metrics, { plan: async () => edit, check }));
+  await assert.rejects(attempt(), /does not reproduce/);
+  await assert.rejects(attempt(), /No new candidate/);
+  assert.equal(check.mock.callCount(), 2);
+  assert.equal(head(), old);
+});
+
+test('automatic rollback requires deployed provenance, sample size, deterioration and a clean checkout', async t => {
+  const { env, dir, head } = await fixture(t);
+  git(dir, 'restore', '--staged', '--worktree', file);
+  const original = activeRevision(env)!;
+  await withControl(env, () => evolveSource(env, metrics, { plan: async () => ({ file: 'guide.md', find: '', replace: 'experiment' }) }));
+  const changed = head();
+  const impact = new WorkspaceImpact();
+  const sample = (revision: string, failed: boolean) => ({
+    revision, question: 'sample', at: Date.now(), id: '1', replyId: '2', failure: failed ? 'provider' as const : undefined,
+  });
+  const evaluate = () => withControl(env, () => automaticRollback(env, impact));
+  impact.observe(Array.from({ length: 20 }, () => sample(original, false)));
+  assert.equal(await evaluate(), undefined);
+  git(dir, 'merge', '--ff-only', 'growth/child');
+  impact.observe(Array.from({ length: 19 }, () => sample(changed, true)));
+  assert.equal(await evaluate(), undefined);
+  impact.observe([sample(changed, true)]);
+  await fs.writeFile(path.join(dir, 'guide.md'), 'owner edit');
+  assert.match((await evaluate())!, /保留/);
+  assert.equal(await fs.readFile(path.join(dir, 'guide.md'), 'utf8'), 'owner edit');
+  git(dir, 'restore', '--worktree', 'guide.md');
+  assert.match((await evaluate())!, /復元しました/);
+  assert.equal(head(), activeRevision(env));
+  assert.equal(git(dir, 'diff', original, head()), '');
+  assert.equal(git(dir, 'rev-parse', head() + '^'), changed);
+  assert.equal(await evaluate(), undefined);
+});
+
+test('maintenance reports duplicates and stale files and archives reversibly on the review branch', async t => {
+  const { env, dir, head } = await fixture(t);
+  git(dir, 'restore', '--staged', '--worktree', file);
+  await fs.copyFile(path.join(dir, file), path.join(dir, 'functions/copy.ts'));
+  await fs.writeFile(path.join(dir, 'guide.md'), 'read me');
+  for (const item of ['guide.md', 'functions/copy.ts']) await fs.utimes(path.join(dir, item), 1, 1);
+  git(dir, 'add', 'guide.md', 'functions/copy.ts');
+  git(dir, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'docs');
+  const report = await inspectWorkspace(env);
+  assert.equal(report.duplicates.length, 1);
+  assert.deepEqual(report.review, ['guide.md']);
+  assert.ok(report.idle.includes('functions/copy.ts'));
+  await evolveSource(env, metrics, { move: { file: 'functions/copy.ts', restore: false } });
+  assert.deepEqual((await inspectWorkspace(env)).archived, ['functions/copy.ts']);
+  assert.ok(await fs.stat(path.join(dir, 'functions/copy.ts')));
+  git(dir, 'merge', '--ff-only', 'growth/child');
+  await evolveSource(env, metrics, { move: { file: 'functions/copy.ts', restore: true } });
+  assert.equal(git(dir, 'diff', 'main^', head()), '');
+});
+
+test('autonomous cleanup only archives stale duplicates after isolated before/after checks', async t => {
+  const { env, dir, head } = await fixture(t);
+  git(dir, 'restore', '--staged', '--worktree', file);
+  const copy = 'functions/unused.ts';
+  await fs.copyFile(path.join(dir, file), path.join(dir, copy));
+  await fs.utimes(path.join(dir, copy), 1, 1);
+  git(dir, 'add', copy);
+  git(dir, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'duplicate');
+  const checks: boolean[] = [];
+  await withControl(env, () => evolveSource(env, metrics, { exploration: 'cleanup', task: 'simplify',
+    check: async work => {
+      checks.push(!!await fs.stat(path.join(work, copy)).catch(() => null));
+      return true;
+    } }));
+  assert.deepEqual(checks, [true, false]);
+  assert.deepEqual((await inspectWorkspace(env)).archived, [copy]);
+  await evolveSource(env, metrics, { move: { file: copy, restore: true } });
+  assert.equal(git(dir, 'diff', 'main', head()), '');
+});
+
+test('a failed weekly attempt is eligible again and a successful attempt has a cooldown', async t => {
+  const { env } = await fixture(t);
+  const ai = { ...env, GROWTH_MAX_RETRIES: '0', GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'mock' };
+  const zero = { requests: 0, down: 0, corrections: 0, failures: 0 };
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => ++calls === 1 ? new Response(null, { status: 503 }) :
+    Response.json({ choices: [{ message: { content: 'null' } }] }));
+  await assert.rejects(runWorkspaceCycle(ai, zero), /inference failed/);
+  assert.match(await runWorkspaceCycle(ai, zero), /自主探索/);
+  assert.match(await runWorkspaceCycle(ai, zero), /待機中/);
+  assert.equal(calls, 2);
+});
+
+test('speed policy can select the larger passing solution and the remaining budget bounds the next run', async t => {
+  const { env, dir, head } = await fixture(t);
+  const settings = { ...env, GROWTH_EVALUATION: 'speed', GROWTH_MAX_EXPERIMENTS: '3' };
+  const fast = { ...edit, replace: 'return Number(a + b)' };
+  const check = async (cwd: string, test?: string) => {
+    const code = await fs.readFile(path.join(cwd, file), 'utf8');
+    if (test && code.includes('return a + b')) await new Promise(resolve => setTimeout(resolve, 60));
+    return !test || code.includes('a + b');
+  };
+  await withControl(settings, () => evolveSource(settings, metrics, { plan: async () => [edit, fast], check }));
+  assert.match(git(dir, 'show', head() + ':' + file), /Number\(a \+ b\)/);
+  const docs = (replace: string) => ({ file: 'note.md', find: '', replace });
+  await withControl(settings, () => evolveSource(settings, metrics, { plan: async () => [docs('longer'), docs('x')] }));
+  assert.equal(git(dir, 'show', head() + ':note.md'), 'longer');
+  const before = head();
+  const plan = t.mock.fn(async () => null);
+  await assert.rejects(withControl(settings, () => evolveSource(settings, metrics, { plan })), /experiments/);
+  assert.equal(plan.mock.callCount(), 0);
+  assert.equal(head(), before);
+});
+
+import { setPaused, GrowthPaused } from '../src/core/growth/stop.js';
+
+test('no proposal can land when paused during model planning', async t => {
+  const { env, head } = await fixture(t);
+  const prior = head();
+  await assert.rejects(withControl(env, () => evolveSource(env, metrics, { plan: async () => {
+    setPaused(env, true);
+    setPaused(env, false);
+    return { file: 'docs/notes.md', find: '', replace: 'draft' };
+  }})), GrowthPaused);
+  assert.equal(head(), prior);
+});
