@@ -1,3 +1,5 @@
+import { readText } from './customization.js';
+import { workspacePath } from './workspace_paths.js';
 import fs from 'fs';
 import path from 'path';
 import { logger } from './logger.js';
@@ -15,14 +17,16 @@ export interface PromptFile {
 
 export class PromptLoader {
   private prompts = new Map<string, PromptFile>();
+  private readonly root: string;
   private promptDirs: string[];
 
-  constructor(promptsDir?: string) {
+  constructor(promptsDir?: string, workspaceDir = process.env.WORKSPACE_DIR || './workspace') {
     // Default to {WORKSPACE}/.github/prompts plus {WORKSPACE}/prompts.
-    const workspaceDir = process.env.WORKSPACE_DIR || './workspace';
+    this.root = path.resolve(workspaceDir);
     const defaultDirs = [
       path.join(workspaceDir, '.github/prompts'),
       path.join(workspaceDir, 'prompts'),
+      path.join(workspaceDir, 'prompts', 'commands'),
     ];
     this.promptDirs = promptsDir
       ? [path.resolve(promptsDir)]
@@ -38,6 +42,7 @@ export class PromptLoader {
     let loadedDirectoryCount = 0;
 
     for (const promptDir of this.promptDirs) {
+      try { workspacePath(this.root, promptDir); } catch { continue; }
       if (!fs.existsSync(promptDir)) {
         logger.log(`[PROMPTS] Directory not found: ${promptDir}`);
         continue;
@@ -114,7 +119,7 @@ export class PromptLoader {
    * Parse a single .prompt.md file
    */
   private async parsePromptFile(filePath: string): Promise<PromptFile> {
-    const content = fs.readFileSync(filePath, 'utf-8');
+    const content = readText(this.root, filePath, 64 * 1024);
     const parsed = this.parseFrontmatter(content);
 
     // Use frontmatter name if available, otherwise use filename without extension

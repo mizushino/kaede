@@ -261,7 +261,7 @@ export abstract class Bot {
     try {
       await agent.processMessage(incoming, [], []);
     } catch (err) {
-      logger.error(`[BOT] Schedule processing failed for "${entry.id}":`, err);
+      logger.error(`[BOT] Schedule processing failed for "${entry.id}"`);
     }
   }
 

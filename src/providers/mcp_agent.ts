@@ -70,7 +70,6 @@ export class McpAgent extends BaseAgent {
     const baseLines = [
       `You are an AI agent running inside ${this.provider.getRuntimeLabel()}.`,
       `Your working directory is ${path.resolve(this.workspaceDir)}.`,
-      'Always respond in the same language as the user\'s message.',
       'Only respond to messages directed at you based on context.',
       'Use the Discord MCP tool to send responses. Preferred tool names are:',
       ...getClaudeDiscordPromptSignatures(),
@@ -81,6 +80,7 @@ export class McpAgent extends BaseAgent {
       'When replying, use the channelId from the message and include messageId when replying to a specific message.',
     ];
     return buildIncomingMessagePrompt(items, {
+      workspaceDir: this.workspaceDir,
       includeAttachments: true,
       fileNoteTemplate: '\n\nAttached files (read them from disk if needed): {files}',
       suffix: baseLines.join('\n'),
@@ -91,7 +91,7 @@ export class McpAgent extends BaseAgent {
     const tag = this.logTag();
     try {
       const prompt = this.buildPrompt(items);
-      logger.log(`[${tag}] Sending prompt (attempt ${attempt}):\n${items.some(i => i.message.growth) ? '[personal turn]' : prompt.slice(0, 300)}`);
+      logger.log(`[${tag}] Sending prompt (attempt ${attempt})`);
 
       this.counter.startRequest(tag, items.length);
       try {

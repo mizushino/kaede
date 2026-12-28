@@ -1,6 +1,5 @@
 import { CopilotSession } from '@github/copilot-sdk';
 import type { ElicitationContext, ElicitationResult, MessageOptions, ResumeSessionConfig, SessionEvent, Tool } from '@github/copilot-sdk';
-import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import type { CopilotClientManager } from '../core/client.js';
 import { FunctionLoader } from '../core/functions.js';
@@ -300,7 +299,7 @@ export class CopilotCodeProvider extends BaseProvider {
 			systemMessage: {
 				content: `You are a helpful AI assistant operating in a chat channel.
 Your working directory is ${path.resolve(this.context.workspaceDir)}.
-Use the send_message tool to respond to users. Always respond in the same language as the user's message.
+Use the send_message tool to respond to users.
 You may reply to a specific message by including the messageId parameter.
 The current channel ID is: ${channelId}
 ${this.context.botUserId ? `Your Discord user ID is: ${this.context.botUserId}` : ''}
@@ -313,7 +312,7 @@ ${areScheduleManagementToolsEnabled()
 
 IMPORTANT RULES:
 - ALWAYS use the send_message tool to send responses. Never output text directly without calling send_message.
-- When you need clarification or want the user to choose from options, use the built-in user input flow instead of only describing a question in plain text.${this.buildAgentsMdAppend()}`,
+- When you need clarification or want the user to choose from options, use the built-in user input flow instead of only describing a question in plain text.`,
 			},
 		};
 
@@ -373,25 +372,6 @@ IMPORTANT RULES:
 		});
 	}
 
-	private buildAgentsMdAppend(): string {
-		const agentsMdPath = process.env.AGENTS_MD_PATH?.trim();
-		if (!agentsMdPath) return '';
-
-		const resolvedPath = path.resolve(agentsMdPath);
-		if (!existsSync(resolvedPath)) {
-			logger.error(`[COPILOT] AGENTS_MD_PATH not found: ${resolvedPath}`);
-			return '';
-		}
-
-		try {
-			const content = readFileSync(resolvedPath, 'utf8');
-			logger.log(`[COPILOT] Using custom AGENTS.md from: ${resolvedPath}`);
-			return `\n\n${content}`;
-		} catch (err) {
-			logger.error(`[COPILOT] Failed to read AGENTS_MD_PATH: ${err}`);
-			return '';
-		}
-	}
 }
 
 function readPositiveIntegerEnv(primary: string, legacy?: string): number | undefined {

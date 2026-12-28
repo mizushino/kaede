@@ -1,5 +1,4 @@
 import type { Messenger } from '../core/messenger.js';
-import { logger } from '../core/logger.js';
 import { STATUS_ICON } from '../core/status.js';
 
 const STATUS_MAX_LENGTH = 88;
@@ -260,8 +259,7 @@ export abstract class BaseProvider {
     await this.dispose();
   }
 
-  sendToTerminal(text: string): void {
-    logger.log(`[${this.name}] Ignoring provider input: ${text.slice(0, 80)}`);
+  sendToTerminal(_text: string): void {
   }
 
   dispose(): void | Promise<void> {}

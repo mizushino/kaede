@@ -224,11 +224,8 @@ export async function spawnAcpConnection(client: AcpClient, config: AcpSpawnConf
   trackAcpChild(child);
   child.once('exit', () => untrackAcpChild(child));
 
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', chunk => {
-    const text = String(chunk).trim();
-    if (text) logger.log(`[${tag}] ${text}`);
-  });
+  // Diagnostics may contain user input or credentials. Drain without logging.
+  child.stderr.resume();
 
   child.once('exit', (code, signal) => {
     logger.log(`[${tag}] process exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`);

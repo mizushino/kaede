@@ -137,7 +137,7 @@ export class CodexCodeProvider extends BaseProvider {
     let turnFailed: string | null = null;
 
     try {
-      logger.log(`[${this.name}] Sending turn (thread=${this.threadId ?? 'new'}):\n${prompt.slice(0, 300)}`);
+      logger.log(`[${this.name}] Sending turn (thread=${this.threadId ?? 'new'})`);
       const { events } = await thread.runStreamed(prompt, { signal: abort.signal });
 
       for await (const event of events) {
@@ -197,7 +197,6 @@ export class CodexCodeProvider extends BaseProvider {
         this.context.messenger.setStatus(this.formatToolStatus('bash', cmd.command));
         if (phase === 'item.completed' && typeof cmd.exit_code === 'number' && cmd.exit_code !== 0) {
           this.context.messenger.onToolFailure?.();
-          logger.log(`[${this.name}] command failed (exit ${cmd.exit_code}): ${cmd.command.slice(0, 120)}`);
         }
         return;
       }
@@ -244,9 +243,6 @@ export class CodexCodeProvider extends BaseProvider {
 
       case 'agent_message':
         // Codex may print final agent text outside MCP; we rely on send_message MCP for Discord output.
-        if (phase === 'item.completed') {
-          logger.log(`[${this.name}] agent_message: ${(item.text || '').slice(0, 120)}`);
-        }
         return;
 
       case 'error':
@@ -312,22 +308,6 @@ export class CodexCodeProvider extends BaseProvider {
       config.model_auto_compact_token_limit = autoCompactTokenLimit;
     }
 
-    this.applyAgentsMdPathConfig(config);
-  }
-
-  private applyAgentsMdPathConfig(config: NonNullable<CodexOptions['config']>): void {
-    const agentsMdPath = process.env.AGENTS_MD_PATH?.trim();
-    if (!agentsMdPath) return;
-
-    const resolvedPath = path.resolve(agentsMdPath);
-    if (!existsSync(resolvedPath)) {
-      logger.error(`[${this.name}] AGENTS_MD_PATH not found: ${resolvedPath}`);
-      return;
-    }
-
-    config.model_instructions_file = resolvedPath;
-    config.project_doc_max_bytes = 0;
-    logger.log(`[${this.name}] Using custom AGENTS.md from: ${resolvedPath}`);
   }
 
   private buildThreadOptions(options: ProviderOptions | undefined): ThreadOptions {

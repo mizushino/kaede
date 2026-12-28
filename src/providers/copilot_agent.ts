@@ -254,6 +254,7 @@ export class CopilotAgent extends BaseAgent {
 
 	protected buildPrompt(items: QueuedMessage[]): string {
 		return buildIncomingMessagePrompt(items, {
+			workspaceDir: this.workspaceDir,
 			suffix: `Important: Use send_message to respond. You may reply to a specific message by including its messageId. Only respond to messages directed at you based on context.
 send_message
 channelId: (use the channelId from the message you want to reply to)
@@ -268,7 +269,7 @@ messageId: (Optional - use the ID of the message you want to reply to from the J
 			const prompt = this.buildPrompt(items);
 			const attachments = items.flatMap(item => item.attachments ?? []);
 
-			logger.log(`[${this.model}] Sending prompt (attempt ${attempt}):\n${items.some(i => i.message.growth) ? '[personal turn]' : prompt.slice(0, 300)}`);
+			logger.log(`[${this.model}] Sending prompt (attempt ${attempt})`);
 
 			this.counter.startRequest(this.model, items.length);
 			sentBeforeAttempt = this.counter.getCurrentSentCount();

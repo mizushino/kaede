@@ -1,6 +1,6 @@
 import { workspacePath } from '../core/workspace_paths.js';
 import { createHash } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync } from 'fs';
 import { createRequire } from 'module';
 import path from 'path';
 import { deleteSession, getSessionInfo, query, type ModelInfo, type Options, type PermissionMode, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -326,7 +326,7 @@ export class ClaudeCodeProvider extends BaseProvider {
       };
     });
 
-    logger.log(`[${this.name}] Sending turn prompt (signature ${signature}):\n${prompt.slice(0, 300)}`);
+    logger.log(`[${this.name}] Sending turn prompt (signature ${signature})`);
     queue.push(buildUserMessage(prompt));
 
     await turnPromise;
@@ -454,7 +454,6 @@ export class ClaudeCodeProvider extends BaseProvider {
       this.setDetectedStatus(message.patch.description);
     } else if (message.subtype === 'notification' && message.priority !== 'low') {
       this.setDetectedStatus(message.text);
-      logger.log(`[${this.name}] notification: ${message.text}`);
     } else if (message.subtype === 'init') {
       const servers = (message as Extract<SDKMessage, { type: 'system'; subtype: 'init' }>).mcp_servers;
       const failedServers = servers.filter((s: { name: string; status: string }) => s.status === 'failed');
@@ -516,7 +515,6 @@ export class ClaudeCodeProvider extends BaseProvider {
       permissionMode,
       ...(claudeCommand ? { pathToClaudeCodeExecutable: claudeCommand } : {}),
       ...(process.env.CLAUDE_ARGS ? { extraArgs: this.parseExtraArgs(process.env.CLAUDE_ARGS) } : {}),
-      ...this.buildSystemPromptOption(),
       tools: { type: 'preset', preset: 'claude_code' },
       allowedTools: this.getAllowedTools(),
       disallowedTools: this.getDisallowedTools(),
@@ -798,26 +796,6 @@ export class ClaudeCodeProvider extends BaseProvider {
       }
 
       this.context.messenger.setStatus(this.formatToolStatus(normalized, detail || undefined));
-    }
-  }
-
-  private buildSystemPromptOption(): { systemPrompt: Options['systemPrompt'] } | Record<string, never> {
-    const agentsMdPath = process.env.AGENTS_MD_PATH?.trim();
-    if (!agentsMdPath) return {};
-
-    const resolvedPath = path.resolve(agentsMdPath);
-    if (!existsSync(resolvedPath)) {
-      logger.error(`[CLAUDE] AGENTS_MD_PATH not found: ${resolvedPath}`);
-      return {};
-    }
-
-    try {
-      const append = readFileSync(resolvedPath, 'utf8');
-      logger.log(`[CLAUDE] Using custom AGENTS.md from: ${resolvedPath}`);
-      return { systemPrompt: { type: 'preset', preset: 'claude_code', append } };
-    } catch (err) {
-      logger.error(`[CLAUDE] Failed to read AGENTS_MD_PATH: ${err}`);
-      return {};
     }
   }
 
