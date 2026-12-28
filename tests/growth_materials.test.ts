@@ -230,6 +230,42 @@ test('equal maintenance tasks rotate across restarts and duplicate interests sha
   ]);
 });
 
+test('unequal trial counts order each round without starving maintenance tasks when no proposal runs', async t => {
+  const { env, write } = fixture(t);
+  write('interests.json', {
+    interests: [{ topic: '説明の長さ', priority: 5 }],
+    exploration: ['documentation', 'combine', 'coverage'],
+  });
+  const now = Date.now();
+  const recent = { completed: 10, success: 10, up: 0, down: 0, corrected: 0, last: now };
+  await withControl(env, async () => {
+    remember('base', 'a', 'documentation', 'passed');
+    remember('base', 'b', 'documentation', 'passed');
+    remember('base', 'c', 'coverage', 'passed');
+  });
+  const chosen = [];
+  for (let i = 0; i < 12; i++) {
+    chosen.push(await withControl(env, async run => weeklyGoal(run, env, recent, now + i * week).task));
+  }
+  const round = ['interest', 'combine', 'interest', 'coverage', 'interest', 'documentation'];
+  assert.deepEqual(chosen, [...round, ...round]);
+});
+
+test('a single maintenance choice only persists the new goal once the review is unchanged', async t => {
+  const { env, write } = fixture(t);
+  write('interests.json', { exploration: ['coverage'] });
+  const now = Date.now();
+  const recent = { completed: 10, success: 10, up: 0, down: 0, corrected: 0, last: now };
+  await withControl(env, async run => {
+    weeklyGoal(run, env, recent, now);
+    weeklyGoal(run, env, recent, now + week);
+    const saved = t.mock.method(run, 'set');
+    assert.equal(weeklyGoal(run, env, recent, now + 2 * week).task, 'coverage');
+    weeklyGoal(run, env, recent, now + 2 * week + 1);
+    assert.deepEqual(saved.mock.calls.map(call => call.arguments[0]), ['goal']);
+  });
+});
+
 test('AI reflection receives workspace preferences as input data only and cannot supply approved text', async t => {
   const { env, write } = fixture(t);
   write('interests.json', { interests: [{ topic: '相手に合わせた回答の長さ', priority: 8 }] });

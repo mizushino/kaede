@@ -85,7 +85,10 @@ function rates(o: Outcomes) {
     usefulness: o.up + o.down ? o.down / (o.up + o.down) : null,
   };
 }
-type Weekly = { start: number; task: Task; focus: keyof ReturnType<typeof rates>; baseline: number | null; owner: string; interest?: string };
+type Weekly = {
+  start: number; task: Task; focus: keyof ReturnType<typeof rates>; baseline: number | null;
+  owner: string; interest?: string; round?: Task[];
+};
 
 // A topic is workspace data. Persist only its hash and never interpolate
 // its text into system instructions, global reports or the shared journal.
@@ -114,31 +117,38 @@ export function weeklyGoal(run: Control, env: NodeJS.ProcessEnv, o: Outcomes, no
         '前回の参考指標「' + targets[previous.focus] + '」' + Math.round(from * 100) + '% → ' +
           Math.round(value * 100) + '% ' + (value < from ? '改善' : value > from ? '悪化' : '維持');
     }
-    const counts = run.db.prepare('SELECT task, count(*) AS n FROM attempts GROUP BY task').all();
-    const count = (t: Task) => Number(counts.find(c => c.task === t)?.n || 0);
-    const settings = owner === digest('') && !current[focus] && curiosityEnabled(env)
+    const priority = owner !== digest('') ? 'owner' : current[focus] ? focus : undefined;
+    const settings = !priority && curiosityEnabled(env)
       ? loadGrowthPreferences(env) : undefined;
-    const explore = settings?.exploration ?? explorationTasks;
-    // Rotate ties across interest weeks and restarts, even if no trial ran.
-    const last = run.get('lastExploration') ?? previous?.task;
-    const next = explore.findIndex(t => t === last) + 1;
-    const rotated = [...explore.slice(next), ...explore.slice(0, next)];
-    const leastTried = rotated.filter(t => explore.length === 1 || t !== previous?.task)
-      .sort((a,b) => count(a) - count(b))[0];
     // Alternate personal interests and maintenance so neither can starve
     // the other. Rotate the priority-sorted topics without storing any text.
     const choices = previous?.task === 'interest' ? [] : settings?.interests ?? [];
-    const lastTopic = run.get('lastInterest');
+    const lastTopic = choices.length ? run.get('lastInterest') : undefined;
     const index = choices.findIndex(item => digest(item.topic) === lastTopic);
     const choice = choices[index + 1] ?? choices[0];
-    const task = owner !== digest('') ? 'owner' : current[focus] ? focus : choice ? 'interest' : leastTried;
-    goal = { start: now, task, focus, baseline: current[focus], owner,
+    let task: Task | undefined = choice ? 'interest' : priority;
+    let round = previous?.round ?? [];
+    if (!task) {
+      // Count a selection even if no trial runs. Give every enabled task
+      // one turn per round, using trial counts only to order those turns.
+      const explore = settings?.exploration ?? explorationTasks;
+      const last = round.at(-1) ?? previous?.task;
+      if (explore.every(t => round.includes(t))) round = [];
+      const remaining = explore.filter(t => !round.includes(t) && (explore.length === 1 || t !== last));
+      if (remaining.length > 1) {
+        const counts = run.db.prepare('SELECT task, count(*) AS n FROM attempts GROUP BY task').all();
+        const count = (t: Task) => Number(counts.find(c => c.task === t)?.n || 0);
+        remaining.sort((a, b) => count(a) - count(b));
+      }
+      task = remaining[0];
+      round = [...round, task];
+    }
+    goal = { start: now, task, focus, baseline: current[focus], owner, round,
       interest: choice ? digest(choice.topic) : undefined };
-    if (goal.interest) run.set('lastInterest', goal.interest);
-    if (task === leastTried) run.set('lastExploration', task);
+    if (goal.interest && goal.interest !== lastTopic) run.set('lastInterest', goal.interest);
     run.set('goal', JSON.stringify(goal));
-    run.set('objective', targets[task]);
-    run.set('review', review);
+    if (run.get('objective') !== targets[task]) run.set('objective', targets[task]);
+    if ((run.get('review') ?? '') !== review) run.set('review', review);
   }
   const strengths = ranked.length > 1 && current[ranked.at(-1)!] !== current[focus]
     ? '相対的に良好な項目「' + targets[ranked.at(-1)!] + '」' : '';
