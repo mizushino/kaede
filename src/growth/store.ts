@@ -7,7 +7,7 @@ import { InputTooLarge } from './model.js';
 import { DiscordSkillError } from './discord_skills.js';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
-import { execute, normalize, excerpt, previewSchema, recall, replay, sensitive, skillStates, usable, type Experience, type Planner, type Proposal, type Skill } from './skills.js';
+import { execute, normalize, excerpt, isVoiceExperience, previewSchema, recall, replay, sensitive, skillStates, usable, voiceContext, type Experience, type Planner, type Proposal, type Skill } from './skills.js';
 
 const REPLY_GRACE_MS = 5 * 60_000;
 type Evaluation = ReturnType<typeof replay>;
@@ -38,6 +38,19 @@ function reflectionEvents(events: Experience[], automatic: boolean) {
   return events.filter(e =>
     (!automatic || e.replyId || e.failure || e.at <= cutoff) &&
     excerpt(e.question) && (!e.answer || excerpt(e.answer)) && (!e.correction || excerpt(e.correction)));
+}
+
+function hasReply(event: Experience, id: string) {
+  return event.replyId === id || event.voiceContext?.some(part => part.replyId === id);
+}
+
+// Keep the latest answer in the usual fields for ratings and local learning.
+// A later reply or clarification moves it into the conversation in order.
+function keepPreviousAnswer(event: Experience) {
+  if (event.replyId && event.answer !== undefined) {
+    (event.voiceContext ??= []).push({ role: 'assistant', text: event.answer, replyId: event.replyId });
+    delete event.answer;
+  }
 }
 
 // A simulated request can validate the implementation but cannot overturn
@@ -289,7 +302,19 @@ export class GrowthStore {
     return p ? summary(p) : 'このチャンネルにはまだ学習データがありません。';
   }
 
-  record(user: string, id: string, content: string, replyTo?: string) {
+  voiceHistory(user: string) {
+    const events = this.read(user)?.events ?? [];
+    return events.filter(e => isVoiceExperience(e) && excerpt(e.question)).map(e => ({
+      at: e.at, reviewed: !!e.reviewed,
+      turns: [
+        { role: 'user' as const, text: e.question },
+        ...voiceContext(e),
+        ...(e.answer && excerpt(e.answer) ? [{ role: 'assistant' as const, text: e.answer }] : []),
+      ],
+    }));
+  }
+
+  record(user: string, id: string, content: string, replyTo?: string, kind?: 'voice') {
     const question = excerpt(content);
     if (!question) return;
     const existing = this.read(user);
@@ -298,7 +323,7 @@ export class GrowthStore {
     const p: Profile = existing ?? {
       session: this.provisional.get(user) ?? randomUUID(), events: [], skills: [], reports: [],
     };
-    const prior = p.events.find(e => replyTo && e.replyId === replyTo);
+    const prior = p.events.find(e => replyTo && hasReply(e, replyTo));
     if (prior && /違う|訂正|間違|正しくは|ではなく|じゃなく|instead|incorrect/i.test(question)) {
       prior.correction = question;
       prior.signalAt = Date.now();
@@ -311,12 +336,24 @@ export class GrowthStore {
     const skills = withheld ? [] : matched;
     const now = Date.now();
     for (const s of skills) s.lastUsed = now;
-    p.events.push({ id, at: now, question, withheld, forecast: skills.length === 1 ? skills[0].confidence : undefined, revision: this.revision?.(), used: skills.map(s => s.source) });
+    p.events.push({ id, at: now, kind, question, withheld, forecast: skills.length === 1 ? skills[0].confidence : undefined, revision: this.revision?.(), used: skills.map(s => s.source) });
     this.save(user, p);
     this.provisional.delete(user);
     return {
       withheld: !!withheld,
       hints: skills.map(s => execute(s, question)),
+      clarification: kind === 'voice' ? (prompt: string, response: string) => {
+        try {
+          const asked = excerpt(prompt), answered = excerpt(response);
+          if (!asked || !answered) return;
+          const latest = this.read(user);
+          const event = latest?.events.find(e => e.id === id);
+          if (!latest || !event) return;
+          keepPreviousAnswer(event);
+          (event.voiceContext ??= []).push({ role: 'assistant', text: asked }, { role: 'user', text: answered });
+          this.save(user, latest, reopen(latest, event));
+        } catch { logger.warn('[Growth] Could not save voice clarification'); }
+      } : undefined,
       functionResult: (fingerprint: string, failed: boolean) => {
         try {
           if (!/^[a-f0-9]{64}$/.test(fingerprint)) return;
@@ -351,6 +388,10 @@ export class GrowthStore {
     if (!p || !e) return;
     const answer = excerpt(content);
     if (e.replyId === replyId && e.answer === answer) return;
+    if (isVoiceExperience(e)) {
+      if (e.voiceContext?.some(turn => turn.replyId === replyId)) return;
+      if (e.replyId !== replyId) keepPreviousAnswer(e);
+    }
     e.replyId = replyId;
     e.answer = answer;
     e.signalAt = Date.now();
@@ -359,7 +400,7 @@ export class GrowthStore {
 
   feedback(user: string, replyId: string, value: 'up' | 'down', remove = false) {
     const p = this.read(user);
-    const e = p?.events.find(event => event.replyId === replyId);
+    const e = p?.events.find(event => hasReply(event, replyId));
     if (!p || !e || (remove ? e.feedback !== value : e.feedback === value)) return;
     e.feedback = remove ? undefined : value;
     if (!remove) e.signalAt = Date.now();

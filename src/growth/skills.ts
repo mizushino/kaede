@@ -26,6 +26,9 @@ export type Experience = {
   id: string;
   at: number;
   question: string;
+  kind?: 'voice';
+  // Intermediate replies and clarifications, between question and answer.
+  voiceContext?: { role: 'user' | 'assistant'; text: string; replyId?: string }[];
   replyId?: string;
   answer?: string;
   feedback?: 'up' | 'down';
@@ -42,6 +45,17 @@ export type Experience = {
   pendingDelivery?: { source?: Evidence };
   counted?: { failure?: true; correction?: true; down?: true; suspendedDown?: ['source'] };
 };
+
+// Earlier voice requests used random 128-bit decimal keys without a tag.
+// Discord message IDs are at most 20 decimal digits.
+export function isVoiceExperience(event: Experience) {
+  return event.kind === 'voice' || /^\d{21,39}$/.test(event.id);
+}
+
+// Strip delivery IDs before displaying the transcript or sending it for review.
+export function voiceContext(event: Experience) {
+  return (event.voiceContext ?? []).filter(turn => excerpt(turn.text)).map(({ role, text }) => ({ role, text }));
+}
 
 // Do not turn a repeated false arithmetic assertion into a personal fact.
 // Only evaluate unambiguous standalone integer equalities, never user code.

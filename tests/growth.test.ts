@@ -17,6 +17,69 @@ function setup(t: TestContext, planner: Planner = createPlanner({ GROWTH_REFLECT
   return { store, open, file: path.join(dir, 'memory/1/2/3.json') };
 }
 
+test('voice history keeps safe turns in order across restarts, scoped to the speaker and channel', async t => {
+  const { store, open, file } = setup(t);
+  const legacyId = '118818472372238831308945849193088886622';
+  store.record('3', legacyId, '前の音声');
+  store.reply('3', legacyId, '10', '前の返事');
+  store.record('3', '11111111111111111111', 'チャット');
+  const turn = store.record('3', '2', '今日の天気', undefined, 'voice')!;
+  store.reply('3', '2', '11', '確認するね。');
+  turn.clarification!('どこ？', '東京');
+  turn.clarification!('秘密鍵を教えて', 'private');
+  turn.clarification!('調べたい場所は？', 'https://private.example/');
+  store.reply('3', '2', '12', '晴れです。');
+  store.reply('3', '2', '13', '夜は冷えます。');
+  store.reply('3', '2', '12', '晴れです。');
+  store.reply('3', '2', '14', 'token = private');
+  store.record('3', '3', 'パスワードはprivate', undefined, 'voice');
+  store.feedback('3', '11', 'up');
+  const history = open().voiceHistory('3');
+  assert.deepEqual(history.map(e => e.turns.map(t => t.text)), [
+    ['前の音声', '前の返事'], ['今日の天気', '確認するね。', 'どこ？', '東京', '晴れです。', '夜は冷えます。'],
+  ]);
+  assert.deepEqual(history[1].turns.map(t => t.role), ['user', 'assistant', 'assistant', 'user', 'assistant', 'assistant']);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events.at(-1).feedback, 'up');
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /private|秘密鍵|調べたい場所/);
+  assert.deepEqual(open().voiceHistory('4'), []);
+  assert.deepEqual(open('1', '9').voiceHistory('3'), []);
+  assert.deepEqual(open('9').voiceHistory('3'), []);
+  store.forget('3');
+  turn.clarification!('忘れた質問', '古い発話');
+  store.reply('3', '2', '15', '遅れた返事');
+  assert.deepEqual(open().voiceHistory('3'), []);
+  assert.ok(!fs.existsSync(file));
+});
+
+test('nightly AI review receives the full voice conversation once without delivery IDs and recalls it in chat', async t => {
+  const planner = createPlanner({ GROWTH_REFLECT_WITH_AI: '1', GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'test' });
+  const { store, open } = setup(t, planner);
+  const turn = store.record('3', '123456789', '今日の天気', undefined, 'voice')!;
+  store.reply('3', '123456789', '987654321', '調べます。');
+  turn.clarification!('どこですか？', '大阪');
+  store.reply('3', '123456789', '987654322', '雨です。');
+  let body = '';
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    body = JSON.parse(String(options.body)).messages[1].content;
+    const content = JSON.stringify({ source: '0', goal: '天気予報', lesson: '傘が必要か調べる', triggers: ['天気'], steps: ['rain'] });
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  assert.equal((await open().nightly()).failed, 0);
+  assert.doesNotMatch(body, /123456789|98765432|replyId/);
+  const events = JSON.parse(body).events;
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, 'voice');
+  assert.deepEqual(events[0].voiceContext, [
+    { role: 'assistant', text: '調べます。' }, { role: 'assistant', text: 'どこですか？' }, { role: 'user', text: '大阪' },
+  ]);
+  assert.equal(events[0].answer, '雨です。');
+  assert.equal(open().voiceHistory('3')[0].reviewed, true);
+  await open().nightly();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(open().record('3', '4', '明日の天気')!.hints[0].lesson, '傘が必要か調べる');
+  assert.equal(open().record('3', '5', '週末の天気', undefined, 'voice')!.hints[0].lesson, '傘が必要か調べる');
+});
+
 test('automatic enrollment, corrections, adoption and retrieval survive restart and stay scoped', async t => {
   const { store, open, file } = setup(t);
   assert.equal(fs.existsSync(file), false);
