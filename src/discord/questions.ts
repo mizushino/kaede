@@ -1,4 +1,5 @@
-import { type Client, type Message, MessageType, TextChannel, ThreadChannel } from 'discord.js';
+import { type Client, type Message, MessageType } from 'discord.js';
+import { isChatChannel } from './channel.js';
 import { isAdmin } from '../security/admin.js';
 import type { ActiveRequest } from '../core/queue_state.js';
 
@@ -78,7 +79,7 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
   if (!approval && !requesterId) throw new Error('A Discord question requires an active requester');
   const channel = await client.channels.fetch(channelId);
   signal?.throwIfAborted();
-  if (!(channel instanceof TextChannel || channel instanceof ThreadChannel)) throw new Error('Channel not found');
+  if (!isChatChannel(channel)) throw new Error('Channel not found');
 
   const options = question.options ?? [];
   const reactions = confirm ? ['✅', '❌'] : question.multiSelect ? [] : numbers.slice(0, options.length);

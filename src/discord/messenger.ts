@@ -1,5 +1,6 @@
 import { askDiscordQuestion } from './questions.js';
-import { Client, ActivityType, Routes, TextChannel, ThreadChannel } from 'discord.js';
+import { Client, ActivityType, Routes } from 'discord.js';
+import { isChatChannel } from './channel.js';
 import { sendDiscordMessage } from './delivery.js';
 import { getDiscordHistory } from './history.js';
 import { requestDiscordApi } from './api.js';
@@ -51,7 +52,7 @@ export class DiscordMessenger extends Messenger {
 
   protected async sendTypingIndicator(): Promise<void> {
     const channel = await this.client.channels.fetch(this.channelId);
-    if (channel instanceof TextChannel || channel instanceof ThreadChannel) {
+    if (isChatChannel(channel)) {
       await channel.sendTyping();
     }
   }
@@ -73,7 +74,7 @@ export class DiscordMessenger extends Messenger {
   async sendError(message: string): Promise<void> {
     try {
       const channel = await this.client.channels.fetch(this.channelId);
-      if (channel instanceof TextChannel || channel instanceof ThreadChannel) {
+      if (isChatChannel(channel)) {
         await channel.send(`⚠️ Error: ${message.slice(0, 200)}`);
       }
     } catch { /* ignore */ }

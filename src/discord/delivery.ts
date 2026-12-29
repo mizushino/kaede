@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { AttachmentBuilder, type Client, TextChannel, ThreadChannel, type User } from 'discord.js';
+import { AttachmentBuilder, type Client, type User } from 'discord.js';
+import { isChatChannel } from './channel.js';
 import type { SendMessageResult } from '../core/messenger.js';
 import { beginDelivery, type ActiveRequest, type Reply } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
@@ -35,7 +36,7 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     const parts = [...chunks(content ?? '')];
     if (!parts.length && !imagePath) throw new Error('A message or attachment is required');
     const channel = await client.channels.fetch(channelId);
-    if (!(channel instanceof TextChannel || channel instanceof ThreadChannel)) {
+    if (!isChatChannel(channel)) {
       throw new Error('Channel not found or not a text channel');
     }
     const file = imagePath && new AttachmentBuilder(await attachmentBytes(imagePath), { name: path.basename(imagePath) });

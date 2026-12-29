@@ -1,9 +1,10 @@
-import { type Client, MessageType, TextChannel, ThreadChannel } from 'discord.js';
+import { type Client, MessageType } from 'discord.js';
+import { isChatChannel } from './channel.js';
 import type { MessageInfo } from '../core/messenger.js';
 
 export async function getDiscordHistory(client: Client, channelId: string, limit: number) {
   const channel = await client.channels.fetch(channelId);
-  if (!(channel instanceof TextChannel || channel instanceof ThreadChannel)) {
+  if (!isChatChannel(channel)) {
     throw new Error('Channel not found or not a text channel');
   }
 
