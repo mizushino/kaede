@@ -18,6 +18,7 @@ export interface ActiveRequest {
   deferred?: boolean;
   questionAsked?: boolean;
   toolStarted?: boolean;
+  toolFailed?: boolean;
   sendFailed?: boolean;
   partialSend?: boolean;
   delivery?: { count: number; finished: PromiseWithResolvers<void> };

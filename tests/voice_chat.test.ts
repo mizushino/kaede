@@ -207,6 +207,24 @@ test('voice3 uses the same Base preset for the greeting and later replies on eve
   }
 });
 
+test('short utterances reach the AI, which may stay silent and then answer the next one', async t => {
+  const f = fixture(t);
+  const synthesis = t.mock.method(f.speech, 'synthesize');
+  await f.command('join');
+  f.conversation.mock.mockImplementationOnce(async message => message.voice.silent!());
+  f.talk('うん');
+  await setImmediate();
+  assert.deepEqual(f.played, []);
+  assert.equal(synthesis.mock.callCount(), 0);
+  assert.match(await f.command('status'), /返事を見送りました/);
+  f.conversation.mock.mockImplementationOnce(async message => message.voice.speak('晴れだよ。'));
+  f.talk('天気は？');
+  await setImmediate();
+  assert.deepEqual(f.conversation.mock.calls.map(call => call.arguments[0].content), ['うん', '天気は？']);
+  assert.deepEqual(f.played, ['晴れだよ。']);
+  assert.match(await f.command('status'), /再生しました/);
+});
+
 test('voice checks current talkers after consent and reports individual progress without transcripts', async t => {
   const f = fixture(t);
   f.transport.resumeListening.mock.mockImplementation(() => {

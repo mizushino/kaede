@@ -40,7 +40,7 @@ function present(channel: VoiceChannel, userId: string) {
   return state?.channelId === channel.id && state.member?.user.bot === false;
 }
 
-const listening = 'あなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。返事は音声のみです。操作の承認にはチャットを使います。終了は /voice leave です。終了後も履歴は残ります。'
+const listening = 'あなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。AI が会話の流れを見て、必要なときだけ通話で返事をします。返事は音声のみです。操作の承認にはチャットを使います。終了は /voice leave です。終了後も履歴は残ります。'
   + ' GROWTH が有効な場合、文字起こしと返事を保存して学習に使います。AI で振り返る設定では学習用 AI にも送信します。自分の履歴は /voice history で確認できます。';
 
 // Record only the first occurrence of each fixed diagnostic per call.
@@ -257,7 +257,12 @@ export class VoiceChat {
     void this.conversation({
       id, kind: 'voice', channelId: room.channel.id, requesterId: userId,
       author: member.user.username, content: heard,
-      voice: { signal, speak: text => this.speak(room, userId, speaker, text), failed },
+      voice: {
+        signal, speak: text => this.speak(room, userId, speaker, text), failed,
+        silent: () => {
+          if (!signal.aborted) report(room, speaker, '今回は返事を見送りました。聞き取りを続けています。');
+        },
+      },
     }, room.channel.guild.id).catch(failed).finally(() => { room.pending--; });
   }
 

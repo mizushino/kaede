@@ -7,6 +7,7 @@ export interface VoiceTurn {
   signal: AbortSignal;
   /** Queue immediately. Async playback resolves true only after the full reply plays. */
   speak(text: string): Promise<boolean> | void;
+  silent?(): void;
   clarification?(question: string, answer: string): void;
   failed(): void;
 }

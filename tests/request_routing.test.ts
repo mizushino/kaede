@@ -284,6 +284,19 @@ test('a ready voice reply goes straight to playback before processing later spee
   assert.deepEqual(errors, []);
 });
 
+test('a tool failure without Growth is not mistaken for an intentionally silent voice turn', async t => {
+  const { agent, errors } = fixture(t, async request => {
+    request.toolStarted = true;
+    agent.messenger.onToolFailure?.();
+  });
+  const voice = { signal: new AbortController().signal, speak: t.mock.fn(), failed: t.mock.fn(), silent: t.mock.fn() };
+  await agent.processMessage({ ...input, kind: 'voice', voice }, []);
+  assert.equal(voice.failed.mock.callCount(), 1);
+  assert.equal(voice.silent.mock.callCount(), 0);
+  assert.equal(voice.speak.mock.callCount(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('voice replies never fetch chat, block the next turn, or retry after queueing, and record only successful playback', async t => {
   const fetch = t.mock.fn();
   const client = { channels: { fetch } } as unknown as Client;
@@ -294,7 +307,7 @@ test('voice replies never fetch chat, block the next turn, or retry after queuei
   const third = Promise.withResolvers<boolean>();
   const pending = [first, second, third];
   const speak = t.mock.fn((_text: string) => pending.shift()!.promise);
-  const voice = { signal: new AbortController().signal, speak, failed: t.mock.fn() };
+  const voice = { signal: new AbortController().signal, speak, failed: t.mock.fn(), silent: t.mock.fn() };
   const content = '声'.repeat(2100);
   const { agent, counter, errors } = fixture(t, async req => {
     await new DiscordTools(client).sendMessage({ channelId: req.channelId, content, messageId: '99' }, 'server');
@@ -315,6 +328,7 @@ test('voice replies never fetch chat, block the next turn, or retry after queuei
   assert.equal(fetch.mock.callCount(), 0);
   assert.equal(typing.mock.callCount(), 0);
   assert.equal(voice.failed.mock.callCount(), 0);
+  assert.equal(voice.silent.mock.callCount(), 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(counter.getLogs().map(log => log.sent), [0, 0, 0]);
 });

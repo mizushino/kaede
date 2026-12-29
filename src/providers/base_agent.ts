@@ -151,7 +151,10 @@ export abstract class BaseAgent implements Agent {
           }
           if (this.disposed) break;
           if (!items.length || voice?.signal.aborted) continue;
-          if (failures.size) this.messenger.onToolFailure = () => failed('tool');
+          if (failures.size || voice) this.messenger.onToolFailure = () => {
+            if (this.request) this.request.toolFailed = true;
+            failed('tool');
+          };
           if (this.applied && (this.applied.model !== turn.model || this.applied.effort !== turn.effort)) {
             await this.provider.setModel();
           }
@@ -215,7 +218,15 @@ export abstract class BaseAgent implements Agent {
             return false;
           }
         }
-        if (!request.partialSend && !request.sendFailed && (hasDiscordOutcome(request) || request.questionAsked)) return true;
+        if (!request.partialSend && !request.sendFailed) {
+          if (hasDiscordOutcome(request) || request.questionAsked) return true;
+          // A voice turn may end without sending anything. Failed attempts and
+          // failed tools still follow the normal error and retry paths.
+          if (outcome === 'done' && request.kind === 'voice' && request.voice && !request.toolFailed) {
+            request.voice.silent?.();
+            return true;
+          }
+        }
         // A completed AI turn is not a Discord receipt. Replaying it can repeat side effects.
         if (outcome === 'done' || request.toolStarted || request.sendFailed || attempt === this.maxRetries) {
           await this.sendError(request, request.partialSend

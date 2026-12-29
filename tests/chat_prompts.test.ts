@@ -78,6 +78,8 @@ test('all five providers keep the standard chat prompt compact and route by inco
       assert.match(instructions, /text reply.*queued/);
       assert.doesNotMatch(instructions, /later messages/);
       const voice = agent['buildPrompt']([{ ...item, message: { ...message, kind: 'voice' } }]);
+      assert.match(voice, /finish silently without calling any tool/);
+      assert.doesNotMatch(instructions, /finish silently/);
       assert.match(voice, /as soon as .*ready/);
       assert.match(voice, /Do not wait for or check for later messages/);
       assert.match(voice, /Replies and clarifying questions are voice only/);

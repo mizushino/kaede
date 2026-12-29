@@ -38,7 +38,7 @@ for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, Ge
 
     async function run(simulate: (request: ActiveRequest) => void, succeeded: boolean, spoken = false) {
       const failures: string[] = [];
-      const voice = { signal: new AbortController().signal, speak: t.mock.fn(), failed: t.mock.fn() };
+      const voice = { signal: new AbortController().signal, speak: t.mock.fn(), silent: t.mock.fn(), failed: t.mock.fn() };
       errors.length = 0;
       const attempts: ActiveRequest[] = [];
       provider.sendPrompt = async () => {
@@ -57,14 +57,20 @@ for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, Ge
       assert.equal(errors.length, succeeded || spoken ? 0 : 1);
       assert.deepEqual(failures, succeeded ? [] : ['provider']);
       assert.equal(voice.failed.mock.callCount(), spoken && !succeeded ? 1 : 0);
-      return attempts[0];
+      return { voice, request: attempts[0] };
     }
 
     const disconnected = () => { throw new Error('Connection is closed'); };
     await run(() => {}, false);
+    const quiet = await run(() => {}, true, true);
+    assert.equal(quiet.voice.silent.mock.callCount(), 1);
+    assert.equal(quiet.voice.speak.mock.callCount(), 0);
+    assert.equal(quiet.request.meter.sent, 0);
     const queued = await run(request => { request.voiceQueued = true; disconnected(); }, true, true);
-    assert.equal(queued.meter.sent, 0);
-    await run(request => { request.sendFailed = true; }, false, true);
+    assert.equal(queued.voice.silent.mock.callCount(), 0);
+    assert.equal(queued.request.meter.sent, 0);
+    const failed = await run(request => { request.sendFailed = true; }, false, true);
+    assert.equal(failed.voice.silent.mock.callCount(), 0);
     await run(() => { provider['markToolStarted'](); disconnected(); }, false, true);
     await run(request => { request.meter.sentMessages(); disconnected(); }, true);
     await run(request => { request.reacted = true; disconnected(); }, true);
