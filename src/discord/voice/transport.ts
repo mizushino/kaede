@@ -19,6 +19,7 @@ export type VoiceInput = 'source' | 'packet' | 'decoded' | 'singleChannel' | 'un
 interface Hooks {
   allowed(userId: string): boolean;
   participants(): Iterable<string>;
+  volume?(): number;
   input?(userId: string, state: VoiceInput): void;
   utterance(userId: string, pcm: Buffer): void;
   disconnected(): void;
@@ -128,12 +129,25 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
 }
 
 // Encode on demand so a long reply doesn't block the gateway or lose its last partial frame.
-function* packets(pcm: Buffer) {
+function* packets(pcm: Buffer, hooks: Hooks) {
   const encoder = new OpusScript(48_000, 2);
+  let previous: number | undefined;
   try {
     for (let offset = 0; offset < pcm.length; offset += OUTPUT_FRAME) {
       const frame = Buffer.alloc(OUTPUT_FRAME);
       pcm.copy(frame, 0, offset, offset + OUTPUT_FRAME);
+      const percent = hooks.volume?.() ?? 100;
+      const target = Number.isFinite(percent) ? Math.max(1, Math.min(100, percent)) / 100 : 1;
+      const start = previous ?? target;
+      if (start !== 1 || target !== 1) {
+        // Ramp a live change over one frame, keeping left and right in sync.
+        for (let i = 0; i < frame.length; i += 4) {
+          const gain = start + (target - start) * (i + 4) / frame.length;
+          frame.writeInt16LE(Math.round(frame.readInt16LE(i) * gain), i);
+          frame.writeInt16LE(Math.round(frame.readInt16LE(i + 2) * gain), i + 2);
+        }
+      }
+      previous = target;
       yield encoder.encode(frame, 960);
     }
   } finally {
@@ -291,7 +305,7 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
       wait.throwIfAborted();
       if (player.state.status !== AudioPlayerStatus.Idle) throw new Error('Voice player busy');
       stopListening();
-      player.play(createAudioResource(Readable.from(packets(pcm)), { inputType: StreamType.Opus }));
+      player.play(createAudioResource(Readable.from(packets(pcm, hooks)), { inputType: StreamType.Opus }));
       try {
         await entersState(player, AudioPlayerStatus.Idle, wait);
       } finally {

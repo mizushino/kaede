@@ -65,7 +65,7 @@ function fixture(t: TestContext) {
       memberPermissions: { has: (permission: bigint) => id === '1' && permission === PermissionFlagsBits.ManageGuild },
       channel: origin, options: {
         getSubcommand: () => sub,
-        getInteger: (name: string) => name === 'page' ? value ?? null : null,
+        getInteger: (name: string) => name === (sub === 'volume' ? 'percent' : 'page') ? value ?? null : null,
         getString: (name: string) => name === 'voice' ? value : null,
       },
       deferReply: async (options: any) => check(options),
@@ -79,8 +79,9 @@ function fixture(t: TestContext) {
     return output;
   }
   const setVoice = (value: string, id = '3', server = guild) => command('set', id, server, undefined, value);
+  const setVolume = (value: number, id = '3', server = guild) => command('volume', id, server, undefined, value);
   const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text));
-  return { ctx, voice, client, guild, channel, command, setVoice, workspace, speech, connect, transport,
+  return { ctx, voice, client, guild, channel, command, setVoice, setVolume, workspace, speech, connect, transport,
     get hooks() { return hooks; }, conversation, played, talk };
 }
 
@@ -88,7 +89,7 @@ test('voice is optional, guild-only, checks channel permissions and only subscri
   const f = fixture(t);
   const item = (await definitions(f.ctx)).find(x => x.name === 'voice')!;
   assert.deepEqual(item.contexts, [InteractionContextType.Guild]);
-  assert.deepEqual(item.options?.map(s => s.name), ['join', 'leave', 'status', 'set', 'history', 'stop']);
+  assert.deepEqual(item.options?.map(s => s.name), ['join', 'leave', 'status', 'set', 'volume', 'history', 'stop']);
   const set = item.options?.find(s => s.name === 'set');
   assert.equal(set?.type, ApplicationCommandOptionType.Subcommand);
   const option = set.options?.[0];
@@ -113,6 +114,36 @@ test('voice is optional, guild-only, checks channel permissions and only subscri
   f.ctx.voice = undefined;
   assert.equal((await definitions(f.ctx)).some(x => x.name === 'voice'), false);
   assert.match(await f.command('join'), /無効/);
+});
+
+test('voice volume controls local playback during a call and validates the percentage and admin rights', async t => {
+  const f = fixture(t);
+  const item = (await definitions(f.ctx)).find(x => x.name === 'voice')!;
+  const volume = item.options?.find(s => s.name === 'volume');
+  assert.equal(volume?.type, ApplicationCommandOptionType.Subcommand);
+  const option = volume.options?.[0];
+  assert.equal(option?.type, ApplicationCommandOptionType.Integer);
+  assert.equal(option.name, 'percent');
+  assert.equal(option.required, true);
+  assert.equal(option.min_value, 1);
+  assert.equal(option.max_value, 100);
+  await f.command('join');
+  assert.equal(f.hooks.volume?.(), 100);
+  assert.match(await f.setVolume(75, '1'), /権限/);
+  for (const value of [0, 101, 1.5]) assert.match(await f.setVolume(value), /整数/);
+  assert.equal(f.hooks.volume?.(), 100);
+  assert.match(await f.setVolume(75), /75%/);
+  assert.match(await f.command('status'), /ローカル.*75%/);
+  assert.equal(f.hooks.volume?.(), 75);
+  assert.equal(f.connect.mock.callCount(), 1);
+  assert.equal(f.transport.destroy.mock.callCount(), 0);
+  delete process.env.BOT_ADMIN_IDS;
+  assert.match(await f.setVolume(1, '2'), /権限/);
+  assert.match(await f.setVolume(1, '1'), /1%/);
+  assert.equal(f.hooks.volume?.(), 1);
+  assert.match(await f.setVolume(100, '1'), /100%/);
+  assert.equal(f.hooks.volume?.(), 100);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.workspace, 'volumes.json'), 'utf8')), {});
 });
 
 test('voice history is private and scoped to the requester and the selected voice channel even after leaving', async t => {
@@ -221,8 +252,9 @@ test('voice set is admin-only, works outside calls and persists per guild withou
   assert.match(await f.setVoice('voice4'), /候補/);
   assert.match(await f.command('status', '3'), /voice3/);
   assert.match(await f.setVoice('voice2'), /voice2/);
-  assert.match(await f.command('status', '1'), /voice2/);
-  assert.match(await f.command('status', '1', other), /voice3/);
+  assert.match(await f.setVolume(70), /70%/);
+  assert.match(await f.command('status', '1'), /voice2.*70%/);
+  assert.match(await f.command('status', '1', other), /voice3.*100%/);
   delete process.env.BOT_ADMIN_IDS;
   assert.match(await f.setVoice('voice1', '2', other), /権限/);
   assert.match(await f.setVoice('voice1', '1', other), /voice1/);
@@ -231,10 +263,11 @@ test('voice set is admin-only, works outside calls and persists per guild withou
   const restored = new VoiceChat(f.client as unknown as Client, f.conversation, f.speech, f.connect);
   t.after(() => restored.close());
   f.ctx.voice = restored;
-  assert.match(await f.command('status', '3'), /voice2/);
-  assert.match(await f.command('status', '1', other), /voice1/);
+  assert.match(await f.command('status', '3'), /voice2.*70%/);
+  assert.match(await f.command('status', '1', other), /voice1.*100%/);
   assert.match(await f.setVoice('voice3', '1'), /voice3/);
   await f.command('join');
+  assert.equal(f.hooks.volume?.(), 70);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.workspace, 'voices.json'), 'utf8')), { '789': 'voice1' });
 });
 
@@ -272,7 +305,9 @@ test('failed custom preparation or save keeps the previous voice and hides inter
   assert.doesNotMatch(result, /ENOENT|voice-chat-/);
   fs.mkdirSync(path.join(f.workspace, 'voices.json'));
   assert.match(await f.setVoice('voice2'), /保存できません/);
-  assert.match(await f.command('status'), /voice3/);
+  fs.mkdirSync(path.join(f.workspace, 'volumes.json'));
+  assert.match(await f.setVolume(50), /保存できません/);
+  assert.match(await f.command('status'), /voice3.*100%/);
 });
 
 test('voice3 uses the same Base preset for the greeting and later replies on every join', async t => {

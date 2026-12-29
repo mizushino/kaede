@@ -19,7 +19,7 @@ encoder.delete();
 const silence = Buffer.from([0xf8, 0xff, 0xfe]);
 
 // Use the actual library for the receiver, Opus streams, and player, but no Discord gateway or UDP.
-function fixture(t: TestContext) {
+function fixture(t: TestContext, volume?: () => number) {
   const outgoing: Buffer[] = [], incoming: [string, Buffer][] = [];
   const sendPacket = t.mock.fn(), input = t.mock.fn();
   const blocked = new Set(['bot']);
@@ -29,7 +29,7 @@ function fixture(t: TestContext) {
   } as unknown as VoiceChannel;
   const voice = connectVoice(channel, {
     participants: () => ['speaker', 'other', 'bot'],
-    input,
+    input, volume,
     allowed: id => !blocked.has(id), utterance: (id, samples) => incoming.push([id, samples]), disconnected, error,
   });
   t.after(() => voice.destroy());
@@ -286,6 +286,28 @@ test('voice plays 48 kHz stereo Opus in 20 ms frames, pads the tail, blocks echo
   await assert.rejects(interrupted, { name: 'AbortError' });
   assert.ok(start('after'));
   await assert.rejects(voice.play(Buffer.alloc(3), normal.signal), /Invalid voice output/);
+});
+
+test('voice scales both output channels before Opus and smooths live volume changes without altering the source', async t => {
+  const levels = [50, 100, 100, 25, 25];
+  const { voice, online } = fixture(t, () => levels.shift()!);
+  online();
+  const encode = t.mock.method(OpusScript.prototype, 'encode');
+  const pair = Buffer.alloc(4);
+  pair.writeInt16LE(12000, 0);
+  pair.writeInt16LE(-8000, 2);
+  const source = Buffer.alloc(pcm.length * levels.length, pair);
+  const original = Buffer.from(source);
+  await voice.play(source, new AbortController().signal);
+  assert.deepEqual(source, original);
+  const frames = encode.mock.calls.map(call => call.arguments[0]);
+  const sample = (frame: Buffer, n: number) => [frame.readInt16LE(n * 4), frame.readInt16LE(n * 4 + 2)];
+  assert.equal(frames.length, 5);
+  assert.deepEqual(sample(frames[0], 0), [6000, -4000]);
+  assert.deepEqual(sample(frames[1], 479), [9000, -6000]);
+  assert.deepEqual(frames[2], original.subarray(0, pcm.length));
+  assert.deepEqual(sample(frames[3], 479), [7500, -5000]);
+  assert.deepEqual(sample(frames[4], 959), [3000, -2000]);
 });
 
 test('voice cancels pending joins and allows transient reconnects before releasing a lost connection', async t => {

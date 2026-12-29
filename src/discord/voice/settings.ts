@@ -5,6 +5,8 @@ import { botPaths } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { workspacePath } from '../../core/workspace_paths.js';
 
+export const volumePercent = z.int().min(1).max(100);
+
 // Keep Discord overrides separate from the bot's CLI-managed policy and credentials.
 export class GuildOverrides<T> {
   private readonly configDir = botPaths(process.env).config;

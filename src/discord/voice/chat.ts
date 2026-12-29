@@ -4,7 +4,7 @@ import { apiVoice, type ApiVoice } from '../../core/config.js';
 import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
 import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
-import { GuildOverrides } from './settings.js';
+import { GuildOverrides, volumePercent } from './settings.js';
 import { spokenChunks } from './spoken.js';
 import { createSpeech, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
@@ -56,6 +56,7 @@ function report(room: Room, speaker: Speaker, status: string) {
 export class VoiceChat {
   private readonly rooms = new Map<string, Room>();
   private readonly voices = new GuildOverrides('voices.json', apiVoice);
+  private readonly volumes = new GuildOverrides('volumes.json', volumePercent);
   private closed = false;
 
   constructor(
@@ -101,6 +102,20 @@ export class VoiceChat {
     return `このサーバーでの読み上げを \`${voice}\` に設定しました。次の返事から反映されます。`;
   }
 
+  currentVolume(guildId: string) {
+    return this.volumes.get(guildId) ?? 100;
+  }
+
+  setVolume(guildId: string, percent: number) {
+    if (!volumePercent.safeParse(percent).success) return '音量は 1〜100 の整数で指定してください。';
+    try {
+      this.volumes.set(guildId, percent === 100 ? undefined : percent);
+    } catch {
+      return '音量を保存できませんでした。volumes.json と保存先の権限を確認してください。';
+    }
+    return `このサーバーでの読み上げ音量を ${percent}% に設定しました。`;
+  }
+
   async join(channel: VoiceChannel, userId: string) {
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
@@ -136,6 +151,7 @@ export class VoiceChat {
       prepared = true;
       if (!present(channel, userId)) throw new Error('Caller left');
       room.transport = this.connect(channel, {
+        volume: () => this.currentVolume(guildId),
         allowed: id => room.connected && room.speakers.has(id) && present(channel, id),
         participants: () => room.speakers.keys(),
         input: (id, state) => {
