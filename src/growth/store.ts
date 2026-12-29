@@ -6,6 +6,8 @@ import { addEvidence, counters, Deliveries, skillImpact, syncPendingRating, Work
 import { InputTooLarge } from './model.js';
 import { DiscordSkillError } from './discord_skills.js';
 import { explicitPlan } from './local_plan.js';
+import { loadVocabulary } from './materials.js';
+import { isPaused } from './stop.js';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
 import { execute, normalize, excerpt, isVoiceExperience, previewSchema, recall, replay, sensitive, skillStates, usable, voiceContext, type Experience, type Planner, type Proposal, type Skill } from './skills.js';
@@ -158,6 +160,7 @@ function summary(p: Profile): string {
 // for an automatically adopted procedure. Let reflection reconsider it.
 function reopen(p: Profile, event: Experience) {
   event.reviewed = false;
+  delete event.instruction;
   const index = p.skills.findIndex(s => s.source === event.id);
   if (index === -1) return false;
   p.skills.splice(index, 1);
@@ -216,7 +219,7 @@ export class GrowthStore {
   private readonly provisional = new Map<string, string>();
 
   constructor(
-    configDir: string, botId: string, readonly channelId: string,
+    private readonly configDir: string, botId: string, readonly channelId: string,
     private readonly planner: Planner,
     private readonly revision?: () => string | undefined,
     private readonly shared?: Map<string, Skill[]>,
@@ -420,7 +423,16 @@ export class GrowthStore {
     const skills = withheld ? [] : matched;
     const now = Date.now();
     for (const s of skills) s.lastUsed = now;
-    p.events.push({ id, at: now, kind, question, withheld, forecast: skills.length === 1 ? skills[0].confidence : undefined, revision: this.revision?.(), used: skills.map(s => s.source) });
+    const event: Experience = {
+      id, at: now, kind, question, withheld, forecast: skills.length === 1 ? skills[0].confidence : undefined,
+      revision: this.revision?.(), used: skills.map(s => s.source),
+    };
+    p.events.push(event);
+    const instruction = this.shared && explicitPlan(event, () => loadVocabulary(process.env));
+    if (instruction && !isPaused({ CONFIG_DIR: this.configDir })) {
+      const result = previewSchema.safeParse(instruction);
+      if (result.success && applyReview(p, [event], result.data) === 'adopted') event.instruction = true;
+    }
     this.save(user, p);
     this.provisional.delete(user);
     return {
@@ -479,7 +491,9 @@ export class GrowthStore {
     e.replyId = replyId;
     e.answer = answer;
     e.signalAt = Date.now();
-    this.save(user, p, reopen(p, e));
+    // An explicit preference was verified from the user's words alone.
+    // Its acknowledgement adds no evidence. Failures and corrections still reopen it.
+    this.save(user, p, !e.instruction && reopen(p, e));
   }
 
   feedback(user: string, replyId: string, value: 'up' | 'down', remove = false) {
@@ -489,7 +503,7 @@ export class GrowthStore {
     e.feedback = remove ? undefined : value;
     if (!remove) e.signalAt = Date.now();
     syncPendingRating(e);
-    reopen(p, e);
+    if (!e.instruction || e.feedback === 'down') reopen(p, e);
     const newest = p.skills.at(-1);
     // A reaction to several simultaneous hints is ambiguous. Never demote
     // an individual lesson based on another procedure's outcome.

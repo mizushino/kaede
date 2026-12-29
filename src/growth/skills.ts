@@ -38,6 +38,7 @@ export type Experience = {
   withheld?: string;
   forecast?: number;
   reviewed?: boolean;
+  instruction?: true;
   revision?: string;
   signalAt?: number;
   // One outcome per executed workspace function, keyed by the same digest as usage.
