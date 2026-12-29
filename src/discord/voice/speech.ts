@@ -7,6 +7,7 @@ import { RemoteTTS } from './remote_tts.js';
 
 export interface Speech {
   readonly remoteVoice?: ApiVoice;
+  forVoice?(voice: ApiVoice): Pick<Speech, 'synthesize'>;
   ready(signal: AbortSignal): Promise<void>;
   transcribe(pcm: Buffer, signal: AbortSignal): Promise<string>;
   synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
@@ -37,19 +38,30 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
   if (!env.VOICE_API_BASE_URL) return createLocalSpeech(root, false);
   const base = voiceApiBaseUrl(env.VOICE_API_BASE_URL);
   const asr = createLocalSpeech(root, true);
-  const voice = apiVoice.parse(env.VOICE_API_VOICE ?? 'custom');
-  const tts = new RemoteTTS(base, env.VOICE_API_KEY, voice === 'custom'
-    ? { voice, instruction: readFileSync(path.join(root, 'voice/description.txt'), 'utf8').trim() }
-    : { voice });
+  // The bot removes the key from its environment immediately after startup.
+  const apiKey = env.VOICE_API_KEY;
+  const clients = new Map<ApiVoice, RemoteTTS>();
+  function forVoice(voice: ApiVoice) {
+    let client = clients.get(voice);
+    if (!client) {
+      client = new RemoteTTS(base, apiKey, voice === 'custom'
+        ? { voice, instruction: readFileSync(path.join(root, 'voice/description.txt'), 'utf8').trim() }
+        : { voice });
+      clients.set(voice, client);
+    }
+    return client;
+  }
+  const remoteVoice = apiVoice.parse(env.VOICE_API_VOICE ?? 'custom');
+  const tts = forVoice(remoteVoice);
   return {
-    remoteVoice: voice,
+    remoteVoice, forVoice,
     async ready(signal) {
       await Promise.all([asr.ready(signal), tts.ready(signal)]);
     },
     transcribe: (pcm, signal) => asr.transcribe(pcm, signal),
     synthesize: (text, signal) => tts.synthesize(text, signal),
     close() {
-      tts.close();
+      for (const client of clients.values()) client.close();
       asr.close();
     },
   };

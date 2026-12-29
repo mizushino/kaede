@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { ChannelType, InteractionContextType, MessageFlags, type ChatInputCommandInteraction, type Client, VoiceChannel } from 'discord.js';
+import {
+  ApplicationCommandOptionType, ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits,
+  type ChatInputCommandInteraction, type Client, VoiceChannel,
+} from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
 import { definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
@@ -25,7 +28,7 @@ function fixture(t: TestContext) {
     guild.voiceStates.cache.set(id, { channel, channelId: channel.id, member: { user: { username: 'user-' + id, bot: id === '99' } } });
   }
   const previous = process.env;
-  process.env = { ...previous, AGENT_MODEL: 'chat', BOT_ADMIN_IDS: '3', GROWTH_MODEL: 'private' };
+  process.env = { ...previous, CONFIG_DIR: workspace, AGENT_MODEL: 'chat', BOT_ADMIN_IDS: '3', GROWTH_MODEL: 'private' };
   const speech: Speech = {
     ready: t.mock.fn(async () => {}),
     transcribe: t.mock.fn(async (pcm: Buffer) => pcm.toString()),
@@ -54,12 +57,17 @@ function fixture(t: TestContext) {
     fs.rmSync(workspace, { recursive: true, force: true });
   });
   const ctx = { voice, promptLoader: new PromptLoader(workspace) } as Commands;
-  async function command(sub: string, id = '1', server = guild, origin?: VoiceChannel, page?: number) {
+  async function command(sub: string, id = '1', server = guild, origin?: VoiceChannel, value?: number | string) {
     let output = '';
     const check = ({ flags }: { flags: number }) => assert.equal(flags, MessageFlags.Ephemeral);
     await dispatch(ctx, {
-      commandName: 'voice', guild: server, user: { id }, memberPermissions: { has: () => true },
-      channel: origin, options: { getSubcommand: () => sub, getInteger: () => page ?? null },
+      commandName: 'voice', guild: server, user: { id },
+      memberPermissions: { has: (permission: bigint) => id === '1' && permission === PermissionFlagsBits.ManageGuild },
+      channel: origin, options: {
+        getSubcommand: () => sub,
+        getInteger: (name: string) => name === 'page' ? value ?? null : null,
+        getString: (name: string) => name === 'voice' ? value : null,
+      },
       deferReply: async (options: any) => check(options),
       reply: async (options: any) => {
         check(options);
@@ -70,8 +78,9 @@ function fixture(t: TestContext) {
     } as unknown as ChatInputCommandInteraction);
     return output;
   }
+  const setVoice = (value: string, id = '3', server = guild) => command('set', id, server, undefined, value);
   const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text));
-  return { ctx, voice, client, guild, channel, command, speech, connect, transport,
+  return { ctx, voice, client, guild, channel, command, setVoice, workspace, speech, connect, transport,
     get hooks() { return hooks; }, conversation, played, talk };
 }
 
@@ -79,7 +88,15 @@ test('voice is optional, guild-only, checks channel permissions and only subscri
   const f = fixture(t);
   const item = (await definitions(f.ctx)).find(x => x.name === 'voice')!;
   assert.deepEqual(item.contexts, [InteractionContextType.Guild]);
-  assert.deepEqual(item.options?.map(s => s.name), ['join', 'leave', 'status', 'history', 'stop']);
+  assert.deepEqual(item.options?.map(s => s.name), ['join', 'leave', 'status', 'set', 'history', 'stop']);
+  const set = item.options?.find(s => s.name === 'set');
+  assert.equal(set?.type, ApplicationCommandOptionType.Subcommand);
+  const option = set.options?.[0];
+  assert.equal(option?.type, ApplicationCommandOptionType.String);
+  assert.equal(option.name, 'voice');
+  assert.equal(option.required, true);
+  assert.deepEqual(option.choices?.map(choice => choice.value).sort(), ['custom', 'voice1', 'voice2', 'voice3']);
+  assert.match(await f.setVoice('voice1'), /ローカル.*外部/);
   assert.match(await f.command('join', '8'), /先に/);
   assert.match(await f.command('join', '99'), /先に/);
   assert.match(await f.voice.join({ ...f.channel, speakable: false } as VoiceChannel, '1'), /権限/);
@@ -180,18 +197,87 @@ test('joining and rejoining are silent and the first utterance gets a reply imme
   assert.deepEqual(f.played, ['返事最初。']);
 });
 
-test('voice3 uses the same Base preset for the greeting and later replies on every join', async t => {
-  const f = fixture(t);
-  const bodies: unknown[] = [];
+function useRemoteSpeech(t: TestContext, f: ReturnType<typeof fixture>, root?: string) {
+  const bodies: { input: string; voice: string }[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
     if (options.method === 'GET') return Response.json({ status: 'ready' });
     bodies.push(JSON.parse(options.body as string));
     return new Response(Uint8Array.of(1, 0), { headers: { 'Content-Type': 'audio/pcm' } });
   });
   t.mock.method(LocalSpeech.prototype, 'ready', async () => {});
-  const remote = createSpeech({ VOICE_API_BASE_URL: 'https://voice.invalid/v1', VOICE_API_VOICE: 'voice3' });
+  const remote = createSpeech({ VOICE_API_BASE_URL: 'https://voice.invalid/v1', VOICE_API_VOICE: 'voice3' }, root);
   Object.assign(f.speech, remote, { transcribe: f.speech.transcribe });
-  f.conversation.mock.mockImplementation(async message => message.voice.speak(message.content));
+  f.conversation.mock.mockImplementation(async message => { await message.voice.speak(message.content); });
+  return bodies;
+}
+
+test('voice set is admin-only, works outside calls and persists per guild without changing the bot default', async t => {
+  const f = fixture(t);
+  useRemoteSpeech(t, f);
+  f.guild.voiceStates.cache.delete('3');
+  const other = { id: '789', voiceStates: { cache: new Map() } };
+  assert.match(await f.command('status', '3'), /voice3/);
+  assert.match(await f.setVoice('voice2', '1'), /権限/);
+  assert.match(await f.setVoice('voice4'), /候補/);
+  assert.match(await f.command('status', '3'), /voice3/);
+  assert.match(await f.setVoice('voice2'), /voice2/);
+  assert.match(await f.command('status', '1'), /voice2/);
+  assert.match(await f.command('status', '1', other), /voice3/);
+  delete process.env.BOT_ADMIN_IDS;
+  assert.match(await f.setVoice('voice1', '2', other), /権限/);
+  assert.match(await f.setVoice('voice1', '1', other), /voice1/);
+  assert.equal(f.connect.mock.callCount(), 0);
+  f.voice.close();
+  const restored = new VoiceChat(f.client as unknown as Client, f.conversation, f.speech, f.connect);
+  t.after(() => restored.close());
+  f.ctx.voice = restored;
+  assert.match(await f.command('status', '3'), /voice2/);
+  assert.match(await f.command('status', '1', other), /voice1/);
+  assert.match(await f.setVoice('voice3', '1'), /voice3/);
+  await f.command('join');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.workspace, 'voices.json'), 'utf8')), { '789': 'voice1' });
+});
+
+test('voice changes apply to the next reply, with one preset for all chunks and voice3 greeting handling', async t => {
+  const f = fixture(t);
+  const bodies = useRemoteSpeech(t, f);
+  await f.command('join');
+  await f.setVoice('voice1');
+  const playing = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(() => playing.promise);
+  f.talk('こんにちは！聞こえる？');
+  await setImmediate();
+  assert.equal(bodies.length, 1);
+  await f.setVoice('custom');
+  f.talk('次です。');
+  playing.resolve();
+  await setImmediate();
+  for (const preset of ['voice2', 'voice3']) {
+    await f.setVoice(preset);
+    f.talk('こんにちは！聞こえる？');
+    await setImmediate();
+  }
+  assert.deepEqual(bodies.map(({ voice, input }) => [voice, input]), [
+    ['voice1', 'こんにちは！'], ['voice1', '聞こえる？'], ['custom', '次です。'],
+    ['voice2', 'こんにちは！'], ['voice2', '聞こえる？'], ['voice3', 'こんにちは。 聞こえる？'],
+  ]);
+  assert.equal(f.connect.mock.callCount(), 1);
+});
+
+test('failed custom preparation or save keeps the previous voice and hides internal errors', async t => {
+  const f = fixture(t);
+  useRemoteSpeech(t, f, f.workspace);
+  const result = await f.setVoice('custom');
+  assert.match(result, /準備できません/);
+  assert.doesNotMatch(result, /ENOENT|voice-chat-/);
+  fs.mkdirSync(path.join(f.workspace, 'voices.json'));
+  assert.match(await f.setVoice('voice2'), /保存できません/);
+  assert.match(await f.command('status'), /voice3/);
+});
+
+test('voice3 uses the same Base preset for the greeting and later replies on every join', async t => {
+  const f = fixture(t);
+  const bodies = useRemoteSpeech(t, f);
   const expected = (input: string) => ({
     model: 'qwen3-tts-1.7b-base', voice: 'voice3', language: 'ja', seed: 42, response_format: 'pcm', input,
   });
@@ -217,7 +303,7 @@ test('short utterances reach the AI, which may stay silent and then answer the n
   assert.deepEqual(f.played, []);
   assert.equal(synthesis.mock.callCount(), 0);
   assert.match(await f.command('status'), /返事を見送りました/);
-  f.conversation.mock.mockImplementationOnce(async message => message.voice.speak('晴れだよ。'));
+  f.conversation.mock.mockImplementationOnce(async message => { await message.voice.speak('晴れだよ。'); });
   f.talk('天気は？');
   await setImmediate();
   assert.deepEqual(f.conversation.mock.calls.map(call => call.arguments[0].content), ['うん', '天気は？']);

@@ -1,8 +1,10 @@
 import type { Client, Guild, VoiceChannel, VoiceState } from 'discord.js';
 import { randomBytes } from 'node:crypto';
+import { apiVoice, type ApiVoice } from '../../core/config.js';
 import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
 import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
+import { GuildOverrides } from './settings.js';
 import { spokenChunks } from './spoken.js';
 import { createSpeech, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
@@ -53,6 +55,7 @@ function report(room: Room, speaker: Speaker, status: string) {
 
 export class VoiceChat {
   private readonly rooms = new Map<string, Room>();
+  private readonly voices = new GuildOverrides('voices.json', apiVoice);
   private closed = false;
 
   constructor(
@@ -76,6 +79,27 @@ export class VoiceChat {
   };
 
   private readonly removed = (guild: Guild) => this.stop(guild.id);
+
+  currentVoice(guildId: string) {
+    return this.speech.remoteVoice && (this.voices.get(guildId) ?? this.speech.remoteVoice);
+  }
+
+  setVoice(guildId: string, voice: ApiVoice) {
+    if (!this.speech.remoteVoice || !this.speech.forVoice) {
+      return 'ローカル合成では声を切り替えられません。外部の音声合成 API を設定してください。';
+    }
+    try {
+      this.speech.forVoice(voice);
+    } catch {
+      return '声を準備できませんでした。custom の場合は voice/description.txt を確認してください。';
+    }
+    try {
+      this.voices.set(guildId, voice === this.speech.remoteVoice ? undefined : voice);
+    } catch {
+      return '声の設定を保存できませんでした。voices.json と保存先の権限を確認してください。';
+    }
+    return `このサーバーでの読み上げを \`${voice}\` に設定しました。次の返事から反映されます。`;
+  }
 
   async join(channel: VoiceChannel, userId: string) {
     if (this.closed) return '終了処理中です。';
@@ -210,16 +234,19 @@ export class VoiceChat {
     room.playback = room.playback.then(async () => {
       let stage = '音声合成';
       try {
-        const chunks = spokenChunks(text, this.speech.remoteVoice);
+        // A change during playback takes effect at the next reply boundary.
+        const voice = this.currentVoice(room.channel.guild.id);
+        const chunks = spokenChunks(text, voice);
         if (!chunks.length) {
           report(room, speaker, '読み上げられる内容がありません。');
           return false;
         }
+        const tts = voice && this.speech.forVoice ? this.speech.forVoice(voice) : this.speech;
         for (const chunk of chunks) {
           if (signal.aborted || !present(room.channel, userId)) return false;
           stage = '音声合成';
           report(room, speaker, '返事の音声を合成中です。');
-          const audio = await this.speech.synthesize(chunk, signal);
+          const audio = await tts.synthesize(chunk, signal);
           if (signal.aborted || !present(room.channel, userId)) return false;
           stage = '再生';
           if (!room.channel.speakable) {

@@ -27,6 +27,44 @@ for (const voice of ['voice1', 'voice2', 'voice3']) {
   });
 }
 
+test('selecting another voice preserves the API key and keeps the default and other voices independent', async t => {
+  const requests: Request[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    requests.push(new Request(url, options));
+    return pcm([1, 0]);
+  });
+  const env: NodeJS.ProcessEnv = { VOICE_API_BASE_URL: base, VOICE_API_VOICE: 'voice1', VOICE_API_KEY: 'test-key' };
+  const speech = createSpeech(env);
+  t.after(() => speech.close());
+  delete env.VOICE_API_KEY;
+  const preset = speech.forVoice!('voice2');
+  const designed = speech.forVoice!('custom');
+  assert.equal(speech.forVoice!('voice2'), preset);
+  assert.equal(speech.remoteVoice, 'voice1');
+  await Promise.all([preset, designed, speech].map(source => source.synthesize('こんにちは。', signal)));
+  assert.ok(requests.every(request => request.headers.get('Authorization') === 'Bearer test-key'));
+  const bodies = await Promise.all(requests.map(request => request.json())) as Record<string, string>[];
+  assert.deepEqual(bodies.map(({ voice, model, instruction }) => [voice, model, !!instruction]), [
+    ['voice2', 'qwen3-tts-1.7b-base', false],
+    ['custom', 'qwen3-tts-1.7b-voicedesign', true],
+    ['voice1', 'qwen3-tts-1.7b-base', false],
+  ]);
+});
+
+test('a missing custom description leaves presets usable and closing cancels every voice', async t => {
+  t.mock.method(globalThis, 'fetch', (_url: string, options: RequestInit) => new Promise<Response>((_, reject) => {
+    const pending = options.signal!;
+    pending.addEventListener('abort', () => reject(pending.reason), { once: true });
+  }));
+  const speech = createSpeech({ VOICE_API_BASE_URL: base, VOICE_API_VOICE: 'voice1' }, '/no-voice-files');
+  assert.throws(() => speech.forVoice!('custom'), { code: 'ENOENT' });
+  const first = speech.synthesize('こんにちは。', signal);
+  const second = speech.forVoice!('voice3').synthesize('こんばんは。', signal);
+  speech.close();
+  await Promise.all([first, second].map(call => assert.rejects(call, { name: 'AbortError' })));
+  assert.equal(createSpeech({}).forVoice, undefined);
+});
+
 test('remote TTS sends only VoiceDesign parameters and converts mono PCM into interpolated stereo frames', async () => {
   const calls: Request[] = [];
   const remote = new RemoteTTS(base, 'test-key', custom, async (url, options) => {

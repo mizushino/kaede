@@ -1,4 +1,5 @@
 import { ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
+import { apiVoice } from '../../core/config.js';
 import { canManageChannel } from '../../security/admin.js';
 import type { Commands } from './types.js';
 
@@ -8,7 +9,10 @@ export const command = new SlashCommandBuilder()
   .setContexts(InteractionContextType.Guild)
   .addSubcommand(sub => sub.setName('join').setDescription('文字起こし・AI送信・履歴の保存・チャットと同じツールの利用と返信・GROWTH有効時の学習に同意して参加'))
   .addSubcommand(sub => sub.setName('leave').setDescription('自分の音声認識を終了。履歴は継続し、最後の一人ならBotも退出'))
-  .addSubcommand(sub => sub.setName('status').setDescription('今いる通話での音声認識と応答の状態を確認'))
+  .addSubcommand(sub => sub.setName('status').setDescription('読み上げの声と通話での音声認識・応答の状態を確認'))
+  .addSubcommand(sub => sub.setName('set').setDescription('管理者がこのサーバーの読み上げの声を変更（外部音声合成 API 専用）')
+    .addStringOption(o => o.setName('voice').setDescription('登録音声または custom（VoiceDesign）').setRequired(true)
+      .addChoices(...apiVoice.options.map(value => ({ name: value, value })))))
   .addSubcommand(sub => sub.setName('history').setDescription('このボイスチャンネルでの自分の会話履歴と振り返り状況を本人だけに表示')
     .addIntegerOption(o => o.setName('page').setDescription('新しい順のページ番号').setMinValue(1)))
   .addSubcommand(sub => sub.setName('stop').setDescription('管理者がこのサーバーの通話を終了'));
@@ -59,19 +63,27 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     else await reply(historyPage(ctx.voiceHistory(target.id, id), i.options.getInteger('page') ?? 1));
   } else if (sub === 'leave') {
     await reply(voice.leave(guild.id, id) ? 'あなたの音声認識を終了しました。' : 'あなたの音声認識はオフです。');
-  } else if (sub === 'stop') {
+  } else if (sub === 'status') {
+    const current = voice.currentVoice(guild.id);
+    const source = current ? `\`${current}\`` : 'ローカル合成';
+    const summary = `このサーバーの読み上げは ${source} です。`;
+    await reply(channel?.type === ChannelType.GuildVoice ? summary + '\n' + voice.status(channel, id) : summary);
+  } else if (sub === 'stop' || sub === 'set') {
     if (!canManageChannel(id, !!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild))) {
       await reply('Bot 管理者の権限が必要です。未設定の場合はサーバー管理権限が必要です。');
       return;
     }
-    voice.stop(guild.id);
-    await reply('このサーバーの通話を終了しました。');
+    if (sub === 'set') {
+      const selected = apiVoice.safeParse(i.options.getString('voice', true));
+      await reply(selected.success ? voice.setVoice(guild.id, selected.data) : '候補から声を選んでください。');
+    } else {
+      voice.stop(guild.id);
+      await reply('このサーバーの通話を終了しました。');
+    }
   } else if (channel?.type !== ChannelType.GuildVoice) {
     await reply('先に通常のボイスチャンネルに参加してください。');
   } else if (sub === 'join') {
     const [, result] = await Promise.all([i.deferReply({ flags: MessageFlags.Ephemeral }), voice.join(channel, id)]);
     await i.editReply(result);
-  } else {
-    await reply(voice.status(channel, id));
   }
 }
