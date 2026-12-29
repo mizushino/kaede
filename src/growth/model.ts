@@ -13,6 +13,11 @@ export type Evidence = z.infer<typeof metricsSchema>;
 
 // Retrying the same payload cannot help. Reflection can split the observations.
 export class InputTooLarge extends PermanentFailure {}
+export class InvalidModelResponse extends Error {
+  constructor(readonly reason: 'json' | 'proposal' | 'source' | 'goal' | 'lesson' | 'triggers' | 'steps') {
+    super(reason === 'source' ? 'Unknown experience' : 'Growth inference failed');
+  }
+}
 
 export function usesAiReflection(env: NodeJS.ProcessEnv) {
   return (env.GROWTH_REFLECT_WITH_AI?.trim() || '1') === '1';
@@ -38,15 +43,30 @@ export function growthAiOrigin(env: NodeJS.ProcessEnv): string | undefined {
 }
 
 export async function askModel(env: NodeJS.ProcessEnv, instructions: string, data: unknown): Promise<unknown> {
+  return askValidatedModel(env, instructions, data, value => value);
+}
+
+// Validate within the same retry budget as transport and JSON parsing. Never
+// send the rejected draft, validation errors or provider diagnostics back.
+export async function askValidatedModel<T>(
+  env: NodeJS.ProcessEnv, instructions: string, data: unknown, validate: (value: unknown) => T,
+): Promise<T> {
   const prompt = JSON.stringify(data);
+  let correction = '';
   return retry(async () => {
-    const meter = startMeter(env, Buffer.byteLength(instructions) + Buffer.byteLength(prompt));
+    const system = instructions + correction;
+    const meter = startMeter(env, Buffer.byteLength(system) + Buffer.byteLength(prompt));
     try {
-      return await bounded(() => infer(env, instructions, prompt, meter));
+      const value = await bounded(() => infer(env, system, prompt, meter));
+      return validate(value);
     }
     catch (error) {
       control()?.remaining();
       if (error instanceof PermanentFailure) throw error;
+      if (error instanceof InvalidModelResponse) {
+        correction = '\nThe previous response was invalid (' + error.reason + '). Follow the required JSON format exactly.';
+        throw error;
+      }
       throw new Error('Growth inference failed');
     } finally { meter.settle(); }
   });
@@ -94,7 +114,8 @@ async function infer(env: NodeJS.ProcessEnv, instructions: string, prompt: strin
 function parseResponse(text: string) {
   const content = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(content);
-  return JSON.parse(fenced?.[1] ?? content);
+  try { return JSON.parse(fenced?.[1] ?? content); }
+  catch { throw new InvalidModelResponse('json'); }
 }
 
 // Use the same SDK/CLI login as normal conversation, but never resume a chat,

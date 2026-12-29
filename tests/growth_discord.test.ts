@@ -3,12 +3,63 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { TextChannel, type ChatInputCommandInteraction, type Client } from 'discord.js';
+import { Control } from '../src/growth/control.js';
 import type { ActiveRequest } from '../src/core/queue_state.js';
 import { DiscordBot } from '../src/discord/bot.js';
 import { sendDiscordMessage } from '../src/discord/delivery.js';
 import { handleGrowthCommand, setupGrowth } from '../src/discord/growth.js';
+
+function reflection(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-discord-reflection-'));
+  const original = process.env;
+  process.env = { ...original, CONFIG_DIR: dir, WORKSPACE_DIR: dir, GROWTH_REFLECT_WITH_AI: '1',
+    GROWTH_CHAT_URL: 'https://test.invalid', GROWTH_MODEL: 'mock', GROWTH_MAX_RETRIES: '1' };
+  t.after(() => {
+    process.env = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const gateway = Object.assign(new EventEmitter(), { user: { id: '1' } });
+  const channels = setupGrowth(gateway as unknown as Client, dir, () => {});
+  const store = channels.forChannel('2');
+  store.record('3', '1234', '天気を教えて');
+  const run = async () => {
+    let reply = '';
+    await handleGrowthCommand({
+      user: { id: '3' }, guildId: '4', channelId: '2', options: { getSubcommand: () => 'run' },
+      deferReply: async () => {}, editReply: async (text: string | { content: string }) => {
+        reply = typeof text === 'string' ? text : text.content;
+      },
+    } as unknown as ChatInputCommandInteraction, channels, () => {});
+    return reply;
+  };
+  const profile = () => JSON.parse(fs.readFileSync(path.join(dir, 'memory/1/2/3.json'), 'utf8'));
+  return { run, profile };
+}
+
+const proposal = { source: '0', goal: '予報の確認', lesson: '降水確率を確認', triggers: ['天気'], steps: ['rain'] };
+const response = (value: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
+
+test('growth run retries an invalid proposal within the metered budget and adopts only the valid result', async t => {
+  const { run, profile } = reflection(t);
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    requests.push(String(options.body));
+    return response(requests.length === 1 ? { ...proposal, descriptions: ['private draft'] } : proposal);
+  });
+  assert.match(await run(), /習得 1/);
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(requests[1], /private draft/);
+  assert.equal(profile().skills[0].source, '1234');
+  assert.equal(profile().reports.length, 1);
+  const control = new Control(process.env);
+  try {
+    for (const kind of ['calls', 'metered']) {
+      assert.equal(control.db.prepare('SELECT n FROM usage WHERE kind=?').get(kind)?.n, 2);
+    }
+  } finally { control.db.close(); }
+});
 
 test('automatic learning routes complete replies and ratings to the right user and guild channel', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-discord-'));
