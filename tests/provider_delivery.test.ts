@@ -14,6 +14,56 @@ import { CopilotAgent } from '../src/providers/copilot_agent.js';
 import { AntigravityAgent } from '../src/providers/antigravity_agent.js';
 import { GenericAcpAgent } from '../src/providers/acp_generic_agent.js';
 
+test('Copilot asks for one missing chat delivery without repeating actions or breaking voice silence', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-delivery-'));
+  const messenger = { channelId: '2', dispose() {} } as Messenger;
+  const agent = new CopilotAgent(messenger, root, 'test', {} as RequestCounter, undefined, 'chat');
+  t.after(async () => {
+    await agent.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const { config: { hooks } } = await agent['provider']['buildSessionConfig']();
+  const turn = (fields: Partial<ActiveRequest> = {}) => messenger.activeRequest = {
+    channelId: '2', requesterId: '3', model: 'test', queue: [], meter: { sent: 0, sentMessages() {} }, ...fields,
+  };
+  const context = { sessionId: 'chat', timestamp: new Date(), workingDirectory: root };
+  const stop = (stopHookActive = false, stopReason = 'end_turn') =>
+    hooks.onAgentStop!({ ...context, stopHookActive, stopReason }, context);
+  const tool = (toolName: string) => hooks.onPreToolUse!({ ...context, toolName, toolArgs: {} }, context);
+
+  assert.equal(await stop(), undefined);
+  turn();
+  assert.equal(await stop(true), undefined);
+  assert.equal(await stop(false, 'aborted'), undefined);
+  assert.equal(await tool('run_func'), undefined);
+  const reminder = await stop();
+  assert.ok(reminder && reminder.decision === 'block');
+  assert.match(reminder.reason!, /send_message.*channelId.*messageId/);
+  assert.equal(await stop(), undefined);
+  assert.equal((await tool('run_func'))?.permissionDecision, 'deny');
+  assert.equal(await tool('send_message'), undefined);
+  assert.equal((await tool('send_message'))?.permissionDecision, 'deny');
+  assert.equal(await stop(true), undefined);
+
+  // The same SDK session can serve another channel, a voice turn or a job.
+  for (const fields of [
+    { kind: 'voice' }, { kind: 'command' }, { kind: 'schedule' }, { kind: 'draft' },
+    { requesterId: undefined }, { signal: AbortSignal.abort() }, { toolStarted: true }, { toolFailed: true },
+    { questionAsked: true }, { sendFailed: true }, { partialSend: true }, { deferred: true },
+    { delivery: { count: 1, finished: Promise.withResolvers<void>() } },
+    { reacted: true }, { discordActionCompleted: true }, { voiceQueued: true },
+    { meter: { sent: 1, sentMessages() {} } },
+  ] satisfies Partial<ActiveRequest>[]) {
+    turn(fields);
+    assert.equal(await stop(), undefined);
+    assert.equal(await tool('run_func'), undefined);
+  }
+  const next = turn({ channelId: '4' });
+  assert.equal((await stop())?.decision, 'block');
+  next.deferred = true;
+  assert.equal((await tool('send_message'))?.permissionDecision, 'deny');
+});
+
 for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, GenericAcpAgent]) {
   test(Agent.name + ' checks delivery and never retries after observable effects', async t => {
     const original = process.env;

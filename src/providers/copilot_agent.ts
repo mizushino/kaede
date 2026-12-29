@@ -253,7 +253,12 @@ export class CopilotAgent extends BaseAgent {
 	}
 
 	protected buildPrompt(items: QueuedMessage[]): string {
-		return buildIncomingMessagePrompt(items, { workspaceDir: this.workspaceDir });
+		return buildIncomingMessagePrompt(items, {
+			workspaceDir: this.workspaceDir,
+			suffix: items.some(item => !item.message.kind)
+				? 'This is Discord chat. Use a tool call to deliver your reply. Plain assistant text never reaches the user.'
+				: undefined,
+		});
 	}
 
 	protected async attemptSend(items: QueuedMessage[], attempt: number): Promise<'done' | 'retry' | 'fatal'> {

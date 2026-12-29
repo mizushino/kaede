@@ -50,6 +50,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
         const { config } = await agent['provider']['buildSessionConfig']();
         system = config.systemMessage.content;
         assert.ok(system.length < 510);
+        assert.match(prompt, /Plain assistant text never reaches the user/);
         assert.equal(config.skipCustomInstructions, true);
         assert.equal(config.tools.some(tool => tool.name === 'add_schedule'), enabled);
         assert.equal(config.tools.some(tool => tool.name === 'write_func'), enabled);
@@ -78,6 +79,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
       assert.match(instructions, /text reply.*queued/);
       assert.doesNotMatch(instructions, /later messages/);
       const voice = agent['buildPrompt']([{ ...item, message: { ...message, kind: 'voice' } }]);
+      assert.doesNotMatch(voice, /Plain assistant text never reaches the user/);
       assert.match(voice, /finish silently without calling any tool/);
       assert.doesNotMatch(instructions, /finish silently/);
       assert.match(voice, /as soon as .*ready/);

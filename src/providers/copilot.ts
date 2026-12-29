@@ -1,5 +1,5 @@
 import { CopilotSession } from '@github/copilot-sdk';
-import type { ElicitationContext, ElicitationResult, MessageOptions, ResumeSessionConfig, SessionEvent, Tool } from '@github/copilot-sdk';
+import type { ElicitationContext, ElicitationResult, MessageOptions, ResumeSessionConfig, SessionEvent, SessionHooks, Tool } from '@github/copilot-sdk';
 import path from 'path';
 import type { CopilotClientManager } from '../core/client.js';
 import { copilotTurnTimeout } from '../core/config.js';
@@ -8,6 +8,7 @@ import { createTools, type ToolContext } from '../core/tools.js';
 import { createPermissionHandler, type PermissionConfig } from '../core/permissions.js';
 import { logger } from '../core/logger.js';
 import { discordInstructions } from '../core/prompt_helpers.js';
+import { hasDiscordOutcome, type ActiveRequest } from '../core/queue_state.js';
 import { asJsonObject, BaseProvider } from './provider.js';
 import type { ContextUsageInfo, ProviderContext, ProviderOptions, ReasoningEffort as BaseReasoningEffort } from './provider.js';
 
@@ -205,6 +206,37 @@ export class CopilotCodeProvider extends BaseProvider {
 		return this.disconnecting;
 	}
 
+	// A session can alternate between chat and voice. Check the active turn
+	// at stop time, and never publish the SDK's raw assistant output.
+	private deliveryHooks(): SessionHooks {
+		const { messenger } = this.context;
+		const reminders = new WeakMap<ActiveRequest, 'pending' | 'attempted'>();
+		const undelivered = (request: ActiveRequest) => !request.signal?.aborted && !request.delivery &&
+			!request.sendFailed && !request.partialSend && !hasDiscordOutcome(request);
+		return {
+			onAgentStop: ({ stopReason, stopHookActive }) => {
+				const request = messenger.activeRequest;
+				if (stopReason !== 'end_turn' || stopHookActive || !request || reminders.has(request)) return;
+				if (request.kind || request.voice || !request.requesterId) return;
+				if (request.toolStarted || request.toolFailed || request.questionAsked || !undelivered(request)) return;
+				reminders.set(request, 'pending');
+				logger.log('[Copilot] Chat turn ended without a tool call. Requesting delivery once.');
+				return {
+					decision: 'block',
+					reason: 'Your text was not delivered to Discord. Call send_message once with the original channelId and messageId and your intended reply as content. Do not repeat any other actions.',
+				};
+			},
+			onPreToolUse: ({ toolName }) => {
+				const request = messenger.activeRequest;
+				if (!request || !reminders.has(request)) return;
+				if (toolName !== 'send_message' || reminders.get(request) !== 'pending' || !undelivered(request)) {
+					return { permissionDecision: 'deny', permissionDecisionReason: 'Only one pending Discord reply may be sent.' };
+				}
+				reminders.set(request, 'attempted');
+			},
+		};
+	}
+
 	private async buildSessionConfig() {
 		const provider = copilotProviderConfig();
 		const reasoningEffort = this.context.getReasoningEffort();
@@ -275,6 +307,7 @@ export class CopilotCodeProvider extends BaseProvider {
 				return { answer, wasFreeform };
 			},
 			tools,
+			hooks: this.deliveryHooks(),
 			systemMessage: {
 				content: discordInstructions('copilot') +
 					(this.context.botUserId ? '\nYour Discord ID: ' + this.context.botUserId : ''),
