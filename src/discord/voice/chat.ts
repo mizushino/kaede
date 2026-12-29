@@ -35,6 +35,7 @@ interface Room {
   playback: Promise<boolean>;
   pending: number;
   reported: Set<string>;
+  asr: { streamed: number; offline: number; waitMs: number; maxMs: number };
   problem?: string;
 }
 
@@ -137,6 +138,7 @@ export class VoiceChat {
     // Reserve before the first await. A concurrent join must never move the bot.
     const room: Room = {
       channel, speakers: new Map([[userId, speaker]]), connected: false, queue: [], busy: false, reported: new Set(),
+      asr: { streamed: 0, offline: 0, waitMs: 0, maxMs: 0 },
       playback: Promise.resolve(true), pending: 0,
       idle: setTimeout(() => {
         if (room.busy || room.pending) room.idle.refresh();
@@ -219,6 +221,11 @@ export class VoiceChat {
     if (this.rooms.get(room.channel.guild.id) !== room) return;
     this.rooms.delete(room.channel.guild.id);
     if (room.connected) logger.log('[Voice] 通話を終了しました。');
+    const { streamed, offline, waitMs, maxMs } = room.asr;
+    if (streamed + offline) {
+      logger.log(`[Voice] ASR ストリーミング ${streamed} 件、一括 ${offline} 件。` +
+        `発話確定後の待ち時間は平均 ${Math.round(waitMs / (streamed + offline))} ms、最大 ${Math.round(maxMs)} ms。`);
+    }
     clearTimeout(room.idle);
     room.connected = false;
     room.queue.length = 0;
@@ -339,6 +346,12 @@ export class VoiceChat {
           if (!active()) continue;
           const heard = (streamed ?? await this.speech.transcribe(pcm, signal)).trim();
           if (!active()) continue;
+          // Include queueing after segmentation. Keep only call-wide totals.
+          const waitMs = performance.now() - at;
+          if (streamed === undefined) room.asr.offline++;
+          else room.asr.streamed++;
+          room.asr.waitMs += waitMs;
+          room.asr.maxMs = Math.max(room.asr.maxMs, waitMs);
           if (!heard) {
             report(room, speaker, '音声は届きましたが、言葉を聞き取れませんでした。');
             continue;

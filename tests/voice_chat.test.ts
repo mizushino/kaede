@@ -10,6 +10,7 @@ import {
   type ChatInputCommandInteraction, type Client, VoiceChannel,
 } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
+import { logger } from '../src/core/logger.js';
 import { definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
 import { VoiceChat } from '../src/discord/voice/chat.js';
@@ -431,6 +432,7 @@ function recognition(t: TestContext, result: string | undefined | Promise<string
 
 test('only participants start ASR, queued streams finish once and only unavailable results use full PCM', async t => {
   const f = fixture(t);
+  const log = t.mock.method(logger, 'log', () => {});
   const pending = Promise.withResolvers<string>();
   const streams = [recognition(t, pending.promise), recognition(t, ''), recognition(t, undefined)];
   let next = 0;
@@ -451,6 +453,10 @@ test('only participants start ASR, queued streams finish once and only unavailab
   assert.deepEqual(streams.map(s => s.finish.mock.callCount()), [1, 1, 1]);
   assert.deepEqual(offline.mock.calls.map(c => c.arguments[0].toString()), ['音声全体']);
   assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['確定', '音声全体']);
+  await f.command('leave');
+  const summary = log.mock.calls.map(c => c.arguments.join(' ')).filter(line => line.startsWith('[Voice] ASR'));
+  assert.equal(summary.length, 1);
+  assert.match(summary[0], /^\[Voice\] ASR ストリーミング 2 件、一括 1 件。発話確定後の待ち時間は平均 \d+ ms、最大 \d+ ms。$/);
 });
 
 test('queue overflow cancels the discarded stream and rejoining cannot revive an old ASR result', async t => {
