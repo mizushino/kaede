@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { beginDelivery, type ActiveRequest } from './queue_state.js';
 
 export const reactionFunctionGuide =
-  'For Discord reactions only, set discord: "add_reaction" or "remove_reaction" on the tool and return {channelId, messageId, emoji} from its handler. The bot authenticates for the current channel. No fetch or token needed.';
+  'For reactions in the current channel set discord: "add_reaction" or "remove_reaction" on the tool and return {channelId, messageId, emoji}.';
 
 const id = z.string().regex(/^[1-9]\d{0,19}$/);
 const reactionSchema = z.strictObject({

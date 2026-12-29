@@ -60,6 +60,7 @@ for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, Ge
     await run(() => {}, false);
     await run(request => { request.meter.sentMessages(); disconnected(); }, true);
     await run(request => { request.reacted = true; disconnected(); }, true);
+    await run(request => { request.discordActionCompleted = true; disconnected(); }, true);
     await run(request => { request.reacted = request.sendFailed = true; }, false);
     await run(request => { request.deferred = true; disconnected(); }, true);
     await run(request => { request.questionAsked = true; }, true);

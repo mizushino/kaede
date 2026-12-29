@@ -1,4 +1,4 @@
-import { sameConversation, type ActiveRequest } from '../core/queue_state.js';
+import { hasDiscordOutcome, sameConversation, type ActiveRequest } from '../core/queue_state.js';
 import type { Agent } from '../core/bot.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { IncomingMessage, QueuedMessage } from '../core/messages.js';
@@ -173,6 +173,7 @@ export abstract class BaseAgent implements Agent {
       const request: ActiveRequest = {
         ...turn, queue: this.queue, meter: this.counter.startRequest(this.logTag(), received), signal: controller.signal,
         react: (action, target) => this.messenger.react(action, target, controller.signal),
+        discordApi: operation => this.messenger.discordApi(operation, turn.requesterId, controller.signal),
         // A single tool call in a merged batch cannot be attributed to every question.
         functionResult: items.length === 1 ? items[0].message.growth?.functionResult : undefined,
       };
@@ -190,8 +191,7 @@ export abstract class BaseAgent implements Agent {
             return false;
           }
         }
-        if (!request.partialSend && !request.sendFailed &&
-            (request.deferred || request.meter.sent || request.reacted || request.questionAsked)) return true;
+        if (!request.partialSend && !request.sendFailed && (hasDiscordOutcome(request) || request.questionAsked)) return true;
         // A completed AI turn is not a Discord receipt. Replaying it can repeat side effects.
         if (outcome === 'done' || request.toolStarted || request.sendFailed || attempt === this.maxRetries) {
           await this.messenger.sendError(request.partialSend

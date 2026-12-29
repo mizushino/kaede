@@ -19,7 +19,7 @@ interface LocalTool {
   name: string;
   description: string;
   parameters: unknown;
-  discord?: 'add_reaction' | 'remove_reaction';
+  discord?: 'add_reaction' | 'remove_reaction' | 'edit_message' | 'api';
   handler: (args: unknown) => unknown;
 }
 

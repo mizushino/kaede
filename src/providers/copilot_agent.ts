@@ -6,6 +6,7 @@ import type { Messenger } from '../core/messenger.js';
 import { loadPermissionConfig } from '../core/permissions.js';
 import { logger } from '../core/logger.js';
 import { buildIncomingMessagePrompt } from '../core/prompt_helpers.js';
+import { hasDiscordOutcome } from '../core/queue_state.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { BaseAgent, type ModelListing } from './base_agent.js';
@@ -270,7 +271,7 @@ export class CopilotAgent extends BaseAgent {
 			const msg = (err as Error).message || '';
 			const request = this.request!;
 			if (request.signal?.aborted) return 'fatal';
-			if (request.delivery || request.meter.sent || request.reacted || request.deferred || request.sendFailed) return 'done';
+			if (request.delivery || hasDiscordOutcome(request) || request.sendFailed) return 'done';
 			logger.log(`[${this.activeModel}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 			if (request.toolStarted || request.questionAsked) {
 				await this.messenger.sendError('処理が中断されました。操作の重複を避けるため再実行していません。');

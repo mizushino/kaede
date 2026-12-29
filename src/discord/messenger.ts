@@ -2,6 +2,8 @@ import { askDiscordQuestion } from './questions.js';
 import { Client, ActivityType, Routes, TextChannel, ThreadChannel } from 'discord.js';
 import { sendDiscordMessage } from './delivery.js';
 import { getDiscordHistory } from './history.js';
+import { requestDiscordApi } from './api.js';
+import type { DiscordApiRequest } from '../core/discord_api.js';
 import { Messenger } from '../core/messenger.js';
 import type { MessageInfo, ChannelInfo } from '../core/messenger.js';
 import type { Reaction, ReactionAction } from '../core/reactions.js';
@@ -24,6 +26,10 @@ export class DiscordMessenger extends Messenger {
     const route = Routes.channelMessageOwnReaction(channelId, messageId, encodeURIComponent(emoji));
     if (action === 'add_reaction') await this.client.rest.put(route, { signal });
     else await this.client.rest.delete(route, { signal });
+  }
+
+  discordApi(operation: DiscordApiRequest, requesterId: string | undefined, signal: AbortSignal) {
+    return requestDiscordApi(this.client, operation, requesterId, signal);
   }
 
   async getMessages(channelId: string, limit: number): Promise<MessageInfo[]> {

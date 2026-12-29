@@ -1,5 +1,6 @@
 import type { Client } from 'discord.js';
 import { z } from 'zod';
+import { DiscordApiError } from '../core/discord_api.js';
 import type { FunctionService } from '../core/function_service.js';
 import { getDiscordToolContracts } from '../core/tool_contract.js';
 import { activeRequest } from '../core/queue_state.js';
@@ -40,7 +41,15 @@ export function createTools(discord: Client, scheduler: Scheduler | undefined, f
       case 'list_schedules': return text({ schedules: schedules().list() });
       case 'remove_schedule':
         return text(schedules().remove(ScheduleIdSchema.parse(args).id) ? { success: true } : { error: 'Schedule not found' });
-      default: return text(await functions.invoke(name, args, request));
+      default:
+        try {
+          return text(await functions.invoke(name, args, request));
+        } catch (error) {
+          if (error instanceof DiscordApiError) {
+            return { ...text({ error: error.message }), isError: true };
+          }
+          throw error;
+        }
     }
   };
 }

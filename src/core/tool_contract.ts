@@ -1,5 +1,5 @@
 import { filterEnabledTools } from './tool_features.js';
-import { reactionFunctionGuide } from './reactions.js';
+import { discordFunctionGuide } from './discord_api.js';
 
 type JsonSchema = {
   type: 'object';
@@ -112,7 +112,7 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'write_func',
-    description: 'Write a standalone ESM .ts/.js/.mjs file exporting name, description and createTools() returning tools with name, description, parameters (Zod or JSON schema) and handler. No credentials, bot context or file access. Invoke with run_func. ' + reactionFunctionGuide,
+    description: 'Write a standalone ESM .ts/.js/.mjs file exporting name, description and createTools() returning tools with name, description, parameters (Zod or JSON schema) and handler. No credentials, bot context or file access. Invoke with run_func. ' + discordFunctionGuide,
     inputSchema: {
       type: 'object',
       properties: {

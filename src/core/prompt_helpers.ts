@@ -39,7 +39,7 @@ export function buildIncomingMessagePrompt(items: QueuedMessage[], options: Inco
     JSON.stringify(data),
     options.workspaceDir && chatInstructions(options.workspaceDir),
     options.workspaceDir && areFunctionManagementToolsEnabled() &&
-      'Reuse workspace functions. Create missing skills as needed by writing and running a function. If only a reaction is requested, stop after it succeeds.',
+      'Reuse workspace functions. Create missing skills as needed. Only perform requested actions. If only a reaction is requested, stop after it succeeds.',
     items.some(item => item.message.kind === 'draft') && (items.every(item => item.message.kind === 'draft')
       ? 'Reconsider unsent drafts for the original request. The follow-up was unavailable. Reply using the original replyTo if present. Never repeat earlier actions.'
       : 'Reconsider unsent drafts in light of the new messages before replying.'),

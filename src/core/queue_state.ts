@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { RequestCounter } from './counter.js';
 import type { FunctionResult, QueuedMessage } from './messages.js';
 import type { ReactionHandler } from './reactions.js';
+import type { DiscordApiRequest, DiscordApiResponse } from './discord_api.js';
 
 export type Reply = { channelId: string; content?: string; messageId?: string; imagePath?: string };
 
@@ -10,6 +11,8 @@ export interface ActiveRequest {
   functionResult?: FunctionResult;
   react?: ReactionHandler;
   reacted?: boolean;
+  discordApi?: (operation: DiscordApiRequest) => Promise<DiscordApiResponse>;
+  discordActionCompleted?: boolean;
   deferred?: boolean;
   questionAsked?: boolean;
   toolStarted?: boolean;
@@ -25,7 +28,11 @@ export interface ActiveRequest {
   meter: ReturnType<RequestCounter['startRequest']>;
 }
 
-// A provider can disconnect before Discord acknowledges a message or a reaction.
+export function hasDiscordOutcome(request: ActiveRequest) {
+  return !!(request.meter.sent || request.reacted || request.discordActionCompleted || request.deferred);
+}
+
+// A provider can disconnect before Discord acknowledges a write.
 export function beginDelivery(request?: ActiveRequest) {
   if (!request) return () => {};
   const pending = request.delivery ??= { count: 0, finished: Promise.withResolvers<void>() };

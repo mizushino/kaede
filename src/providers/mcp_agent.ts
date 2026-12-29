@@ -3,7 +3,7 @@ import type { Messenger } from '../core/messenger.js';
 import type { QueuedMessage } from '../core/messages.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
-import { bindMcpQueue } from '../core/queue_state.js';
+import { bindMcpQueue, hasDiscordOutcome } from '../core/queue_state.js';
 import { buildIncomingMessagePrompt, discordInstructions } from '../core/prompt_helpers.js';
 import { BaseProvider } from './provider.js';
 import { BaseAgent } from './base_agent.js';
@@ -87,7 +87,7 @@ export class McpAgent extends BaseAgent {
     } catch (err) {
       const request = this.request!;
       if (request.signal?.aborted) return 'fatal';
-      if (request.delivery || request.meter.sent || request.reacted || request.deferred || request.sendFailed) return 'done';
+      if (request.delivery || hasDiscordOutcome(request) || request.sendFailed) return 'done';
       const msg = (err as Error).message || '';
       logger.log(`[${tag}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 

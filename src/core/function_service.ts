@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { describeFunction, MAX_FUNCTION_BYTES, runIsolatedFunction } from '../security/function_runner.js';
 import { growthEnabled } from './config.js';
 import type { ActiveRequest } from './queue_state.js';
-import { changeReaction } from './reactions.js';
+import { runDiscordOperation } from './discord_api.js';
 import { areFunctionManagementToolsEnabled } from './tool_features.js';
 import { storageRoot, workspacePath } from './workspace_paths.js';
 
@@ -113,7 +113,7 @@ export class FunctionService {
     try {
       // Only the selected source and arguments cross the process boundary.
       const result = await runIsolatedFunction({ source, typescript: filename.endsWith('.ts'), tool, args },
-        undefined, (action, target) => changeReaction(request, action, target));
+        undefined, (action, target) => runDiscordOperation(request, action, target));
       failed = false;
       return result;
     } finally {

@@ -1,6 +1,7 @@
 import { logger } from './logger.js';
 import type { ActiveRequest } from './queue_state.js';
 import type { Reaction, ReactionAction } from './reactions.js';
+import type { DiscordApiRequest, DiscordApiResponse } from './discord_api.js';
 
 interface MessageIdentity {
   channelId: string;
@@ -71,6 +72,7 @@ export abstract class Messenger {
 
   abstract sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string): Promise<SendMessageResult>;
   abstract react(action: ReactionAction, target: Reaction, signal: AbortSignal): Promise<void>;
+  abstract discordApi(operation: DiscordApiRequest, requesterId: string | undefined, signal: AbortSignal): Promise<DiscordApiResponse>;
   abstract getMessages(channelId: string, limit: number): Promise<MessageInfo[]>;
   abstract getChannels(serverId: string): Promise<ChannelInfo[]>;
   abstract sendError(message: string): Promise<void>;
