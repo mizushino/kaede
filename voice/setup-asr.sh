@@ -12,7 +12,7 @@ download "https://codeload.github.com/third-intelligence/Haas-ASR/tar.gz/$revisi
 tar -xzf Haas-ASR.tar.gz -C Haas-ASR --strip-components=1 \
   "Haas-ASR-$revision"/{LICENSE,ondevice/common,ondevice/onnx}
 
-# Offline utterances use the native decoder and do not need streaming or speaker enrollment graphs.
+# Offline and streaming encoders share the INT8 weights and native decoder.
 cd Haas-ja-v1.5-int8
 revision=c456bae7792f550169e40c6141ce311f112795c7
 model=https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/$revision/Haas-ja-v1.5-int8
@@ -22,4 +22,6 @@ download "$model/mel_filterbank.f32" mel_filterbank.f32 eb5cf9eb93b8038062ebc849
 download "$model/vocab.json" vocab.json 156c91933e9297a962ace483cf6a82af744e973c68ed6087b9b283ea0ed5c0d0
 download "$model/decoder.bin" decoder.bin 204b6001f3b2e7b7bd0e1092f74b2ce65eac72ba6fb7016ea93a9c59aa74a02a
 download "$model/encoder.onnx" encoder.onnx b273cdd8d185dfcac1814fde5bf7065af3f0f98fd699ddc6eb796c31fbbd80a1
+download "$model/encoder_stream.onnx" encoder_stream.onnx c76fd66c482db3a0b612392afd820ec56e1ce2657628872b518f3244cb2850ac
+download "$model/encoder_stream_fast.onnx" encoder_stream_fast.onnx 139f3e70d413c17cc99a3b0c088ba4cb3c14f0c18a03145a770a27677938db97
 download "$model/encoder_weights.bin" encoder_weights.bin 5bdc29727071800d5164282b04024703d8bda5e4eeae5b8d5db9a57f3fc9072d

@@ -5,6 +5,7 @@ import {
 } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
 import OpusScript from 'opusscript';
+import type { Recognition } from './speech.js';
 
 export interface VoiceTransport {
   ready(signal: AbortSignal): Promise<void>;
@@ -21,13 +22,17 @@ interface Hooks {
   participants(): Iterable<string>;
   volume?(): number;
   input?(userId: string, state: VoiceInput): void;
-  utterance(userId: string, pcm: Buffer): void;
+  startRecognition?(userId: string): Recognition | undefined;
+  utterance(userId: string, pcm: Buffer, recognition?: Recognition): void;
   disconnected(): void;
   error(): void;
 }
 
 const SILENCE_MS = 400;
+const PREVIEW_MS = 120;
 const INPUT_BYTES_PER_MS = 16 * 2; // 16 kHz mono PCM16
+const MIN_VOICE_BYTES = 100 * INPUT_BYTES_PER_MS;
+const BATCH_BYTES = 160 * INPUT_BYTES_PER_MS;
 const PREROLL_BYTES = 200 * INPUT_BYTES_PER_MS;
 const MIN_RMS = 8; // About -72 dBFS. Haas can still recognize speech near this level.
 const MAX_TURN_BYTES = 20_000 * INPUT_BYTES_PER_MS;
@@ -62,16 +67,41 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
   const frames: Buffer[] = [];
   let bytes = 0, voiced = 0, quiet = 0, peakRms = 0;
   let segmented = false, switched = false;
+  let recognition: Recognition | undefined;
+  let sent = 0, sentBytes = 0, previewed = false;
+  let gap: NodeJS.Timeout | undefined;
+  function send(preview = false) {
+    if (!recognition || previewed) return;
+    if (bytes > sentBytes || preview) {
+      recognition.push(Buffer.concat(frames.slice(sent), bytes - sentBytes), preview);
+      sent = frames.length;
+      sentBytes = bytes;
+      previewed = preview;
+    }
+  }
+  // Compute a possible ending during the silence wait. More voice invalidates
+  // that ending and the next push includes all intervening quiet frames.
+  function preview() {
+    if (!stream.destroyed && hooks.allowed(userId)) send(true);
+  }
   function flush() {
     if (!voiced) return;
+    clearTimeout(gap);
+    gap = undefined;
     segmented = true;
     if (hooks.allowed(userId)) {
-      if (voiced >= 100 * INPUT_BYTES_PER_MS) {
-        hooks.utterance(userId, Buffer.concat(frames, bytes));
+      if (voiced >= MIN_VOICE_BYTES) {
+        send();
+        hooks.utterance(userId, Buffer.concat(frames, bytes), recognition);
+        recognition = undefined; // The queue owns this stream now.
       } else {
         hooks.input?.(userId, 'quiet');
       }
     }
+    recognition?.cancel();
+    recognition = undefined;
+    sent = sentBytes = 0;
+    previewed = false;
     frames.length = 0;
     bytes = voiced = quiet = peakRms = 0;
   }
@@ -88,6 +118,8 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
   }, SILENCE_MS);
   stream.once('close', () => {
     clearTimeout(idle);
+    clearTimeout(gap);
+    recognition?.cancel();
     decoder.delete();
   });
   stream.on('data', (packet: Buffer) => {
@@ -116,14 +148,25 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     // Keep the gate low on quiet microphones, but let ordinary background
     // noise count as silence after a louder voice. Preserve soft consonants.
     if (rms > Math.max(MIN_RMS, Math.min(100, peakRms * 0.05))) {
+      const before = voiced;
       voiced += frame.length;
+      if (before < MIN_VOICE_BYTES && voiced >= MIN_VOICE_BYTES) {
+        recognition = hooks.startRecognition?.(userId);
+      }
       quiet = 0;
+      previewed = false;
     } else if (voiced) {
       quiet += frame.length;
     }
     frames.push(frame);
     bytes += frame.length;
     while (!voiced && bytes > PREROLL_BYTES) bytes -= frames.shift()!.length;
+    if (recognition && !previewed) {
+      if (quiet >= PREVIEW_MS * INPUT_BYTES_PER_MS) send(true);
+      else if (bytes - sentBytes >= BATCH_BYTES) send();
+      if (!gap) gap = setTimeout(preview, PREVIEW_MS);
+      else if (!quiet) gap.refresh();
+    }
     if (bytes === MAX_TURN_BYTES || quiet >= SILENCE_MS * INPUT_BYTES_PER_MS) flush();
   });
 }

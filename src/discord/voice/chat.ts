@@ -7,7 +7,7 @@ import { consumeVoiceAnswer } from '../questions.js';
 import { irodoriChunks } from './irodori.js';
 import { GuildOverrides, volumePercent } from './settings.js';
 import { spokenChunks } from './spoken.js';
-import { createSpeech, type Speech } from './speech.js';
+import { createSpeech, type Recognition, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
 
 type VoiceMessage = IncomingMessage & { kind: 'voice'; requesterId: string; voice: VoiceTurn };
@@ -23,7 +23,7 @@ const inputStatus: Record<VoiceInput, string> = {
   quiet: '音声が小さいか短すぎました。もう少し長く話してみてください。',
 };
 type Speaker = { controller: AbortController; status: string };
-type Clip = { userId: string; pcm: Buffer; at: number };
+type Clip = { userId: string; pcm: Buffer; at: number; recognition?: Recognition };
 interface Room {
   channel: VoiceChannel;
   speakers: Map<string, Speaker>;
@@ -159,7 +159,13 @@ export class VoiceChat {
           const current = room.speakers.get(id);
           if (current) report(room, current, inputStatus[state]);
         },
-        utterance: (id, pcm) => this.enqueue(room, id, pcm),
+        startRecognition: id => {
+          const current = room.speakers.get(id);
+          if (room.connected && current && present(channel, id)) {
+            return this.speech.startRecognition?.(current.controller.signal);
+          }
+        },
+        utterance: (id, pcm, recognition) => this.enqueue(room, id, pcm, recognition),
         disconnected: () => this.end(room),
         error: () => this.problem(room, '音声の接続または変換'),
       });
@@ -235,11 +241,14 @@ export class VoiceChat {
     logger.warn('[Voice] ' + room.problem);
   }
 
-  private enqueue(room: Room, userId: string, pcm: Buffer) {
-    if (!room.connected || !room.speakers.has(userId) || !present(room.channel, userId)) return;
+  private enqueue(room: Room, userId: string, pcm: Buffer, recognition?: Recognition) {
+    if (!room.connected || !room.speakers.has(userId) || !present(room.channel, userId)) {
+      recognition?.cancel();
+      return;
+    }
     room.idle.refresh();
-    if (room.queue.length >= 3) room.queue.shift();
-    room.queue.push({ userId, pcm, at: performance.now() });
+    if (room.queue.length >= 3) room.queue.shift()?.recognition?.cancel();
+    room.queue.push({ userId, pcm, at: performance.now(), recognition });
     if (!room.busy) void this.drain(room);
   }
 
@@ -315,15 +324,20 @@ export class VoiceChat {
     room.busy = true;
     try {
       while (room.queue.length) {
-        const { userId, pcm, at } = room.queue.shift()!;
+        const { userId, pcm, at, recognition } = room.queue.shift()!;
         const speaker = room.speakers.get(userId);
-        if (!speaker || performance.now() - at > 30_000) continue;
+        if (!speaker || performance.now() - at > 30_000 || !present(room.channel, userId)) {
+          recognition?.cancel();
+          continue;
+        }
         const { signal } = speaker.controller;
         const active = () => !signal.aborted && present(room.channel, userId);
         if (!active()) continue;
         try {
           report(room, speaker, '音声を認識中です。');
-          const heard = (await this.speech.transcribe(pcm, signal)).trim();
+          const streamed = await recognition?.finish();
+          if (!active()) continue;
+          const heard = (streamed ?? await this.speech.transcribe(pcm, signal)).trim();
           if (!active()) continue;
           if (!heard) {
             report(room, speaker, '音声は届きましたが、言葉を聞き取れませんでした。');

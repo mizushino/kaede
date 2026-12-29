@@ -20,16 +20,41 @@ def stereo_pcm(samples):
     return (np.clip(up, -1, 1) * 32767).astype("<i2").repeat(2).tobytes()
 
 
+def decode_pcm(data, *, allow_empty=False):
+    from asr import MAX_PCM_BYTES
+
+    if not isinstance(data, str) or len(data) > ((MAX_PCM_BYTES + 2) // 3) * 4:
+        raise ValueError("Invalid audio")
+    pcm = base64.b64decode(data, validate=True)
+    if (not allow_empty and not pcm) or len(pcm) > MAX_PCM_BYTES or len(pcm) % 2:
+        raise ValueError("Invalid audio")
+    return pcm
+
+
 def respond(request, asr, tts):
     op = request["op"]
     if op == "ready":
         return "ready"
+    if op == "asr_stream_ready":
+        return "ready" if asr.stream_ready() else "unavailable"
+    if op in ("asr_push", "asr_preview", "asr_finish", "asr_cancel"):
+        key = request["id"]
+        if not isinstance(key, str) or not 0 < len(key) <= 64:
+            raise ValueError("Invalid stream ID")
+        if op == "asr_cancel":
+            asr.cancel(key)
+            return "ok"
+        final = op == "asr_finish"
+        try:
+            pcm = decode_pcm(request["data"], allow_empty=op != "asr_push")
+        except Exception:
+            asr.cancel(key)
+            raise
+        result = asr.stream(key, pcm, final, preview=op == "asr_preview")
+        return result[:1000] if final else "ok"
     data = request["data"]
     if op == "asr":
-        pcm = base64.b64decode(data, validate=True)
-        if not 0 < len(pcm) <= 21 * 32000 or len(pcm) % 2:
-            raise ValueError("Invalid audio")
-        return asr.transcribe(pcm).strip()[:1000]
+        return asr.transcribe(decode_pcm(data)).strip()[:1000]
     if op == "tts" and tts is not None and isinstance(data, str) and 0 < len(data) <= 100:
         return base64.b64encode(stereo_pcm(tts.synthesize(data))).decode("ascii")
     raise ValueError("Invalid request")

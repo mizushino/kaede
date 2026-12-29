@@ -14,7 +14,16 @@ try {
   await speech.ready(signal);
   if (asrOnly) {
     if (await speech.transcribe(Buffer.alloc(32_000), signal) !== '') throw new Error('無音を誤認識しました。');
-    console.log('Haas-ja-v1.5 の起動と無音入力を確認しました。');
+    const stream = speech.startRecognition?.(signal);
+    if (stream) {
+      stream.push(Buffer.alloc(32_000));
+      stream.push(Buffer.alloc(32_000));
+      stream.push(Buffer.alloc(0), true);
+      if (await stream.finish() !== '') throw new Error('ストリーミングで無音を処理できませんでした。');
+      console.log('Haas-ja-v1.5 の一括認識とストリーミング認識で無音入力を確認しました。');
+    } else {
+      console.warn('一括認識で無音入力を確認しました。ストリーミングは利用できません。');
+    }
   } else {
     await checkSpeech();
   }

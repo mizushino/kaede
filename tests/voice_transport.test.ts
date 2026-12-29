@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import { getVoiceConnection, NetworkingStatusCode, VoiceConnectionStatus, type Networking } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
 import OpusScript from 'opusscript';
+import type { Recognition } from '../src/discord/voice/speech.js';
 import { connectVoice } from '../src/discord/voice/transport.js';
 
 const pcm = Buffer.alloc(960 * 4);
@@ -19,8 +20,8 @@ encoder.delete();
 const silence = Buffer.from([0xf8, 0xff, 0xfe]);
 
 // Use the actual library for the receiver, Opus streams, and player, but no Discord gateway or UDP.
-function fixture(t: TestContext, volume?: () => number) {
-  const outgoing: Buffer[] = [], incoming: [string, Buffer][] = [];
+function fixture(t: TestContext, volume?: () => number, startRecognition?: (id: string) => Recognition) {
+  const outgoing: Buffer[] = [], incoming: [string, Buffer, Recognition?][] = [];
   const sendPacket = t.mock.fn(), input = t.mock.fn();
   const blocked = new Set(['bot']);
   const disconnected = t.mock.fn(), error = t.mock.fn();
@@ -29,8 +30,8 @@ function fixture(t: TestContext, volume?: () => number) {
   } as unknown as VoiceChannel;
   const voice = connectVoice(channel, {
     participants: () => ['speaker', 'other', 'bot'],
-    input, volume,
-    allowed: id => !blocked.has(id), utterance: (id, samples) => incoming.push([id, samples]), disconnected, error,
+    input, volume, startRecognition, disconnected, error,
+    allowed: id => !blocked.has(id), utterance: (id, samples, stream) => incoming.push([id, samples, stream]),
   });
   t.after(() => voice.destroy());
   const connection = getVoiceConnection('guild')!;
@@ -160,6 +161,103 @@ test('voice decodes per speaker into 16 kHz mono, segments on inactivity and dro
   assert.equal(samples.length, 13 * 320 * 2);
   assert.ok(samples.some(byte => byte !== 0));
   assert.equal(connection.receiver.subscriptions.size, 0);
+});
+
+function recognition(t: TestContext) {
+  const chunks: Buffer[] = [], previews: number[] = [];
+  const audio = () => Buffer.concat(chunks);
+  return {
+    audio, previews, cancel: t.mock.fn(), finish: t.mock.fn(async () => ''),
+    push(data: Buffer, preview?: boolean) {
+      chunks.push(data);
+      if (preview) previews.push(audio().length / 640); // Number of 20 ms mono frames.
+    },
+  };
+}
+
+test('streaming ASR keeps 200 ms of pre-roll and previews a packet gap before committing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stream = recognition(t), open = t.mock.fn(() => stream);
+  const { online, start, incoming } = fixture(t, undefined, open);
+  online();
+  const user = start('speaker')!;
+  await setImmediate();
+  for (let n = 0; n < 15; n++) user.push(silence);
+  for (let n = 0; n < 4; n++) user.push(tone);
+  assert.equal(open.mock.callCount(), 0);
+  user.push(tone);
+  assert.deepEqual(open.mock.calls[0].arguments, ['speaker']);
+  assert.equal(stream.audio().length, 15 * 640);
+  user.push(tone);
+  t.mock.timers.tick(119);
+  assert.deepEqual(stream.previews, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(stream.previews, [16]);
+  t.mock.timers.tick(279);
+  assert.equal(incoming.length, 0);
+  assert.equal(stream.finish.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.equal(incoming.length, 1);
+  assert.equal(incoming[0][2], stream);
+  assert.deepEqual(stream.audio(), incoming[0][1]);
+  assert.equal(stream.cancel.mock.callCount(), 0);
+});
+
+test('voice segments after 400 ms of decoded silence and keeps shorter pauses in the same turn', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stream = recognition(t), open = t.mock.fn(() => stream);
+  const { online, start, incoming } = fixture(t, undefined, open);
+  online();
+  const user = start('speaker')!;
+  await setImmediate();
+  // Control the exact 20 ms frames without residual sound from the Opus decoder.
+  const voiced = pcm.subarray(0, 320 * 4), quiet = Buffer.alloc(320 * 4);
+  t.mock.method(OpusScript.prototype, 'decode', (packet: Buffer) => packet.equals(silence) ? quiet : voiced);
+  for (let n = 0; n < 10; n++) user.push(tone);
+  for (let n = 0; n < 5; n++) user.push(silence);
+  assert.deepEqual(stream.previews, []);
+  user.push(silence);
+  assert.deepEqual(stream.previews, [16]);
+  for (let n = 0; n < 13; n++) user.push(silence);
+  user.push(tone);
+  assert.equal(stream.audio().length, 30 * 640);
+  for (let n = 0; n < 19; n++) user.push(silence);
+  assert.equal(incoming.length, 0);
+  user.push(silence);
+  assert.equal(incoming.length, 1);
+  assert.equal(incoming[0][1].length, 50 * 320 * 2);
+  assert.equal(open.mock.callCount(), 1);
+  assert.deepEqual(stream.previews, [16, 36]);
+  // The resumed turn includes the intervening silence exactly once, up to the new preview.
+  assert.deepEqual(stream.audio(), incoming[0][1].subarray(0, 36 * 640));
+  assert.equal(incoming[0][2], stream);
+  t.mock.timers.tick(400);
+  assert.equal(incoming.length, 1);
+});
+
+test('revocation and disconnection cancel pending recognition without submitting a turn', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const speaker = recognition(t), other = recognition(t);
+  const { online, start, incoming, blocked, connection, initial } = fixture(t, undefined,
+    id => id === 'speaker' ? speaker : other);
+  online();
+  const a = start('speaker')!, b = start('other')!;
+  for (let n = 0; n < 10; n++) { a.push(tone); b.push(tone); }
+  await setImmediate();
+  blocked.add('speaker');
+  t.mock.timers.tick(120);
+  assert.deepEqual(speaker.previews, []);
+  assert.deepEqual(other.previews, [10]);
+  a.push(tone);
+  await setImmediate();
+  assert.equal(speaker.cancel.mock.callCount(), 1);
+  assert.equal(other.cancel.mock.callCount(), 0);
+  connection.state = initial;
+  await setImmediate();
+  t.mock.timers.tick(400);
+  assert.equal(other.cancel.mock.callCount(), 1);
+  assert.equal(incoming.length, 0);
 });
 
 test('voice bounds continuous input and handles encoded silence, stream failures and cleanup', async t => {

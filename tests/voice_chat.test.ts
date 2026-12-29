@@ -425,6 +425,55 @@ test('voice submits only consenting speakers to chat with their trusted identity
   assert.equal(f.transport.destroy.mock.callCount(), 1);
 });
 
+function recognition(t: TestContext, result: string | undefined | Promise<string>) {
+  return { push() {}, finish: t.mock.fn(async () => result), cancel: t.mock.fn() };
+}
+
+test('only participants start ASR, queued streams finish once and only unavailable results use full PCM', async t => {
+  const f = fixture(t);
+  const pending = Promise.withResolvers<string>();
+  const streams = [recognition(t, pending.promise), recognition(t, ''), recognition(t, undefined)];
+  let next = 0;
+  const start = t.mock.fn(() => streams[next++]);
+  f.speech.startRecognition = start;
+  const offline = t.mock.method(f.speech, 'transcribe');
+  await f.command('join');
+  assert.equal(f.hooks.startRecognition!('2'), undefined);
+  assert.equal(f.hooks.startRecognition!('99'), undefined);
+  assert.equal(start.mock.callCount(), 0);
+  for (const text of ['未確定', '無音', '音声全体']) {
+    f.hooks.utterance('1', Buffer.from(text), f.hooks.startRecognition!('1'));
+  }
+  assert.equal(f.conversation.mock.callCount(), 0);
+  assert.deepEqual(streams.map(s => s.finish.mock.callCount()), [1, 0, 0]);
+  pending.resolve(' 確定 ');
+  await setImmediate();
+  assert.deepEqual(streams.map(s => s.finish.mock.callCount()), [1, 1, 1]);
+  assert.deepEqual(offline.mock.calls.map(c => c.arguments[0].toString()), ['音声全体']);
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['確定', '音声全体']);
+});
+
+test('queue overflow cancels the discarded stream and rejoining cannot revive an old ASR result', async t => {
+  const f = fixture(t);
+  const pending = Promise.withResolvers<string>();
+  const start = t.mock.fn((_signal: AbortSignal) => recognition(t, pending.promise));
+  f.speech.startRecognition = start;
+  await f.command('join');
+  await f.command('join', '2');
+  for (let i = 0; i < 5; i++) f.hooks.utterance('1', Buffer.from('古い音声'), f.hooks.startRecognition!('1'));
+  const dropped = start.mock.calls[1].result!;
+  assert.equal(dropped.cancel.mock.callCount(), 1);
+  assert.equal(dropped.finish.mock.callCount(), 0);
+  await f.command('leave');
+  assert.ok(start.mock.calls[0].arguments[0].aborted);
+  assert.equal(f.hooks.startRecognition!('1'), undefined);
+  await f.command('join');
+  pending.resolve('遅れた結果');
+  f.talk('新しい発話', '2');
+  await setImmediate();
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['新しい発話']);
+});
+
 test('leave cancels active synthesis and drops queued audio even if the speaker rejoins', async t => {
   const f = fixture(t);
   await f.command('join');

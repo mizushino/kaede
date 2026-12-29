@@ -5,10 +5,18 @@ import path from 'node:path';
 import { apiVoice, voiceApiBaseUrl, type ApiVoice } from '../../core/config.js';
 import { RemoteTTS } from './remote_tts.js';
 
+// A stream belongs to one utterance. Only finish can release text to the caller.
+export interface Recognition {
+  push(pcm: Buffer, preview?: boolean): void;
+  finish(): Promise<string | undefined>;
+  cancel(): void;
+}
+
 export interface Speech {
   readonly remoteVoice?: ApiVoice;
   forVoice?(voice: ApiVoice): Pick<Speech, 'synthesize'>;
   ready(signal: AbortSignal): Promise<void>;
+  startRecognition?(signal: AbortSignal): Recognition | undefined;
   transcribe(pcm: Buffer, signal: AbortSignal): Promise<string>;
   synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
   close(): void;
@@ -58,6 +66,7 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
     async ready(signal) {
       await Promise.all([asr.ready(signal), tts.ready(signal)]);
     },
+    startRecognition: signal => asr.startRecognition(signal),
     transcribe: (pcm, signal) => asr.transcribe(pcm, signal),
     synthesize: (text, signal) => tts.synthesize(text, signal),
     close() {
@@ -68,11 +77,13 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
 }
 
 // One warm worker per bot. Serialize calls from different guilds so
-// a response always belongs to the outstanding request. Abort discards the
-// whole pipe, including any partially generated speech.
+// a response always belongs to the outstanding request. Stream cancellation
+// is per utterance. Aborting a one-shot request discards the whole pipe.
 export class LocalSpeech implements Speech {
   private worker?: ReturnType<LocalSpeech['open']>;
   private tail = Promise.resolve();
+  private streaming = false;
+  private nextId = 0;
 
   constructor(private readonly launch = launchSpeech) {}
 
@@ -91,27 +102,36 @@ export class LocalSpeech implements Speech {
     return worker;
   }
 
-  private request(op: string, signal: AbortSignal, data?: string) {
+  private request(op: string, signal: AbortSignal, data?: string, stream?: { id: string; valid(): boolean }) {
     const next = this.tail.then(async () => {
       signal.throwIfAborted();
+      // A restarted worker cannot recognize just the tail of a previous stream.
+      if (stream && !stream.valid()) throw new Error('Recognition stream closed');
       const worker = this.worker ??= this.open();
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(op === 'tts' ? 180_000 : 45_000)]);
+      const timeout = AbortSignal.timeout(op === 'tts' ? 180_000 : 45_000);
+      // Drain the reply to an in-flight stream operation on speaker departure.
+      // Killing the shared worker here would discard every other speaker too.
+      const deadline = stream ? timeout : AbortSignal.any([signal, timeout]);
       const abort = () => this.close();
       deadline.addEventListener('abort', abort, { once: true });
+      let result: unknown;
       try {
-        worker.child.stdin.write(JSON.stringify({ op, data }) + '\n');
+        worker.child.stdin.write(JSON.stringify({ op, data, id: stream?.id }) + '\n');
         const { value, done } = await worker.replies.next();
         deadline.throwIfAborted();
         if (done) throw new Error('Speech worker stopped');
-        const result: unknown = JSON.parse(value);
-        if (typeof result !== 'string') throw new Error('Speech inference failed');
-        return result;
+        result = JSON.parse(value);
       } catch (error) {
         this.close();
         throw error;
       } finally {
         deadline.removeEventListener('abort', abort);
       }
+      if (typeof result !== 'string') {
+        if (!stream) this.close();
+        throw new Error('Speech inference failed');
+      }
+      return result;
     });
     this.tail = next.then(() => {}, () => {});
     return next;
@@ -119,6 +139,49 @@ export class LocalSpeech implements Speech {
 
   async ready(signal: AbortSignal) {
     if (await this.request('ready', signal) !== 'ready') throw new Error('Speech worker unavailable');
+    this.streaming = await this.request('asr_stream_ready', signal) === 'ready';
+  }
+
+  startRecognition(signal: AbortSignal): Recognition | undefined {
+    const worker = this.worker;
+    if (!worker || !this.streaming || signal.aborted) return;
+    let closed = false, pending = 0;
+    const id = String(++this.nextId);
+    const current = () => this.worker === worker;
+    const stream = { id, valid: () => !closed && current() };
+    const cancel = () => {
+      if (closed) return;
+      closed = true;
+      signal.removeEventListener('abort', cancel);
+      // Discard only this speaker's state. Never launch a worker for cleanup.
+      if (current()) void this.request('asr_cancel', new AbortController().signal, undefined,
+        { id, valid: current }).catch(() => {});
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    return {
+      push: (pcm, preview = false) => {
+        if (closed) return;
+        // Shed speculative work rather than letting slow inference block all callers.
+        if (++pending > 8) return cancel();
+        void this.request(preview ? 'asr_preview' : 'asr_push', signal, pcm.toString('base64'), stream)
+          .then(result => { if (result !== 'ok') cancel(); }, cancel)
+          .finally(() => { pending--; });
+      },
+      finish: async () => {
+        if (closed) return;
+        try {
+          const text = await this.request('asr_finish', signal, '', stream);
+          if (!closed) return text;
+        } catch {
+          // The caller still has all the PCM for one offline attempt.
+          cancel();
+        } finally {
+          signal.removeEventListener('abort', cancel);
+          closed = true;
+        }
+      },
+      cancel,
+    };
   }
 
   transcribe(pcm: Buffer, signal: AbortSignal) {
