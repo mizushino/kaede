@@ -1,4 +1,5 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
+import type { ReasoningEffort } from '../../providers/provider.js';
 import type { Commands } from './types.js';
 import { changeSession } from './session.js';
 
@@ -11,12 +12,12 @@ export const command = new SlashCommandBuilder()
     sub.setName('list').setDescription('List available models'))
   .addSubcommand(sub =>
     sub.setName('set')
-      .setDescription('個人または共有のモデルを変更します。共有分の操作には管理権限が必要です。')
+      .setDescription('モデルまたは推論レベルを変更します。共有セッションの変更には管理権限が必要です。')
       .addStringOption(opt =>
-        opt.setName('model_id').setDescription('Model ID').setRequired(true).setAutocomplete(true))
+        opt.setName('model_id').setDescription('モデル ID（省略すると現在のモデルを維持）').setAutocomplete(true))
       .addStringOption(opt =>
         opt.setName('effort')
-          .setDescription('Reasoning effort level')
+          .setDescription('推論レベル（単独で変更できます）')
           .addChoices(
             { name: 'low', value: 'low' },
             { name: 'medium', value: 'medium' },
@@ -36,11 +37,13 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
     const current = agent.reasoningEffort ? ` (reasoning: ${agent.reasoningEffort})` : '';
     await interaction.editReply({ content: `Current model: \`${agent.model}\`${current}` });
   } else if (sub === 'set') {
-    const modelId = interaction.options.getString('model_id', true);
-    const effort = (interaction.options.getString('effort') ?? '') as 'low' | 'medium' | 'high' | 'xhigh' | '';
+    const modelId = interaction.options.getString('model_id')?.trim();
+    const effort = (interaction.options.getString('effort') ?? '') as ReasoningEffort | '';
     await changeSession(ctx, interaction, async target => {
+      if (!modelId && !effort) return '`model_id` または `effort` を指定してください。推論レベルだけなら `/model set effort:high` のように使えます。';
       const agent = await ctx.agent(interaction);
-      await agent.setModel(modelId, effort);
+      await agent.setModel(modelId || agent.model, effort);
+      if (!modelId) return '✅ ' + target + 'の推論レベルを `' + effort + '` に変更しました。モデルはそのままです。';
       const effortNote = effort ? '（推論レベル ' + effort + '）' : '';
       return '✅ ' + target + 'のモデルを `' + modelId + '` に変更しました。' + effortNote;
     });

@@ -48,6 +48,14 @@ test('Discord command catalog keeps built-ins, provider options and automatic GR
   assert.deepEqual(action.choices?.map(c => c.value), ['list','archive','restore']);
   assert.equal('max_value' in page && page.max_value != null, false);
   assert.deepEqual(subcommands('model'), ['get','list','set']);
+  const set = items.find(x => x.name === 'model')!.options!.find(o => o.name === 'set')!;
+  assert.ok('options' in set);
+  const [model, effort] = set.options!;
+  assert.equal(model.name, 'model_id');
+  assert.ok(!model.required && 'autocomplete' in model && model.autocomplete);
+  assert.equal(effort.name, 'effort');
+  assert.ok(!effort.required && 'choices' in effort);
+  assert.deepEqual(effort.choices?.map(c => c.value), ['low', 'medium', 'high', 'xhigh']);
   assert.deepEqual(subcommands('function'), ['list','info','delete']);
   assert.deepEqual(subcommands('schedule'), ['add','list','remove']);
   assert.deepEqual(subcommands('restart'), ['env']);
@@ -123,6 +131,43 @@ test('session changes respect the actual scope and show it privately, including 
   await exercise('server', '999', true, false);
   await exercise('channel', '999', true, true);
   await exercise('channel', '999', false, false);
+});
+
+test('model set accepts effort alone for the current session and requires at least one option', async t => {
+  fixture(t);
+  const agent = { model: 'selected', setModel: t.mock.fn(async (_id: string, _effort: string) => {}) };
+  const resolve = t.mock.fn(async () => agent);
+  const ctx = { agent: resolve, model: 'bot-default', sessionScope: () => 'personal' } as unknown as Commands;
+  async function set(options: { model_id?: string; effort?: string }) {
+    let response = '';
+    await dispatch(ctx, {
+      commandName: 'model', user: { id: '999' },
+      options: {
+        getSubcommand: () => 'set',
+        getString(name: keyof typeof options, required?: boolean) {
+          if (required) assert.ok(options[name]);
+          return options[name] ?? null;
+        },
+      },
+      async deferReply({ flags }: { flags: number }) { assert.equal(flags, MessageFlags.Ephemeral); },
+      async editReply(text: string) { response = text; },
+    } as unknown as ChatInputCommandInteraction);
+    return response;
+  }
+  assert.match(await set({}), /model_id.*effort/);
+  assert.match(await set({ model_id: '  ' }), /model_id.*effort/);
+  assert.equal(resolve.mock.callCount(), 0);
+  assert.match(await set({ effort: 'high' }), /個人セッション.*推論レベル.*high/);
+  agent.model = ''; // Leave model selection to the provider.
+  await set({ effort: 'low' });
+  await set({ model_id: 'new' });
+  await set({ model_id: 'other', effort: 'xhigh' });
+  ctx.sessionScope = () => 'server';
+  assert.match(await set({ effort: 'medium' }), /権限が必要/);
+  assert.equal(resolve.mock.callCount(), 4);
+  assert.deepEqual(agent.setModel.mock.calls.map(call => call.arguments), [
+    ['selected', 'high'], ['', 'low'], ['new', ''], ['other', 'xhigh'],
+  ]);
 });
 
 test('stats use calendar days in Japan and preserve the full breakdown in a private attachment', async t => {
