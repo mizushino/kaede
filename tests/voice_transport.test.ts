@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { test, type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { getVoiceConnection, NetworkingStatusCode, VoiceConnectionStatus, type Networking } from '@discordjs/voice';
+import type { VoiceChannel } from 'discord.js';
+import OpusScript from 'opusscript';
+import { connectVoice } from '../src/discord/voice/transport.js';
+
+const pcm = Buffer.alloc(960 * 4);
+for (let n = 0; n < 960; n++) {
+  const value = Math.round(12000 * Math.sin(n * Math.PI / 48));
+  pcm.writeInt16LE(value, 4 * n);
+  pcm.writeInt16LE(value, 4 * n + 2);
+}
+const encoder = new OpusScript(48_000, 2);
+const tone = encoder.encode(pcm, 960);
+encoder.delete();
+const silence = Buffer.from([0xf8, 0xff, 0xfe]);
+
+// Use the actual library for the receiver, Opus streams, and player, but no Discord gateway or UDP.
+function fixture(t: TestContext) {
+  const outgoing: Buffer[] = [], incoming: [string, Buffer][] = [];
+  const sendPacket = t.mock.fn(), input = t.mock.fn();
+  const blocked = new Set(['bot']);
+  const disconnected = t.mock.fn(), error = t.mock.fn();
+  const channel = {
+    id: 'channel', guild: { id: 'guild', voiceAdapterCreator: () => ({ sendPayload: () => true, destroy() {} }) },
+  } as unknown as VoiceChannel;
+  const voice = connectVoice(channel, {
+    participants: () => ['speaker', 'other', 'bot'],
+    input,
+    allowed: id => !blocked.has(id), utterance: (id, samples) => incoming.push([id, samples]), disconnected, error,
+  });
+  t.after(() => voice.destroy());
+  const connection = getVoiceConnection('guild')!;
+  const initial = connection.state;
+  assert.equal(initial.status, VoiceConnectionStatus.Signalling);
+  const online = () => {
+    const networking = Object.assign(new EventEmitter(), {
+      state: { code: NetworkingStatusCode.Ready, ws: Object.assign(new EventEmitter(), { sendPacket }), udp: new EventEmitter() },
+      destroy() {}, setSpeaking() {}, dispatchAudio() {},
+      prepareAudioPacket(packet: Buffer) { outgoing.push(packet); },
+    }) as unknown as Networking;
+    connection.state = { ...initial, status: VoiceConnectionStatus.Ready, networking };
+  };
+  function start(userId: string) {
+    connection.receiver.speaking.emit('start', userId);
+    return connection.receiver.subscriptions.get(userId);
+  }
+  return { voice, connection, initial, start, online, incoming, outgoing, blocked, disconnected, error, sendPacket, input };
+}
+
+test('voice requests all and only consenting audio sources, including mappings learned before ready', t => {
+  const { voice, connection, online, blocked, sendPacket, input } = fixture(t);
+  const map = connection.receiver.ssrcMap;
+  blocked.add('speaker');
+  map.update({ userId: 'speaker', audioSSRC: 10 });
+  map.update({ userId: 'bot', audioSSRC: 20 });
+  online();
+  blocked.delete('speaker');
+  voice.resumeListening();
+  assert.deepEqual(input.mock.calls[0].arguments, ['speaker', 'source']);
+  assert.deepEqual(sendPacket.mock.calls[0].arguments, [{ op: 15, d: { any: 0, 10: 100 } }]);
+  map.update({ userId: 'speaker', audioSSRC: 10 });
+  assert.equal(sendPacket.mock.callCount(), 1);
+  map.update({ userId: 'other', audioSSRC: 30 });
+  assert.deepEqual(sendPacket.mock.calls[1].arguments, [{ op: 15, d: { any: 0, 10: 100, 30: 100 } }]);
+  blocked.add('speaker');
+  voice.stopUser('speaker');
+  assert.deepEqual(sendPacket.mock.calls[2].arguments, [{ op: 15, d: { any: 0, 30: 100 } }]);
+  map.delete('other');
+  assert.deepEqual(sendPacket.mock.calls[3].arguments, [{ op: 15, d: { any: 0 } }]);
+});
+
+test('voice picks up an ongoing utterance when the speaker becomes eligible', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { voice, online, connection, blocked, incoming } = fixture(t);
+  const { speaking, subscriptions } = connection.receiver;
+  online();
+  blocked.add('speaker');
+  speaking.onPacket('bot');
+  speaking.onPacket('speaker');
+  blocked.delete('speaker');
+  // The speaking map emits no second start until packets stop for 100 ms.
+  speaking.onPacket('speaker');
+  assert.equal(subscriptions.size, 0);
+  voice.resumeListening();
+  assert.equal(subscriptions.has('bot'), false);
+  const stream = subscriptions.get('speaker');
+  assert.ok(stream);
+  for (let n = 0; n < 12; n++) stream.push(tone);
+  await setImmediate();
+  t.mock.timers.tick(700);
+  assert.equal(incoming.length, 1);
+  assert.equal(incoming[0][0], 'speaker');
+});
+
+test('voice resumes listening to a speaker who started during playback', async t => {
+  const { voice, online, connection } = fixture(t);
+  const { speaking, subscriptions } = connection.receiver;
+  online();
+  const playing = voice.play(pcm, new AbortController().signal);
+  await setImmediate();
+  speaking.onPacket('speaker');
+  assert.equal(subscriptions.has('speaker'), false);
+  const packets = setInterval(() => speaking.onPacket('speaker'), 20);
+  try { await playing; } finally { clearInterval(packets); }
+  assert.ok(subscriptions.has('speaker'));
+});
+
+test('voice resubscribes a continuous speaker when the connection recovers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { voice, online, initial, connection } = fixture(t);
+  const { speaking, subscriptions } = connection.receiver;
+  online();
+  speaking.onPacket('speaker');
+  const previous = subscriptions.get('speaker');
+  assert.ok(previous);
+  connection.state = initial;
+  await setImmediate();
+  assert.ok(previous.destroyed);
+  speaking.onPacket('speaker');
+  assert.equal(subscriptions.has('speaker'), false);
+  online();
+  const resumed = subscriptions.get('speaker');
+  assert.ok(resumed && !resumed.destroyed);
+  // Finish pending stream closes before the next test installs its own timers.
+  voice.destroy();
+  await setImmediate();
+});
+
+test('voice decodes per speaker into 16 kHz mono, segments on inactivity and drops revoked or silent users', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { voice, connection, online, start, incoming, blocked } = fixture(t);
+  assert.equal(connection.joinConfig.selfDeaf, false);
+  assert.equal(Reflect.get(connection.joinConfig, 'daveEncryption'), true);
+  online();
+  assert.equal(start('bot'), undefined);
+  const user = start('speaker')!;
+  const stopped = start('stopped')!, revoked = start('revoked')!, quiet = start('quiet')!;
+  for (let n = 0; n < 12; n++) {
+    for (const stream of [user, stopped, revoked]) stream.push(tone);
+    quiet.push(silence);
+  }
+  await setImmediate();
+  voice.stopUser('stopped');
+  blocked.add('revoked');
+  t.mock.timers.tick(600);
+  assert.equal(incoming.length, 0);
+  assert.equal(start('speaker'), user);
+  user.push(tone);
+  t.mock.timers.tick(700);
+  await setImmediate();
+  assert.equal(incoming.length, 1);
+  const [name, samples] = incoming[0];
+  assert.equal(name, 'speaker');
+  assert.equal(samples.length, 13 * 320 * 2);
+  assert.ok(samples.some(byte => byte !== 0));
+  assert.equal(connection.receiver.subscriptions.size, 0);
+});
+
+test('voice bounds continuous input and handles encoded silence, stream failures and cleanup', async t => {
+  const { online, start, incoming, error, voice } = fixture(t);
+  online();
+  const user = start('speaker')!;
+  await setImmediate();
+  for (let n = 0; n < 1010; n++) user.push(tone);
+  for (let n = 0; n < 50; n++) user.push(silence);
+  assert.equal(incoming.length, 2);
+  assert.equal(incoming[0][1].length, 20 * 16_000 * 2);
+  user.push(Buffer.alloc(OpusScript.MAX_PACKET_SIZE + 1));
+  await setImmediate();
+  assert.equal(error.mock.callCount(), 1);
+  assert.ok(user.destroyed);
+  const next = start('speaker')!;
+  voice.destroy();
+  assert.ok(next.destroyed);
+  assert.equal(getVoiceConnection('guild'), undefined);
+});
+
+test('voice preserves quiet input below the old gate and distinguishes silent streams from missing audio', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { online, start, incoming, input } = fixture(t);
+  online();
+  const mic = start('speaker')!, muted = start('muted')!;
+  start('unreadable');
+  const quiet = Buffer.from(pcm);
+  for (let i = 0; i < quiet.length; i += 2) quiet.writeInt16LE(Math.trunc(pcm.readInt16LE(i) / 240), i);
+  const encoder = new OpusScript(48_000, 2);
+  try {
+    for (let i = 0; i < 50; i++) {
+      mic.push(i < 30 ? silence : encoder.encode(quiet, 960));
+      muted.push(silence);
+    }
+  } finally { encoder.delete(); }
+  await setImmediate();
+  t.mock.timers.tick(700);
+  await setImmediate();
+  assert.deepEqual(incoming.map(([id]) => id), ['speaker']);
+  assert.ok(incoming[0][1].length <= 600 * 32);
+  assert.ok(incoming[0][1].length >= 500 * 32);
+  assert.ok(input.mock.calls.some(({ arguments: [id, state] }) => id === 'muted' && state === 'padding'));
+  assert.ok(input.mock.calls.some(({ arguments: [id, state] }) => id === 'unreadable' && state === 'unreadable'));
+});
+
+test('voice preserves a stereo microphone with inverted channels that cancel in a mono decoder', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { online, start, incoming, input } = fixture(t);
+  online();
+  const mic = start('speaker')!;
+  const inverted = Buffer.from(pcm);
+  for (let i = 0; i < pcm.length; i += 4) inverted.writeInt16LE(-pcm.readInt16LE(i), i + 2);
+  const encoder = new OpusScript(48_000, 2);
+  const original = new OpusScript(16_000, 1);
+  let energy = 0;
+  try {
+    for (let i = 0; i < 20; i++) {
+      const packet = encoder.encode(inverted, 960);
+      const downmix = original.decode(packet);
+      for (let j = 0; j < downmix.length; j += 2) energy += downmix.readInt16LE(j) ** 2;
+      mic.push(packet);
+    }
+  } finally { encoder.delete(); original.delete(); }
+  await setImmediate();
+  t.mock.timers.tick(700);
+  await setImmediate();
+  assert.ok(Math.sqrt(energy / (20 * 320)) < 8);
+  assert.ok(input.mock.calls.some(({ arguments: [, state] }) => state === 'singleChannel'));
+  assert.equal(incoming.length, 1);
+  const samples = incoming[0][1];
+  assert.equal(samples.length, 20 * 320 * 2);
+  assert.ok(samples.some((_, i) => i % 2 === 0 && samples.readInt16LE(i) > 5000));
+});
+
+test('voice distinguishes lost media followed by silence from silence transmitted by the client', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { online, connection, start, incoming, input } = fixture(t);
+  online();
+  assert.equal(connection.state.status, VoiceConnectionStatus.Ready);
+  const network = connection.state.networking.state;
+  assert.equal(network.code, NetworkingStatusCode.Ready);
+  connection.receiver.ssrcMap.update({ userId: 'speaker', audioSSRC: 33 });
+  const packet = Buffer.alloc(12);
+  packet[0] = 0x80;
+  packet[1] = 120;
+  packet.writeUInt32BE(33, 8);
+  for (let i = 0; i < 15; i++) network.udp.emit('message', packet);
+  const stream = connection.receiver.subscriptions.get('speaker')!;
+  stream.push(silence);
+  const quiet = start('other')!;
+  const encoder = new OpusScript(48_000, 1, OpusScript.Application.VOIP);
+  try {
+    for (let i = 0; i < 10; i++) quiet.push(encoder.encode(Buffer.alloc(1920), 960));
+  } finally { encoder.delete(); }
+  await setImmediate();
+  t.mock.timers.tick(700);
+  await setImmediate();
+  assert.equal(incoming.length, 0);
+  assert.ok(input.mock.calls.some(({ arguments: [id, state] }) => id === 'speaker' && state === 'unreadable'));
+  assert.ok(input.mock.calls.some(({ arguments: [id, state] }) => id === 'other' && state === 'silent'));
+});
+
+test('voice plays 48 kHz stereo Opus in 20 ms frames, pads the tail, blocks echoes and supports cancellation', async t => {
+  const { voice, online, start, outgoing } = fixture(t);
+  const normal = new AbortController();
+  online();
+  const prior = start('speaker')!;
+  const playing = voice.play(Buffer.concat([pcm, pcm, pcm.subarray(0, 128)]), normal.signal);
+  await setImmediate();
+  assert.ok(prior.destroyed);
+  assert.equal(start('echo'), undefined);
+  await playing;
+  const frames = outgoing.filter(packet => !packet.equals(silence));
+  assert.equal(frames.length, 3);
+  const decoder = new OpusScript(48_000, 2);
+  try {
+    const output = decoder.decode(frames[0]);
+    assert.equal(output.length, pcm.length);
+    assert.ok(output.some(byte => byte !== 0));
+  } finally { decoder.delete(); }
+  const abort = new AbortController();
+  const interrupted = voice.play(Buffer.alloc(48_000 * 4), abort.signal);
+  await setImmediate();
+  abort.abort();
+  await assert.rejects(interrupted, { name: 'AbortError' });
+  assert.ok(start('after'));
+  await assert.rejects(voice.play(Buffer.alloc(3), normal.signal), /Invalid voice output/);
+});
+
+test('voice cancels pending joins and allows transient reconnects before releasing a lost connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { voice, online, initial, connection, start, disconnected } = fixture(t);
+  const abort = new AbortController();
+  const pending = voice.ready(abort.signal);
+  abort.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  online();
+  await voice.ready(new AbortController().signal);
+  const user = start('speaker')!;
+  connection.state = initial;
+  assert.ok(user.destroyed);
+  t.mock.timers.tick(5_000);
+  online();
+  t.mock.timers.tick(10_000);
+  assert.equal(disconnected.mock.callCount(), 0);
+  connection.state = initial;
+  t.mock.timers.tick(10_000);
+  assert.equal(disconnected.mock.callCount(), 1);
+  assert.equal(getVoiceConnection('guild'), undefined);
+  await assert.rejects(voice.ready(new AbortController().signal), { name: 'AbortError' });
+});

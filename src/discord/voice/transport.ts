@@ -1,0 +1,303 @@
+import { Readable } from 'node:stream';
+import {
+  AudioPlayerStatus, createAudioPlayer, createAudioResource, entersState, joinVoiceChannel,
+  NetworkingStatusCode, RTP_OPUS_PAYLOAD_TYPE, StreamType, VoiceConnectionStatus, type AudioReceiveStream,
+} from '@discordjs/voice';
+import type { VoiceChannel } from 'discord.js';
+import OpusScript from 'opusscript';
+
+export interface VoiceTransport {
+  ready(signal: AbortSignal): Promise<void>;
+  resumeListening(): void;
+  play(pcm: Buffer, signal: AbortSignal): Promise<void>;
+  stopUser(userId: string): void;
+  destroy(): void;
+}
+
+export type VoiceInput = 'source' | 'packet' | 'decoded' | 'singleChannel' | 'unreadable' | 'silent' | 'padding' | 'quiet';
+
+interface Hooks {
+  allowed(userId: string): boolean;
+  participants(): Iterable<string>;
+  input?(userId: string, state: VoiceInput): void;
+  utterance(userId: string, pcm: Buffer): void;
+  disconnected(): void;
+  error(): void;
+}
+
+const SILENCE_MS = 700;
+const INPUT_BYTES_PER_MS = 16 * 2; // 16 kHz mono PCM16
+const PREROLL_BYTES = 200 * INPUT_BYTES_PER_MS;
+const MIN_RMS = 8; // About -72 dBFS. Haas can still recognize speech near this level.
+const MAX_TURN_BYTES = 20_000 * INPUT_BYTES_PER_MS;
+const OUTPUT_FRAME = 960 * 2 * 2; // 20 ms of 48 kHz stereo PCM16
+const OPUS_SILENCE = Buffer.from([0xf8, 0xff, 0xfe]);
+
+// A microphone routed to stereo with opposite polarities disappears in a
+// conventional mono downmix. Use one channel when averaging cancels the signal.
+function mono(stereo: Buffer) {
+  const pcm = Buffer.allocUnsafe(stereo.length / 2);
+  let total = 0, mixed = 0;
+  for (let i = 0; i < stereo.length; i += 4) {
+    const left = stereo.readInt16LE(i), right = stereo.readInt16LE(i + 2);
+    const sample = (left + right) >> 1;
+    total += left * left + right * right;
+    mixed += sample * sample;
+    pcm.writeInt16LE(sample, i / 2);
+  }
+  const singleChannel = mixed * 8 < total && total > (stereo.length / 2) * MIN_RMS ** 2;
+  if (singleChannel) {
+    for (let i = 0; i < stereo.length; i += 4) pcm.writeInt16LE(stereo.readInt16LE(i), i / 2);
+  }
+  return { pcm, singleChannel };
+}
+
+type Reception = { received: number; decoded: number; silence: number };
+
+// Discord can send either a gap in packets or a run of encoded silence.
+// Keep the decoder local to one speaker, including across short pauses.
+function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats: Reception) {
+  const decoder = new OpusScript(16_000, 2);
+  const frames: Buffer[] = [];
+  let bytes = 0, voiced = 0, quiet = 0, peakRms = 0;
+  let segmented = false, switched = false;
+  function flush() {
+    if (!voiced) return;
+    segmented = true;
+    if (hooks.allowed(userId)) {
+      if (voiced >= 100 * INPUT_BYTES_PER_MS) {
+        hooks.utterance(userId, Buffer.concat(frames, bytes));
+      } else {
+        hooks.input?.(userId, 'quiet');
+      }
+    }
+    frames.length = 0;
+    bytes = voiced = quiet = peakRms = 0;
+  }
+  const idle = setTimeout(() => {
+    if (stream.destroyed) return;
+    flush();
+    if (!segmented && hooks.allowed(userId)) {
+      const lost = stats.received > stats.decoded + 5;
+      if (!stats.decoded || (lost && stats.silence === stats.decoded)) hooks.input?.(userId, 'unreadable');
+      else if (stats.silence === stats.decoded) hooks.input?.(userId, 'padding');
+      else hooks.input?.(userId, peakRms <= 1 ? 'silent' : 'quiet');
+    }
+    stream.destroy();
+  }, SILENCE_MS);
+  stream.once('close', () => {
+    clearTimeout(idle);
+    decoder.delete();
+  });
+  stream.on('data', (packet: Buffer) => {
+    if (stream.destroyed) return;
+    if (!hooks.allowed(userId)) return void stream.destroy();
+    idle.refresh();
+    let decoded: ReturnType<typeof mono>;
+    try {
+      decoded = mono(decoder.decode(packet));
+    } catch {
+      stream.destroy(new Error('Invalid Opus frame'));
+      return;
+    }
+    if (packet.equals(OPUS_SILENCE)) stats.silence++;
+    if (++stats.decoded === 1) hooks.input?.(userId, 'decoded');
+    if (decoded.singleChannel && !switched) {
+      switched = true;
+      hooks.input?.(userId, 'singleChannel');
+    }
+    const frame = decoded.pcm;
+    if (bytes + frame.length > MAX_TURN_BYTES) flush();
+    let energy = 0;
+    for (let offset = 0; offset < frame.length; offset += 2) energy += frame.readInt16LE(offset) ** 2;
+    const rms = Math.sqrt(energy / (frame.length / 2));
+    peakRms = Math.max(peakRms, rms);
+    // Keep the gate low on quiet microphones, but let ordinary background
+    // noise count as silence after a louder voice. Preserve soft consonants.
+    if (rms > Math.max(MIN_RMS, Math.min(100, peakRms * 0.05))) {
+      voiced += frame.length;
+      quiet = 0;
+    } else if (voiced) {
+      quiet += frame.length;
+    }
+    frames.push(frame);
+    bytes += frame.length;
+    while (!voiced && bytes > PREROLL_BYTES) bytes -= frames.shift()!.length;
+    if (bytes === MAX_TURN_BYTES || quiet >= SILENCE_MS * INPUT_BYTES_PER_MS) flush();
+  });
+}
+
+// Encode on demand so a long reply doesn't block the gateway or lose its last partial frame.
+function* packets(pcm: Buffer) {
+  const encoder = new OpusScript(48_000, 2);
+  try {
+    for (let offset = 0; offset < pcm.length; offset += OUTPUT_FRAME) {
+      const frame = Buffer.alloc(OUTPUT_FRAME);
+      pcm.copy(frame, 0, offset, offset + OUTPUT_FRAME);
+      yield encoder.encode(frame, 960);
+    }
+  } finally {
+    encoder.delete();
+  }
+}
+
+export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTransport {
+  const connection = joinVoiceChannel({
+    channelId: channel.id, guildId: channel.guild.id, adapterCreator: channel.guild.voiceAdapterCreator,
+    selfDeaf: false, selfMute: false, daveEncryption: true,
+  });
+  const { receiver } = connection;
+  const player = createAudioPlayer();
+  connection.subscribe(player);
+  const closed = new AbortController();
+  let recovery: NodeJS.Timeout | undefined;
+  const sources = new Map<string, number>();
+  const reception = new WeakMap<AudioReceiveStream, Reception>();
+  let lastRequest = '';
+  let unwatch: (() => void) | undefined;
+  function watchInput() {
+    unwatch?.();
+    if (connection.state.status !== VoiceConnectionStatus.Ready) return;
+    const network = connection.state.networking.state;
+    if (network.code !== NetworkingStatusCode.Ready) return;
+    // Count only media for existing subscriptions, without retaining packets.
+    // The receiver may drop a packet before the Opus decoder sees it.
+    const received = (packet: Buffer) => {
+      if (packet.length < 12 || packet[0] >> 6 !== 2 || (packet[1] & 127) !== RTP_OPUS_PAYLOAD_TYPE) return;
+      const user = receiver.ssrcMap.get(packet.readUInt32BE(8));
+      const stream = user && receiver.subscriptions.get(user.userId);
+      const stats = stream && reception.get(stream);
+      if (stats) stats.received++;
+    };
+    network.udp.on('message', received);
+    unwatch = () => network.udp.off('message', received);
+  }
+
+  // Discord replaces the full media filter with each opcode 15 request.
+  // https://docs.discord.com/developers/topics/voice-connections#media-sink-wants
+  function syncSources() {
+    if (closed.signal.aborted || connection.state.status !== VoiceConnectionStatus.Ready) return;
+    const network = connection.state.networking.state;
+    const wanted: Record<string, number> = { any: 0 };
+    for (const id of hooks.participants()) {
+      if (!hooks.allowed(id)) continue;
+      const ssrc = sources.get(id) ?? receiver.ssrcMap.get(id)?.audioSSRC;
+      if (ssrc === undefined) continue;
+      if (!sources.has(id)) hooks.input?.(id, 'source');
+      sources.set(id, ssrc);
+      wanted[ssrc] = 100;
+    }
+    if (network.code !== NetworkingStatusCode.Ready) return;
+    const request = JSON.stringify(wanted);
+    if (lastRequest === request || (!lastRequest && !sources.size)) return;
+    network.ws.sendPacket({ op: 15, d: wanted });
+    lastRequest = request;
+  }
+  function stopListening() {
+    for (const stream of receiver.subscriptions.values()) stream.destroy();
+  }
+  function start(userId: string) {
+    if (closed.signal.aborted || connection.state.status !== VoiceConnectionStatus.Ready ||
+        player.state.status !== AudioPlayerStatus.Idle || !hooks.allowed(userId) ||
+        receiver.subscriptions.has(userId) || receiver.subscriptions.size >= 8) return;
+    const stream = receiver.subscribe(userId);
+    const stats = { received: 0, decoded: 0, silence: 0 };
+    reception.set(stream, stats);
+    hooks.input?.(userId, 'packet');
+    stream.on('error', () => hooks.error());
+    try {
+      listen(stream, userId, hooks, stats);
+      // The library removes destroyed subscriptions asynchronously on close.
+      stream.once('close', resumeTalkers);
+    }
+    catch { stream.destroy(); hooks.error(); }
+  }
+  // A continuous talker only emits 'start' once, even if that packet arrived
+  // before consent, during the handshake, or while the bot was playing audio.
+  function resumeTalkers() {
+    for (const userId of receiver.speaking.users.keys()) start(userId);
+  }
+  function resumeListening() {
+    syncSources();
+    resumeTalkers();
+  }
+  function source(_old: unknown, { userId, audioSSRC }: { userId: string; audioSSRC: number }) {
+    if (!hooks.allowed(userId) || sources.get(userId) === audioSSRC) return;
+    sources.set(userId, audioSSRC);
+    hooks.input?.(userId, 'source');
+    syncSources();
+  }
+  function removed({ userId, audioSSRC }: { userId: string; audioSSRC: number }) {
+    if (sources.get(userId) !== audioSSRC) return;
+    sources.delete(userId);
+    syncSources();
+  }
+  function destroy() {
+    if (closed.signal.aborted) return;
+    closed.abort();
+    clearTimeout(recovery);
+    receiver.speaking.off('start', start);
+    receiver.ssrcMap.off('update', source);
+    receiver.ssrcMap.off('delete', removed);
+    unwatch?.();
+    stopListening();
+    player.stop(true);
+    if (connection.state.status !== VoiceConnectionStatus.Destroyed) connection.destroy();
+  }
+  function disconnected() {
+    if (closed.signal.aborted) return;
+    destroy();
+    hooks.disconnected();
+  }
+  receiver.speaking.on('start', start);
+  receiver.ssrcMap.on('update', source);
+  receiver.ssrcMap.on('delete', removed);
+  connection.on('error', () => hooks.error());
+  connection.on('stateChange', (before, after) => {
+    if (closed.signal.aborted) return;
+    if (after.status === VoiceConnectionStatus.Destroyed) return disconnected();
+    if (after.status === VoiceConnectionStatus.Ready) {
+      clearTimeout(recovery);
+      if (before.status !== VoiceConnectionStatus.Ready) {
+        lastRequest = '';
+        watchInput();
+      }
+      resumeListening();
+    } else if (before.status === VoiceConnectionStatus.Ready) {
+      unwatch?.();
+      sources.clear();
+      stopListening();
+      // Discord's voice library automatically renegotiates transient losses.
+      recovery = setTimeout(disconnected, 10_000);
+    }
+  });
+  async function ready(signal: AbortSignal) {
+    const wait = AbortSignal.any([signal, closed.signal, AbortSignal.timeout(20_000)]);
+    wait.throwIfAborted();
+    await entersState(connection, VoiceConnectionStatus.Ready, wait);
+    wait.throwIfAborted();
+  }
+  return {
+    ready, destroy, resumeListening,
+    stopUser(userId) {
+      receiver.subscriptions.get(userId)?.destroy();
+      sources.delete(userId);
+      syncSources();
+    },
+    async play(pcm, signal) {
+      if (!pcm.length || pcm.length % 4 || pcm.length > 30 * 48_000 * 4) throw new Error('Invalid voice output');
+      await ready(signal);
+      const wait = AbortSignal.any([signal, closed.signal, AbortSignal.timeout(45_000)]);
+      wait.throwIfAborted();
+      if (player.state.status !== AudioPlayerStatus.Idle) throw new Error('Voice player busy');
+      stopListening();
+      player.play(createAudioResource(Readable.from(packets(pcm)), { inputType: StreamType.Opus }));
+      try {
+        await entersState(player, AudioPlayerStatus.Idle, wait);
+      } finally {
+        player.stop(true);
+        resumeListening();
+      }
+    },
+  };
+}
