@@ -1,4 +1,4 @@
-import { normalize, type Skill, type Experience, type Proposal } from './skills.js';
+import { excerpt, normalize, type Skill, type Experience, type Proposal } from './skills.js';
 import { defaultVocabulary } from './materials.js';
 
 type Step = Proposal['steps'][number];
@@ -25,6 +25,43 @@ function match(question: string, words: string[]) {
 
 function positive(e: Experience) {
   return !e.failure && !e.correction && e.feedback !== 'down';
+}
+
+const teaching = '(?:覚えて(?:おいて)?|学習して|記憶して)(?:ください|ほしい)?ね?';
+const opening = new RegExp('^' + teaching + '[、。,:：!！\\s]+');
+const closing = new RegExp('(?:って|と)?[、。,:：\\s]*' + teaching + '$');
+
+// Only a single, explicit request can skip waiting for regular reflection.
+// Leave questions, negations and ambiguous statements for the full planner.
+export function explicitPlan(
+  event: Experience,
+  source: typeof defaultVocabulary | (() => typeof defaultVocabulary) = defaultVocabulary,
+): Proposal | null {
+  if (event.reviewed || !positive(event) || event.question.length > 160) return null;
+  if (!/今後は|これからは|覚えて|学習して|記憶して/.test(event.question)) return null;
+  const request = excerpt(event.question).replace(/[。!！]+$/, '');
+  const lesson = request.replace(opening, '').replace(/^(?:今後は|これからは)[、,:：\s]*/, '')
+    .replace(closing, '').trim();
+  if (!lesson || lesson === request || /[?？。!！]|ない|なく|ません|やめて|禁止|忘れて|覚えて|学習して|記憶して/.test(lesson)) return null;
+  if (/どう(?:して|する)$|^[^はをに]+を$/.test(lesson)) return null;
+  if (!/(?:て|で|を|に|く|から|する|ください|ほしい|お願い(?:します)?|箇条書き|表形式)ね?$/.test(lesson)) return null;
+
+  // Retrieve 「献立を箇条書きで」 by its subject so the style applies only to menus.
+  const subject = lesson.split(/は|を|に|[、,\s]/, 1)[0];
+  if (subject.length > 40 || (subject.length < 2 && subject !== '傘')) return null;
+  const vocabulary = typeof source === 'function' ? source() : source;
+  const patterns = Object.entries(vocabulary.keywords) as [Step, string[]][];
+  const steps = patterns.filter(([, words]) => match(lesson, words)).map(([step]) => step);
+  // Discord actions require asynchronous verification by createPlanner.
+  if (steps.length > 5 || steps.includes('reaction') || steps.includes('edit')) return null;
+  if (!steps.length) steps.push('verify');
+
+  const topic = match(subject, patterns.flatMap(([, words]) => words)) ?? subject;
+  const descriptions = steps.map(key => vocabulary.procedures[key]);
+  return {
+    source: event.id, goal: topic + 'の回答を改善（明示された希望）', lesson, triggers: [topic], steps,
+    ...(steps.some((key, i) => descriptions[i] !== defaultVocabulary.procedures[key]) && { descriptions }),
+  };
 }
 
 function questionCounts(events: Experience[]) {
