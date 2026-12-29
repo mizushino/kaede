@@ -17,7 +17,10 @@ import { CodexCodeProvider } from '../src/providers/codex.js';
 import { CodexAgent } from '../src/providers/codex_agent.js';
 import { CopilotAgent } from '../src/providers/copilot_agent.js';
 
-const message = { id: '123456789012345678', channelId: '111111111111111111', author: 'test', content: 'こんにちは' };
+const message = {
+  id: '123456789012345678', channelId: '111111111111111111', replyToMessageId: '123456789012345670',
+  author: 'test', requesterId: '987654321098765432', content: 'こんにちは',
+};
 const item = { message, attachments: [], files: [] };
 const payload = (prompt: string) => JSON.parse(prompt.split('\n', 1)[0]);
 
@@ -58,7 +61,8 @@ test('all five providers keep the standard chat prompt compact and route by inco
       }
       assert.ok(prompt.length < (agent instanceof CopilotAgent ? 840 : 1300), Agent.name);
       assert.deepEqual(payload(prompt), [{
-        channelId: message.channelId, messageId: message.id, author: message.author, content: message.content,
+        channelId: message.channelId, messageId: message.id, replyToMessageId: message.replyToMessageId,
+        author: message.author, username: message.author, userId: message.requesterId, content: message.content,
       }]);
       const instructions = system + prompt;
       assert.equal(instructions.match(/send_message/g)?.length, 1);
@@ -99,6 +103,13 @@ test('a mixed batch exposes only real reply IDs and keeps attachments inside the
   for (const entry of rest) {
     assert.equal(entry.channelId, '333');
     assert.ok(!('messageId' in entry));
+    assert.ok(!('replyToMessageId' in entry));
+    if (entry.kind === 'command') {
+      assert.equal(entry.userId, message.requesterId);
+      assert.equal(entry.username, message.author);
+    } else {
+      assert.ok(!('userId' in entry) && !('username' in entry));
+    }
   }
   const native = buildIncomingMessagePrompt(items, {});
   assert.equal(payload(native)[0].imageCount, 1);

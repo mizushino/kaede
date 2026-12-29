@@ -25,8 +25,10 @@ interface IncomingPromptOptions {
 export function buildIncomingMessagePrompt(items: QueuedMessage[], options: IncomingPromptOptions): string {
   const data = items.map(({ message, attachments, files }) => ({
     channelId: message.channelId,
-    ...(message.kind ? { kind: message.kind } : { messageId: message.id }),
+    ...(message.kind ? { kind: message.kind } : { messageId: message.id, replyToMessageId: message.replyToMessageId }),
     author: message.author,
+    ...(message.requesterId && (!message.kind || message.kind === 'command')
+      ? { username: message.author, userId: message.requesterId } : {}),
     content: message.content,
     ...(message.growth?.hints.length ? { personalHints: message.growth.hints } : {}),
     ...(attachments.length ? (options.includeAttachments ? { attachments } : { imageCount: attachments.length }) : {}),

@@ -1,6 +1,6 @@
 import { consumeQuestionReply } from './questions.js';
 import { receiveAttachments } from '../security/attachments.js';
-import { PermissionFlagsBits, type Message } from 'discord.js';
+import { MessageType, PermissionFlagsBits, type Message } from 'discord.js';
 import type { Agent } from '../core/bot.js';
 import type { GrowthChannels, GrowthStore } from '../growth/store.js';
 import { logger } from '../core/logger.js';
@@ -56,7 +56,9 @@ export async function receive(ctx: MessageContext, message: Message) {
       if (message.attachments.size) return receiveAttachments(ctx.temp, message.attachments.values(), images, files);
     };
     await agent.processMessage({
-      id: message.id, requesterId: message.author.id, channelId: message.channelId, author: message.author.username, content: message.content, growth,
+      id: message.id, channelId: message.channelId,
+      replyToMessageId: message.type === MessageType.Reply ? message.reference?.messageId : undefined,
+      requesterId: message.author.id, author: message.author.username, content: message.content, growth,
     }, images, files, prepare);
   } catch {
     growth?.failure('provider');

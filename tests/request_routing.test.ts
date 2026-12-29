@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { type Client, type Message, type ChatInputCommandInteraction, TextChannel } from 'discord.js';
+import { type Client, type Message, type ChatInputCommandInteraction, MessageType, TextChannel } from 'discord.js';
 import { DiscordMessenger } from '../src/discord/messenger.js';
 import { DiscordTools } from '../src/mcp/discord_tools.js';
 import { RequestCounter } from '../src/core/counter.js';
@@ -118,6 +118,10 @@ test('automatic learning starts before session routing and attachment downloads 
     req.meter.sentMessages();
     seen.push(data[0].content);
     if (seen.length === 1) {
+      assert.deepEqual(data[0], {
+        channelId: '2', messageId: '11', replyToMessageId: '10', userId: '3',
+        username: 'person', author: 'person', content: '質問', files: data[0].files,
+      });
       const [file] = data[0].files!;
       assert.equal(fs.readFileSync(file, 'utf8'), 'local attachment');
     }
@@ -133,6 +137,7 @@ test('automatic learning starts before session routing and attachment downloads 
   } as unknown as MessageContext;
   const msg = {
     ...input, author: { username: input.author, id: '3' }, client: { user: { id: '1' } }, guildId: '44',
+    type: MessageType.Reply, reference: { messageId: '10' },
     attachments: new Map([['1', { name: 'test.txt', size: 16, url: 'mock', contentType: 'text/plain' }]]),
   };
   const first = receive(ctx, msg as unknown as Message);
