@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { AttachmentBuilder, type Client, TextChannel, ThreadChannel } from 'discord.js';
+import { AttachmentBuilder, type Client, TextChannel, ThreadChannel, type User } from 'discord.js';
+import type { SendMessageResult } from '../core/messenger.js';
 import { beginDelivery, type ActiveRequest, type Reply } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
 
@@ -22,12 +23,12 @@ function* chunks(text: string) {
 }
 
 // Both native and MCP tools count only acknowledged Discord messages.
-export async function sendDiscordMessage(client: Client, reply: Reply, request?: ActiveRequest) {
-  let count = 0;
-  let id: string | undefined;
+export async function sendDiscordMessage(client: Client, reply: Reply, request?: ActiveRequest): Promise<SendMessageResult> {
+  const messageIds: string[] = [];
+  let author: User;
   const finish = beginDelivery(request);
   try {
-    const { channelId, content, imagePath, messageId } = reply;
+    const { channelId, content, imagePath, messageId: replyTo } = reply;
     request?.signal?.throwIfAborted();
     if (request?.partialSend) throw new Error('Partial reply already sent. Do not resend.');
     if (request && request.channelId !== channelId) throw new Error('Reply channel does not match the current request');
@@ -40,26 +41,31 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     const file = imagePath && new AttachmentBuilder(await attachmentBytes(imagePath), { name: path.basename(imagePath) });
     do {
       request?.signal?.throwIfAborted();
+      const index = messageIds.length;
       const sent = await channel.send({
-        content: parts[count],
-        ...(count === 0 && messageId && { reply: { messageReference: messageId, failIfNotExists: false } }),
-        ...(file && count + 1 >= parts.length && { files: [file] }),
+        content: parts[index],
+        ...(index === 0 && replyTo && { reply: { messageReference: replyTo, failIfNotExists: false } }),
+        ...(file && index + 1 >= parts.length && { files: [file] }),
       });
-      id ??= sent.id;
-      count++;
+      messageIds.push(sent.id);
+      author ??= sent.author;
       request?.meter.sentMessages();
-    } while (count < parts.length);
+    } while (messageIds.length < parts.length);
     if (request) request.sendFailed = false;
     // Only the first chunk has a Discord reply reference. Capture the whole
     // acknowledged answer once, tied to the requester of this specific turn.
-    if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && messageId && id) {
-      observers.get(client)?.(channelId, request.requesterId, messageId, id, parts.join(''));
+    const messageId = messageIds[0];
+    if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && replyTo && messageId) {
+      observers.get(client)?.(channelId, request.requesterId, replyTo, messageId, parts.join(''));
     }
-    return { id, count };
+    return {
+      success: true, messagesSent: messageIds.length, channelId, messageId, messageIds,
+      username: author.username, userId: author.id,
+    };
   } catch (error) {
     if (request) {
       request.sendFailed = true;
-      if (count) request.partialSend = true;
+      if (messageIds.length) request.partialSend = true;
     }
     throw error;
   } finally {

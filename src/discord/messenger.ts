@@ -14,9 +14,8 @@ export class DiscordMessenger extends Messenger {
     this.client = client;
   }
 
-  async sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string): Promise<number> {
-    const sent = await sendDiscordMessage(this.client, { channelId, content, messageId: replyTo, imagePath }, this.activeRequest);
-    return sent.count;
+  sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string) {
+    return sendDiscordMessage(this.client, { channelId, content, messageId: replyTo, imagePath }, this.activeRequest);
   }
 
   async react(action: ReactionAction, { channelId, messageId, emoji }: Reaction, signal: AbortSignal) {

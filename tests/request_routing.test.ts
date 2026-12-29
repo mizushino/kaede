@@ -7,6 +7,7 @@ import { type Client, type Message, type ChatInputCommandInteraction, MessageTyp
 import { DiscordMessenger } from '../src/discord/messenger.js';
 import { DiscordTools } from '../src/mcp/discord_tools.js';
 import { RequestCounter } from '../src/core/counter.js';
+import { createTools as copilotTools } from '../src/core/tools.js';
 import type { Messenger } from '../src/core/messenger.js';
 import type { Scheduler } from '../src/core/scheduler.js';
 import { activeRequest, deferReplyIfPending, type ActiveRequest } from '../src/core/queue_state.js';
@@ -19,6 +20,7 @@ import { BaseProvider } from '../src/providers/provider.js';
 import { pruneAttachments, receiveAttachments } from '../src/security/attachments.js';
 
 const input = { id: '11', channelId: '2', requesterId: '3', author: 'person', content: '質問' };
+const bot = { id: '1234567890123456789', username: 'wakaba', bot: true };
 function fixture(t: TestContext, send: (request: ActiveRequest, data: {content:string; files?:string[]}[]) => Promise<void>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-turns-'));
   const counter = new RequestCounter(root);
@@ -92,7 +94,7 @@ test('shared sessions keep the active channel, author and command model until th
 
 test('independent counters survive interleaved sends and a retry is suppressed only after this request sent', async t => {
   const channel = Object.create(TextChannel.prototype);
-  channel.send = async () => ({ id: '999' });
+  channel.send = async () => ({ id: '999', author: bot });
   const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
   const { agent, counter } = fixture(t, async req => {
     const other = counter.startRequest('other', 2);
@@ -234,7 +236,7 @@ test('a partial Discord delivery is counted once, cannot be replayed and fails t
   let sends = 0;
   channel.send = async () => {
     if (++sends === 2) throw new Error('failed part 2');
-    return { id: '999' };
+    return { id: '999', author: bot };
   };
   const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
   const failures: string[] = [];
@@ -265,7 +267,7 @@ test('Discord native and MCP replies share UTF-16 safe splitting, references and
   const channel = Object.create(TextChannel.prototype);
   channel.send = async (data: typeof sent[number]) => {
     sent.push(data);
-    return { id: String(sent.length) };
+    return { id: String(sent.length), author: bot };
   };
   const client = { channels: { fetch: async () => channel } } as unknown as Client;
   const messenger = new DiscordMessenger(client, '2');
@@ -273,10 +275,17 @@ test('Discord native and MCP replies share UTF-16 safe splitting, references and
   const content = 'あ'.repeat(1999) + '🍁' + '明日'.repeat(550);
   const { agent, counter, errors } = fixture(t, async req => {
     messenger.activeRequest = req;
-    assert.equal(await messenger.sendMessage('2', content, '11', 'test.png'), 2);
-    const result = await discord.sendMessage({ channelId: '2', content, messageId: '11', imagePath: 'test.png' }, 'server');
-    assert.match(result.content[0].text, /Message ID: 3/);
-    await messenger.sendMessage('2', undefined, undefined, 'test.png');
+    const receipt = (...messageIds: string[]) => ({
+      success: true, messagesSent: messageIds.length, channelId: '2', messageId: messageIds[0], messageIds,
+      username: bot.username, userId: bot.id,
+    });
+    const send = copilotTools({ messenger, request: () => req, model: 'test' }).find(tool => tool.name === 'send_message')!;
+    const args = { channelId: '2', content, messageId: '11', imagePath: 'test.png' };
+    const native = await send.handler!(args as never, {} as never) as { textResultForLlm: string };
+    assert.deepEqual(JSON.parse(native.textResultForLlm), receipt('1', '2'));
+    const result = await discord.sendMessage(args, 'server');
+    assert.deepEqual(JSON.parse(result.content[0].text), receipt('3', '4'));
+    assert.deepEqual(await messenger.sendMessage('2', undefined, undefined, 'test.png'), receipt('5'));
   });
   await agent.processMessage(input, []);
   assert.deepEqual(errors, []);
@@ -295,7 +304,7 @@ test('a corrected reply that gets deferred clears the earlier failed send and is
   const sent: string[] = [], failures: string[] = [];
   channel.send = async ({ content }: { content: string }) => {
     sent.push(content);
-    return { id: '123' };
+    return { id: '123', author: bot };
   };
   const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
   let turns = 0;
@@ -324,7 +333,7 @@ test('a provider disconnect waits for all in-flight Discord receipts before repo
     const index = calls++;
     if (calls === 2) started.resolve();
     await receipts[index].promise;
-    return { id: String(index) };
+    return { id: String(index), author: bot };
   };
   const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
   const sends: Promise<unknown>[] = [];
@@ -362,7 +371,7 @@ for (const end of ['timeout', 'dispose']) {
       calls++;
       started.resolve();
       await receipt.promise;
-      return { id: '123' };
+      return { id: '123', author: bot };
     };
     const discord = new DiscordTools({ channels: { fetch: async () => channel } } as unknown as Client);
     let delivery: Promise<unknown>;

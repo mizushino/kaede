@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Messenger } from './messenger.js';
 import type { Scheduler } from './scheduler.js';
 import { deferReplyIfPending, type ActiveRequest } from './queue_state.js';
+import { sendMessageDescription } from './tool_contract.js';
 import { areScheduleManagementToolsEnabled } from './tool_features.js';
 
 export interface ToolContext {
@@ -31,7 +32,7 @@ function toolFailure(message: string): ToolResultObject {
 export function createTools(ctx: ToolContext) {
   const tools = [
     defineTool('send_message', {
-      description: 'Send a Discord reply with content, imagePath or both. Long messages are split automatically.',
+      description: sendMessageDescription,
       parameters: z.object({
         channelId: z.string().describe('Channel ID'),
         content: z.string().describe('Message content to send').optional(),
@@ -48,9 +49,9 @@ export function createTools(ctx: ToolContext) {
             ctx.messenger.stopTyping();
             return toolSuccess(deferred);
           }
-          const messagesSent = await ctx.messenger.sendMessage(channelId, content, messageId, imagePath);
+          const sent = await ctx.messenger.sendMessage(channelId, content, messageId, imagePath);
           ctx.messenger.stopTyping();
-          return toolSuccess({ success: true, messagesSent });
+          return toolSuccess(sent);
         } catch (err: unknown) {
           request.sendFailed = true;
           return toolFailure((err as Error).message);

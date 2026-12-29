@@ -166,10 +166,14 @@ test('MCP queue bindings isolate sessions and ignore cleanup from a previous req
 test('Copilot defers distinct drafts in order without returning unread data or sending twice', async () => {
   const queue: QueuedMessage[] = [{ model: 'test', message: pending, attachments: ['private-url'], files: ['private-file'] }];
   let sent = 0;
+  const receipt = {
+    success: true, messagesSent: 1, channelId: '123', messageId: '333', messageIds: ['333'],
+    username: 'bot', userId: '444',
+  };
   const tools = copilotTools({
     model: 'test', scheduler: {} as Scheduler,
     request: () => ({ queue, model: 'test', channelId: '123', meter: { sent: 0, sentMessages() {} } }),
-    messenger: { stopTyping() {}, async sendMessage() { return ++sent; } } as unknown as Messenger,
+    messenger: { stopTyping() {}, async sendMessage() { sent++; return receipt; } } as unknown as Messenger,
   });
   const tool = tools.find(t => t.name === 'send_message')!;
   const send = async (content: string) => {
@@ -183,7 +187,7 @@ test('Copilot defers distinct drafts in order without returning unread data or s
   assert.match(queue[1].message.content, /second/);
   assert.equal(queue[2].message, pending);
   queue.splice(0);
-  assert.deepEqual(await send('updated'), { success: true, messagesSent: 1 });
+  assert.deepEqual(await send('updated'), receipt);
   assert.equal(sent, 1);
 });
 

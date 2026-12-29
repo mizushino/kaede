@@ -40,7 +40,7 @@ export class DiscordTools {
       throw error;
     }
     return {
-      content: [{ type: 'text' as const, text: `Message sent successfully. Message ID: ${sent.id}` }],
+      content: [{ type: 'text' as const, text: JSON.stringify(sent) }],
     };
   }
 

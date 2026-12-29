@@ -13,6 +13,9 @@ export type ToolContract = {
   inputSchema: JsonSchema;
 };
 
+export const sendMessageDescription =
+  'Send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
+
 const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   {
     name: 'ask_user',
@@ -54,7 +57,7 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'send_message',
-    description: 'Send a Discord reply with content, imagePath or both.',
+    description: sendMessageDescription,
     inputSchema: {
       type: 'object',
       properties: {

@@ -15,7 +15,8 @@ test('automatic learning routes complete replies and ratings to the right user a
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const channel = Object.create(TextChannel.prototype);
   let id = 21;
-  channel.send = async () => ({ id: String(++id) });
+  const author = { id: '1', username: 'wakaba' };
+  channel.send = async () => ({ id: String(++id), author });
   const gateway = Object.assign(new EventEmitter(), {
     user: { id: '1' }, channels: { fetch: async () => channel },
   }) as unknown as Client;
@@ -46,13 +47,16 @@ test('automatic learning routes complete replies and ratings to the right user a
   const send = (requesterId: string, answer: string) => sendDiscordMessage(gateway,
     { channelId: '20', messageId: '21', content: answer },
     { channelId: '20', requesterId, meter: { sentMessages() {} } } as unknown as ActiveRequest);
-  assert.deepEqual(await send(user.id, content), { id: '22', count: 3 });
+  assert.deepEqual(await send(user.id, content), {
+    success: true, messagesSent: 3, channelId: '20', messageId: '22', messageIds: ['22', '23', '24'],
+    username: author.username, userId: author.id,
+  });
   await send('99', '別の人への返信');
   let partial = false;
   channel.send = async () => {
     if (partial) throw new Error('failed to send the rest');
     partial = true;
-    return { id: String(++id) };
+    return { id: String(++id), author };
   };
   await assert.rejects(send(user.id, '途中'.repeat(1100)), /failed to send/);
   const file = path.join(dir, 'memory/1/20/2.json');
