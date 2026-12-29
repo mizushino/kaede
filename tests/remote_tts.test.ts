@@ -10,7 +10,7 @@ const signal = new AbortController().signal;
 const pcm = (bytes: number[]) =>
   new Response(Uint8Array.from(bytes), { headers: { 'Content-Type': 'audio/pcm' } });
 
-for (const voice of ['voice1', 'voice2']) {
+for (const voice of ['voice1', 'voice2', 'voice3']) {
   test(`${voice} uses the Base preset without reading or sending a VoiceDesign instruction`, async t => {
     const bodies: unknown[] = [];
     t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {

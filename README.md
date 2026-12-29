@@ -112,7 +112,7 @@ Discord で `/` を入力し、Kaede のコマンドを選びます。表の `<�
 2. ローカル合成も使うホストでは `npm run voice:setup` で音声認識と合成を準備します。新規導入時は共有の `.voice/` に約 2.4 GiB 必要です。旧モデルから移行する場合も再実行してください。合成をすべて別サーバーで行う場合は `npm run voice:setup -- --asr-only` で認識だけを準備できます。
 3. `npm run setup -- wakaba` の「詳細設定を編集」で「ボイスチャットを有効化」を選びます。`VOICE_ENABLED` は `"1"` で有効、`"0"` または未設定で無効です。
 4. ローカル合成なら API のベース URL は未設定にします。外部合成なら `https://voice.example/v1` のように末尾が `/v1` の URL を指定し、次の非表示の入力欄に音声 API 専用キーを入力します。先頭の `Bearer ` はボットが付けます。HTTP ではキーと返答本文が暗号化されないため HTTPS を推奨します。
-5. 外部合成ではサーバーに合わせて声を選びます。`custom`（既定）は VoiceDesign、`voice1` と `voice2` は Qwen3-TTS 1.7B Base サーバーの登録音声を使います。設定はボットごとに `policy.json` の `VOICE_API_VOICE` に保存します。
+5. 外部合成ではサーバーに合わせて声を選びます。`custom`（既定）は VoiceDesign、`voice1`、`voice2`、`voice3` は Qwen3-TTS 1.7B Base サーバーの登録音声を使います。設定はボットごとに `policy.json` の `VOICE_API_VOICE` に保存します。
 6. 保存後は `npm run doctor -- wakaba` でオフライン診断、`npm run voice:check -- wakaba` で実際の設定による定型文の合成・Opus 変換・認識を確認します。接続できてからボットを再起動します。
 
 URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede/wakaba/.env` の `VOICE_API_KEY` に保存されます。管理用バックアップにもキーが含まれます。接続先を変更すると以前のキーは削除されます。ローカルに戻す場合はローカル合成モデルを準備し、セットアップの URL 入力で `:clear` を指定します。API 接続に失敗したときの自動切り替えはありません。
@@ -120,7 +120,7 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 **音声と会話データの扱い**
 
 - [Haas-ja-v1.5 の公式 ONNX INT8 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) で日本語を認識します。ローカル合成には [Qwen3-TTS 1.7B VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) の [GGUF 変換版](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF) の Q4_K_M と Q8_0 音声コーデックを [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) で使います。
-- 合成言語は日本語です。ローカル合成と `custom` では [voice/description.txt](voice/description.txt) の声質と話し方をボット間で共有します。外部合成では返答本文を `POST /v1/audio/speech` に送ります。`custom` では声の説明を `instruction` に入れ、`voice1` と `voice2` では `instruction` を省略します。
+- 合成言語は日本語です。ローカル合成と `custom` では [voice/description.txt](voice/description.txt) の声質と話し方をボット間で共有します。外部合成では返答本文を `POST /v1/audio/speech` に送ります。`custom` では声の説明を `instruction` に入れ、登録音声では `instruction` を省略します。
 - ボットは音声ファイルを保存しません。利用者の音声は合成 API には送りません。発話の文字起こしは Discord に自動投稿せず、通常のチャットと同じ AI・履歴・学習処理に渡します。GROWTH が有効なら発話と返信も学習対象です。プロバイダー側の保存や利用料金は契約に従います。
 - GROWTH は `/voice join` で参加した本人の発話と、投稿に成功した返事を同じ学習記録に保存します。途中の返事や、聞き返しに対する本人の回答も会話順に残します。操作の承認や、URL・トークンなどを検出した内容は対象外です。AI による振り返りを有効にすると、保存内容が設定先の AI に送られます。
 - `/voice history` は実行したボイスチャンネルの履歴を表示します。通常のテキストチャンネルで実行すると、今いる通話の履歴を表示します。「振り返り済み」には、確認した結果、新しい手順を採用しなかった会話も含みます。通話先のチャットで `/growth forget` を実行すると、そのチャンネルの自分の音声履歴とテキストを含む学習データが削除されます。

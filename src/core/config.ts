@@ -6,7 +6,7 @@ import { workspacePath, storageRoot } from './workspace_paths.js';
 
 export const botId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/;
 export const providers = ['copilot', 'claude', 'codex', 'antigravity', 'acp'] as const;
-export const apiVoice = z.enum(['custom', 'voice1', 'voice2']);
+export const apiVoice = z.enum(['custom', 'voice1', 'voice2', 'voice3']);
 export type ApiVoice = z.infer<typeof apiVoice>;
 
 export function growthEnabled(env = process.env) {

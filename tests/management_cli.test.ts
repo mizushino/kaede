@@ -527,10 +527,12 @@ test('speech settings bind the hidden key to the remote endpoint and keep doctor
   await saveWizard(choose(advanced), root, p.id, true);
   assert.equal(current().VOICE_API_KEY, apiKey);
   assert.equal(current().VOICE_API_VOICE, 'voice1');
-  await saveWizard(choose({ ...advanced, '音声合成 API の声': 'voice2' }), root, p.id, true);
-  assert.equal(current().VOICE_API_VOICE, 'voice2');
-  assert.equal(current().VOICE_API_BASE_URL, 'https://voice.invalid/v1');
-  assert.equal(current().VOICE_API_KEY, apiKey);
+  for (const voice of ['voice2', 'voice3']) {
+    await saveWizard(choose({ ...advanced, '音声合成 API の声': voice }), root, p.id, true);
+    assert.equal(current().VOICE_API_VOICE, voice);
+    assert.equal(current().VOICE_API_BASE_URL, 'https://voice.invalid/v1');
+    assert.equal(current().VOICE_API_KEY, apiKey);
+  }
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network request'); });
   const lines: string[] = [];
   await doctor({ ...input(), print: text => lines.push(text) }, root, p.id);
