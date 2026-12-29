@@ -180,8 +180,10 @@ test('questions are removed on timeout', async t => {
   assert.equal(consumeQuestionReply(post('late')), false);
 });
 
-function copilotTurn(t: TestContext) {
+function copilotTurn(t: TestContext, timeout?: number) {
   const chat = fixture(t);
+  if (timeout === undefined) delete process.env.COPILOT_TURN_TIMEOUT_MS;
+  else process.env.COPILOT_TURN_TIMEOUT_MS = String(timeout);
   process.env.USER_RESPONSE_TIMEOUT_MS = '300000';
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1 });
   const controller = new AbortController();
@@ -223,12 +225,24 @@ test('Copilot suspends only the time spent waiting for input, including overlapp
   react('999', '✅');
   assert.equal(await approval, true);
   assert.equal(messenger.activeRequest?.questionAsked, true);
-  t.mock.timers.tick(159_999);
+  t.mock.timers.tick(579_999);
   assert.equal(abort.mock.callCount(), 0);
   t.mock.timers.tick(1);
   await rejected;
   assert.equal(abort.mock.callCount(), 1);
   assert.equal(messenger.pauseForInput, undefined);
+});
+
+test('Copilot uses the configured turn deadline and keeps the timer across tool calls', async t => {
+  const { abort, events, turn } = copilotTurn(t, 900_000);
+  const rejected = assert.rejects(turn, /Timeout/);
+  t.mock.timers.tick(600_000);
+  events.emit('sdk', { type: 'tool.execution_start', data: { toolName: 'run_func' } });
+  t.mock.timers.tick(299_999);
+  assert.equal(abort.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  await rejected;
+  assert.equal(abort.mock.callCount(), 1);
 });
 
 test('cancelling a Copilot turn also closes pending questions and denies manual approvals', async t => {

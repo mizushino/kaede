@@ -45,6 +45,10 @@ test('only named bots use their own policy, credentials and paths', t => {
 
 test('unsupported settings cannot be silently dropped', () => {
   assert.throws(() => validatePolicy({ GROWTH_MAX_AI_CALLS: '20' }), /Unsupported policy key/);
+  assert.equal(validatePolicy({ COPILOT_TURN_TIMEOUT_MS: '900000' }).COPILOT_TURN_TIMEOUT_MS, '900000');
+  for (const value of ['0', '-1', '1.5', '2147483648', 'bad', '']) {
+    assert.throws(() => validatePolicy({ COPILOT_TURN_TIMEOUT_MS: value }), /COPILOT_TURN_TIMEOUT_MS/);
+  }
 });
 
 test('startup refuses missing settings and interrupted writes without affecting other bots', t => {

@@ -2,6 +2,7 @@ import { CopilotSession } from '@github/copilot-sdk';
 import type { ElicitationContext, ElicitationResult, MessageOptions, ResumeSessionConfig, SessionEvent, Tool } from '@github/copilot-sdk';
 import path from 'path';
 import type { CopilotClientManager } from '../core/client.js';
+import { copilotTurnTimeout } from '../core/config.js';
 import { FunctionLoader } from '../core/functions.js';
 import { createTools, type ToolContext } from '../core/tools.js';
 import { createPermissionHandler, type PermissionConfig } from '../core/permissions.js';
@@ -98,7 +99,7 @@ export class CopilotCodeProvider extends BaseProvider {
 		});
 	}
 
-	private async sendAndWaitForDiscordReply(session: CopilotSession, options: MessageOptions, timeoutMs = 180_000): Promise<void> {
+	private async sendAndWaitForDiscordReply(session: CopilotSession, options: MessageOptions, timeoutMs = copilotTurnTimeout()): Promise<void> {
 		const { messenger } = this.context;
 		const request = messenger.activeRequest;
 		const signal = request?.signal;

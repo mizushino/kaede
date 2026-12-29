@@ -29,7 +29,7 @@ ANTIGRAVITY_APPROVAL_MODE ANTIGRAVITY_ARGS ANTIGRAVITY_COMMAND
 ANTHROPIC_BASE_URL CLAUDE_COMMAND CLAUDE_ARGS CLAUDE_ALLOWED_TOOLS CLAUDE_DISALLOWED_TOOLS CLAUDE_PERMISSION_MODE
 CODEX_APPROVAL_POLICY CODEX_AUTO_COMPACT_TOKEN_LIMIT CODEX_BASE_URL CODEX_MODELS CODEX_NETWORK_DISABLED
 CODEX_PATH CODEX_SANDBOX_MODE CODEX_WEB_SEARCH_DISABLED
-COPILOT_CLI_PATH COPILOT_MAX_CONTEXT_WINDOW_TOKENS COPILOT_MAX_PROMPT_TOKENS COPILOT_MODEL COPILOT_PROVIDER_TYPE
+COPILOT_CLI_PATH COPILOT_MAX_CONTEXT_WINDOW_TOKENS COPILOT_MAX_PROMPT_TOKENS COPILOT_MODEL COPILOT_PROVIDER_TYPE COPILOT_TURN_TIMEOUT_MS
 COPILOT_PROVIDER_BASE_URL COPILOT_BUFFER_EXHAUSTION_THRESHOLD COPILOT_BACKGROUND_COMPACTION_THRESHOLD
 GROWTH_ACCEPTANCE_JSON GROWTH_ADMIN_IDS GROWTH_AUTO_APPLY GROWTH_AUTO_ROLLBACK GROWTH_CANDIDATES
 GROWTH_CHAT_URL GROWTH_CRON GROWTH_CURIOSITY_ENABLED GROWTH_ENABLED GROWTH_EVALUATION
@@ -48,6 +48,7 @@ export function validatePolicy(input: unknown): Record<string, string> {
   if (data.AGENT_PROVIDER) z.enum(providers).parse(data.AGENT_PROVIDER);
   if (data.RESPONSE_MODE) z.enum(['mention', 'keyword', 'all', 'off']).parse(data.RESPONSE_MODE);
   if (data.SESSION_SCOPE) z.enum(['channel', 'server']).parse(data.SESSION_SCOPE);
+  if (data.COPILOT_TURN_TIMEOUT_MS !== undefined) copilotTurnTimeout(data);
   if (data.GROWTH_EVALUATION) z.enum(['smallest', 'speed']).parse(data.GROWTH_EVALUATION);
   for (const [key, max] of Object.entries({
     GROWTH_MAX_RUNTIME_MINUTES: 1440, GROWTH_MAX_RETRIES: 5, GROWTH_CANDIDATES: 5,
@@ -61,6 +62,16 @@ export function validatePolicy(input: unknown): Record<string, string> {
     if (data[key] && data[key].split(',').some(id => !/^\d{1,20}$/.test(id.trim()))) throw new Error('Invalid ' + key);
   }
   return data;
+}
+
+export function copilotTurnTimeout(env: NodeJS.ProcessEnv = process.env) {
+  const value = env.COPILOT_TURN_TIMEOUT_MS;
+  if (value === undefined) return 600_000;
+  // Node timers outside the signed 32-bit range fire almost immediately.
+  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 2_147_483_647) {
+    throw new Error('Invalid COPILOT_TURN_TIMEOUT_MS');
+  }
+  return Number(value);
 }
 
 export function listBots(root = process.cwd()): string[] {

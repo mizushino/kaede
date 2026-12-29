@@ -189,7 +189,7 @@ GROWTH が有効な場合、サーバー内の会話にはチャンネル・ス�
 
 `PERMISSION_AUTO_APPROVE` は、プロバイダーから Kaede に届く承認要求の扱いを決めます。確認が必要な場合は Discord の ✅ / ❌ で回答します。待ち時間は `USER_RESPONSE_TIMEOUT_MS` で指定し、既定は 300,000 ミリ秒です。
 
-Copilot は確認質問と承認の回答を待つ間、180 秒の応答タイマーを止めます。すべての回答待ちが終わると残り時間から再開し、依頼を中断すると未回答の質問も取り消します。
+Copilot は確認質問と承認の回答を待つ間、応答タイマー（`COPILOT_TURN_TIMEOUT_MS`、既定 10 分）を止めます。すべての回答待ちが終わると残り時間から再開し、依頼を中断すると未回答の質問も取り消します。
 
 | 設定 | 動作 |
 | --- | --- |
@@ -258,6 +258,7 @@ AGENT_MODEL=llama3
 | --- | --- |
 | `COPILOT_PROVIDER_TYPE` | `openai`（既定）、`azure`、`anthropic` |
 | `COPILOT_PROVIDER_API_KEY` | 接続先が認証を要求する場合の API キー |
+| `COPILOT_TURN_TIMEOUT_MS` | Copilot の 1 回の処理を待つ時間。既定は 600,000 ミリ秒（10 分）。`policy.json` に `"COPILOT_TURN_TIMEOUT_MS": "900000"` を設定して再起動すると 15 分になります。質問や承認の回答待ちは含みません |
 | `COPILOT_MAX_CONTEXT_WINDOW_TOKENS` | 入出力の合計上限 |
 | `COPILOT_MAX_PROMPT_TOKENS` | 入力上限。履歴圧縮の判断で優先される値 |
 | `COPILOT_BACKGROUND_COMPACTION_THRESHOLD` | バックグラウンドで圧縮を開始する使用率（0〜1） |
