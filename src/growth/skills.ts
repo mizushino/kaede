@@ -157,4 +157,4 @@ export function replay(all: Skill[], candidate: Skill) {
   };
 }
 
-export type Planner = (events: Experience[], skills: Skill[]) => Promise<Proposal | null>;
+export type Planner = (events: Experience[], skills: Skill[], canRetry?: () => boolean) => Promise<Proposal | null>;

@@ -396,7 +396,10 @@ export class GrowthStore {
         if (!batch.some(e => !e.reviewed)) continue;
         let proposal: Proposal | null;
         try {
-          proposal = previewSchema.nullable().parse(await this.planner(batch, usable(profile.skills)));
+          // A forget or reset during backoff must prevent another submission
+          // of the old conversation, even if a new profile already exists.
+          const canRetry = () => this.read(user)?.session === snapshot.session;
+          proposal = previewSchema.nullable().parse(await this.planner(batch, usable(profile.skills), canRetry));
         } catch (error) {
           if (error instanceof DiscordSkillError) {
             // Leave the evidence pending for a retry after the function is fixed.

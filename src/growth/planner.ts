@@ -8,7 +8,7 @@ import { goalInstructions, selectedInterest } from './strategy.js';
 
 export function createPlanner(env: NodeJS.ProcessEnv): Planner {
   const curious = curiosityEnabled(env);
-  return async (events, skills) => {
+  return async (events, skills, canRetry) => {
     const vocabulary = loadVocabulary(env);
     const preview = async (proposal: Proposal | null) => {
       if (!proposal) return null;
@@ -77,7 +77,7 @@ export function createPlanner(env: NodeJS.ProcessEnv): Planner {
       if (!pending[index] || String(index) !== draft.source) throw new InvalidModelResponse('source');
       if (draft.triggers.some(sensitive)) throw new InvalidModelResponse('triggers');
       return { ...draft, source: pending[index].id };
-    });
+    }, canRetry);
     return preview(proposal);
   };
 }

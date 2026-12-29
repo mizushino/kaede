@@ -35,7 +35,7 @@ function reflection(t: TestContext) {
     return reply;
   };
   const profile = () => JSON.parse(fs.readFileSync(path.join(dir, 'memory/1/2/3.json'), 'utf8'));
-  return { run, profile };
+  return { run, profile, store };
 }
 
 const proposal = { source: '0', goal: '予報の確認', lesson: '降水確率を確認', triggers: ['天気'], steps: ['rain'] };
@@ -59,6 +59,19 @@ test('growth run retries an invalid proposal within the metered budget and adopt
       assert.equal(control.db.prepare('SELECT n FROM usage WHERE kind=?').get(kind)?.n, 2);
     }
   } finally { control.db.close(); }
+});
+
+test('growth run never resends a forgotten conversation when a retry is due', async t => {
+  const { run, store, profile } = reflection(t);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    store.forget('3');
+    store.record('3', '5678', '次の依頼');
+    return response({ ...proposal, steps: ['unknown'] });
+  });
+  assert.match(await run(), /経験 1 件/);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(profile().events.map((e: { id: string }) => e.id), ['5678']);
+  assert.ok(!profile().events[0].reviewed);
 });
 
 test('automatic learning routes complete replies and ratings to the right user and guild channel', async t => {

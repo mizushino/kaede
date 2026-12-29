@@ -146,12 +146,12 @@ export async function withControl<T>(env: NodeJS.ProcessEnv, fn: (run: Control) 
   }
 }
 
-export async function retry<T>(fn: () => Promise<T>) {
+export async function retry<T>(fn: (attempt: number) => Promise<T>) {
   const retries = control()?.retries ?? 0;
   for (let attempt = 0; ; attempt++) {
     timeout(1);
     try {
-      return await fn();
+      return await fn(attempt);
     } catch (error) {
       if (attempt >= retries || error instanceof BudgetExceeded || error instanceof PermanentFailure || error instanceof GrowthPaused) throw error;
       await delay(timeout(250 * 2 ** attempt), undefined, { signal: control()?.guard?.signal });

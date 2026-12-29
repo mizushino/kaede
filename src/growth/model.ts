@@ -50,10 +50,12 @@ export async function askModel(env: NodeJS.ProcessEnv, instructions: string, dat
 // send the rejected draft, validation errors or provider diagnostics back.
 export async function askValidatedModel<T>(
   env: NodeJS.ProcessEnv, instructions: string, data: unknown, validate: (value: unknown) => T,
-): Promise<T> {
+  canRetry?: () => boolean,
+): Promise<T | null> {
   const prompt = JSON.stringify(data);
   let correction = '';
-  return retry(async () => {
+  return retry(async attempt => {
+    if (attempt && canRetry && !canRetry()) return null;
     const system = instructions + correction;
     const meter = startMeter(env, Buffer.byteLength(system) + Buffer.byteLength(prompt));
     try {
