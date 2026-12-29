@@ -14,7 +14,7 @@ export function observeReplies(client: Client, observer: ReplyObserver) {
   observers.set(client, observer);
 }
 
-function* chunks(text: string) {
+export function* discordChunks(text: string) {
   while (text.length > 2000) {
     let end = text.lastIndexOf('\n', 1999) + 1;
     if (!end) end = text.lastIndexOf(' ', 1999) + 1;
@@ -54,7 +54,7 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
       }).catch(() => logger.warn('[Voice] Failed to complete spoken reply'));
       return { success: true, channelId, voiceQueued: true, messagesSent: 0, messageIds: [] };
     }
-    const parts = [...chunks(content ?? '')];
+    const parts = [...discordChunks(content ?? '')];
     if (!parts.length && !imagePath) throw new Error('A message or attachment is required');
     const channel = await client.channels.fetch(channelId);
     if (!isChatChannel(channel)) {

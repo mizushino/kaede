@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
-import { monthly } from '../src/growth/report.js';
+import { dashboard, monthly } from '../src/growth/report.js';
 import { GrowthChannels } from '../src/growth/store.js';
 import { growthCycle, progress } from '../src/growth/cycle.js';
 import { loadGrowthConfig } from '../src/growth/runner.js';
 import { advanceProject, research } from '../src/growth/project.js';
 import { handleGrowthCommand } from '../src/discord/growth.js';
-import { WorkspaceImpact } from '../src/growth/outcomes.js';
+import { chatCounts, WorkspaceImpact } from '../src/growth/outcomes.js';
 import { propose } from '../src/growth/proposal.js';
 import { withControl, databasePath } from '../src/growth/control.js';
 
@@ -23,7 +23,7 @@ function setup(t: TestContext) {
   return { env,channels,store };
 }
 
-test('month and offline dashboard contain only aggregate observations, replace late feedback and exclude forgotten users', async t=>{
+test('monthly reports and dashboards contain only aggregates, replace late feedback and exclude forgotten users', async t=>{
   const {env,channels,store}=setup(t);
   const run=()=>growthCycle(env,loadGrowthConfig(env),channels);
   store.record('3','123','私の秘密<script>alert(0)</script>');
@@ -41,14 +41,17 @@ test('month and offline dashboard contain only aggregate observations, replace l
   const html=monthly(env,undefined,true);
   assert.match(html,/default-src 'none'/);
   assert.match(html,/<meter/);
-  assert.doesNotMatch(html+text,/秘密|<script|alert\(|不明です|計算|コード読解|資料検索/);
+  const markdown=dashboard(env);
+  assert.match(markdown,/^`\d{2}日` 依頼 1・返信 1・低評価 1$/m);
+  assert.doesNotMatch(html+text+markdown,/秘密|<script|alert\(|不明です|計算|コード読解|資料検索/);
   assert.throws(()=>monthly(env,'2026-99'));
   store.forget('3');
   await run();
   assert.match(monthly(env),/記録はありません/);
+  assert.doesNotMatch(dashboard(env),/日別の内訳/);
 });
 
-test('Discord report commands are ephemeral and global data requires a configured administrator',async t=>{
+function discordReports(t: TestContext) {
   const {env,channels}=setup(t);
   const restore={...process.env};
   t.after(()=>{
@@ -59,20 +62,54 @@ test('Discord report commands are ephemeral and global data requires a configure
   });
   process.env.CONFIG_DIR=env.CONFIG_DIR;
   process.env.GROWTH_ADMIN_IDS='7';
-  const call=async(id:string,action:string)=>{
-    const replies: unknown[]=[];
+  const call=async(id:string,action:string,month?:string)=>{
+    const replies: string[]=[];
+    type Reply = { content:string, flags?:number, files?:unknown };
     await handleGrowthCommand({
-      guildId:'1',channelId:'2',user:{id},options:{getSubcommand:()=>action,getString:()=>undefined},
+      guildId:'1',channelId:'2',user:{id},options:{getSubcommand:()=>action,getString:()=>month},
       deferReply: async (options: {flags:number})=>assert.equal(options.flags,MessageFlags.Ephemeral),
-      editReply:async (result:unknown)=>replies.push(result),
+      editReply: async (result:string|Reply)=>{
+        assert.equal(replies.length,0);
+        if (typeof result !== 'string') assert.equal(result.files,undefined);
+        replies.push(typeof result === 'string' ? result : result.content);
+      },
+      followUp: async (result:Reply)=>{
+        assert.ok(replies.length);
+        assert.equal(result.flags,MessageFlags.Ephemeral);
+        assert.equal(result.files,undefined);
+        replies.push(result.content);
+      },
     } as unknown as ChatInputCommandInteraction,channels,()=>{});
-    assert.equal(replies.length,1);
-    return replies[0];
+    return replies;
   };
-  for(const action of ['monthly','dashboard','progress']) assert.match(String(await call('3',action)),/管理者専用/);
-  assert.match(String(await call('7','monthly')),/成長記録/);
-  const reply=await call('7','dashboard') as {files:{attachment:Buffer}[]};
-  assert.match(reply.files[0].attachment.toString(),/^<!doctype html>/);
+  return {env,call};
+}
+
+test('Discord report commands are ephemeral and global data requires a configured administrator',async t=>{
+  const {call}=discordReports(t);
+  for(const action of ['monthly','dashboard','progress']) assert.match((await call('3',action))[0],/管理者専用/);
+  assert.match((await call('7','monthly'))[0],/成長記録/);
+  assert.match((await call('7','dashboard','2026-13'))[0],/YYYY-MM/);
+  const replies=await call('7','dashboard');
+  assert.equal(replies.length,1);
+  assert.match(replies[0],/^## \d{4}-\d{2} の成長記録\nこの月の会話記録はありません。/);
+  assert.doesNotMatch(replies[0],/html/i);
+});
+
+test('Discord dashboard keeps all 31 daily rows readable in private Markdown messages',async t=>{
+  const {env,call}=discordReports(t);
+  const counts={...chatCounts(),requests:100000,replies:90000,corrected:10000,failures:10000,up:30000,down:20000,used:40000};
+  const dates=Array.from({length:31},(_,i)=>String(i+1).padStart(2,'0'));
+  await withControl(env,async run=>{
+    const rows=Object.fromEntries(dates.map(day=>['202601'+day,counts]));
+    run.set('conversations',JSON.stringify({...rows,20260201:{...chatCounts(),requests:1}}));
+  });
+  const replies=await call('7','dashboard','2026-01');
+  assert.ok(replies.length>1);
+  assert.ok(replies.every(part=>part.length<=2000));
+  assert.match(replies[0],/^## 2026-01 の成長記録\n\*\*依頼 3100000件　返信 2790000件　手順使用 1240000件\*\*/);
+  const lines=replies.flatMap(part=>part.split('\n')).filter(line=>line.startsWith('`'));
+  assert.deepEqual(lines,dates.map(day=>'`'+day+'日` 依頼 100000・返信 90000・訂正 10000・失敗 10000・好評 30000・低評価 20000・手順使用 40000'));
 });
 
 test('research accepts only approved static sources, rejects redirection and ungrounded evidence',async t=>{

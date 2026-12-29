@@ -1,5 +1,5 @@
 import { isAdmin } from '../security/admin.js';
-import { monthly } from '../growth/report.js';
+import { dashboard, monthly } from '../growth/report.js';
 import { growthCycle, progress } from '../growth/cycle.js';
 import { GrowthPaused, isPaused, setPaused } from '../growth/stop.js';
 import { GrowthRunner, loadGrowthConfig } from '../growth/runner.js';
@@ -11,7 +11,7 @@ import { MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction, ty
 import { GrowthChannels } from '../growth/store.js';
 import { createPlanner } from '../growth/planner.js';
 import { logger } from '../core/logger.js';
-import { observeReplies } from './delivery.js';
+import { discordChunks, observeReplies } from './delivery.js';
 
 export const growthCommand = new SlashCommandBuilder()
   .setName('growth').setDescription('自分の会話から学ぶ設定と実験')
@@ -28,7 +28,7 @@ export const growthCommand = new SlashCommandBuilder()
   .addSubcommand(s => s.setName('recover').setDescription('自分の学習ファイルが破損した場合に手順を復旧'))
   .addSubcommand(s => s.setName('monthly').setDescription('管理者用　会話と AI 利用量の月間レポート')
     .addStringOption(o => o.setName('month').setDescription('対象月 YYYY-MM')))
-  .addSubcommand(s => s.setName('dashboard').setDescription('管理者用　月間の会話集計をオフラインHTMLで取得')
+  .addSubcommand(s => s.setName('dashboard').setDescription('管理者用　会話の月間集計と日別の内訳をMarkdownで表示')
     .addStringOption(o => o.setName('month').setDescription('対象月 YYYY-MM')))
   .addSubcommand(s => s.setName('progress').setDescription('管理者用　開発計画、会話の振り返りと実行状況を確認'))
   .addSubcommand(s => s.setName('pause').setDescription('管理者用　このボットの自主実験と学習処理を停止'))
@@ -130,9 +130,16 @@ export async function handleGrowthCommand(
           await interaction.editReply('対象月は YYYY-MM で指定してください。');
           return;
         }
-        const result = monthly(process.env, month, action === 'dashboard');
-        await interaction.editReply(action === 'dashboard'
-          ? { files: [{ attachment: Buffer.from(result), name: 'growth.html' }] } : result);
+        if (action === 'monthly') {
+          await interaction.editReply(monthly(process.env, month));
+          return;
+        }
+        const [first, ...rest] = discordChunks(dashboard(process.env, month));
+        const allowedMentions = { parse: [] };
+        await interaction.editReply({ content: first, allowedMentions });
+        for (const content of rest) {
+          await interaction.followUp({ content, allowedMentions, flags: MessageFlags.Ephemeral });
+        }
       }
       else if (action === 'progress') await interaction.editReply(progress(process.env));
       else if (action === 'doctor') await interaction.editReply(await diagnosis(process.env));

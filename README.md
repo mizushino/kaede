@@ -223,7 +223,7 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 | --- | --- | --- |
 | `/growth progress` | `npm run growth -- progress` | 4 週間の計画、未解決の課題、自己改修レビュー、実験、集計日記を確認 |
 | `/growth monthly [month]` | `npm run growth -- monthly` | 会話、評価、トークン、推定費用の月間集計を表示 |
-| `/growth dashboard [month]` | `npm run --silent growth -- dashboard > growth.html` | 日別の集計をオフライン用 HTML で取得 |
+| `/growth dashboard [month]` | `npm run --silent growth -- dashboard > growth.html` | 月間集計と日別の内訳を Discord で本人だけに Markdown 表示。CLI ではオフライン用 HTML を保存 |
 | `/growth doctor` | `npm run growth -- doctor` | 設定、空き容量、DB、実験・コミットの残り枠を診断。自己改修が有効なら Git と隔離テスト環境も確認 |
 | `/growth pause` | `npm run growth -- pause` | 振り返りや実験を停止し、進行中の推論結果を破棄 |
 | `/growth resume` | `npm run growth -- resume` | 再開し、次回の処理で未処理分を再試行 |
