@@ -631,7 +631,7 @@ argument-hint: 要約したい文章
 | --- | --- |
 | メッセージの送信、履歴の取得、チャンネル一覧、質問 | `send_message`、`get_messages`、`get_channels`、`ask_user` |
 | 定期タスクの登録、一覧、削除 | `add_schedule`、`list_schedules`、`remove_schedule` |
-| 関数の一覧、読み取り、作成・更新、削除、実行 | `list_funcs`、`read_func`、`write_func`、`delete_func`、`run_func` |
+| 関数の一覧、読み取り、作成・更新、削除、模擬検証、実行 | `list_funcs`、`read_func`、`write_func`、`delete_func`、`verify_func`、`run_func` |
 
 Copilot は SDK のツールを使い、Claude、Codex、Antigravity、汎用 ACP は同梱の MCP サーバーからローカル接続でボットに操作を依頼します。セッションごとの認証を使い、Discord トークンはボット側で管理します。各 SDK や CLI の組み込みツールは、そのプロバイダーの権限設定に従います。
 
@@ -661,6 +661,29 @@ export function createTools(_ctx: unknown) {
 `write_func` で作成した関数は `run_func` から呼び出せます。Copilot はセッション開始時に関数を登録します。`createTools` に渡すオブジェクトは空です。パラメーターには Zod または JSON Schema を使えます。TypeScript は型を削除して実行できる構文を使ってください。
 
 ファイルは 256 KiB までです。Linux で関数の読み込みと実行をそれぞれ別プロセスに分離し、定義の確認は 3 秒、実行は 10 秒で打ち切ります。ボットの環境変数やワークスペース内の他のファイルは利用できません。ネットワーク通信は遮断していないので、引数に秘密を含めず、導入するコードを確認してください。
+
+### 自作関数を検証する
+
+`verify_func` に架空の引数と期待値を渡すと、隔離ワーカーでハンドラーを実行し、出力が一致するか確認できます。通常の関数は `expected: { result: 値 }`、Discord 操作は `expected: { discord: リクエスト }` を使います。例として、[投稿編集の関数](examples/discord_api.ts) を `functions/discord_api.ts` に置いた場合は次の引数で検証できます。
+
+```json
+{
+  "filename": "discord_api.ts",
+  "tool": "edit_own_message",
+  "args": { "channelId": "123", "messageId": "456", "content": "訂正" },
+  "expected": {
+    "discord": {
+      "method": "PATCH",
+      "path": "/channels/123/messages/456",
+      "body": { "content": "訂正", "allowed_mentions": { "parse": [] } }
+    }
+  }
+}
+```
+
+成功時は `{ verified: true, simulated: true }` を返します。ボットの Discord クライアントには送信しません。実際の投稿の存在や操作権限は確認できません。検証ではハンドラー自体が動くので、外部通信などの副作用があるコードは事前に確認してください。
+
+`write_func` で `reaction.ts` の `add_reaction` と `remove_reaction`、または `edit.ts` の `edit_message` か `edit_own_message` を保存する際は、自動で送信先・操作・内容を照合します。`.js` と `.mjs` にも対応します。検証失敗時は以前のファイルを保持します。
 
 ### 自作関数から Discord REST API を呼ぶ
 

@@ -7,6 +7,7 @@ import { describeFunction, MAX_FUNCTION_BYTES, runIsolatedFunction } from '../se
 import { growthEnabled } from './config.js';
 import type { ActiveRequest } from './queue_state.js';
 import { runDiscordOperation } from './discord_api.js';
+import { failedResult, FunctionVerificationError, verifyDiscordSkill, verifyFunction } from './function_verification.js';
 import { areFunctionManagementToolsEnabled } from './tool_features.js';
 import { storageRoot, workspacePath } from './workspace_paths.js';
 
@@ -15,6 +16,9 @@ const writeFileArgs = fileName.extend({ content: z.string() });
 const invokeArgs = fileName.extend({
   tool: z.string().min(1),
   args: z.record(z.string(), z.unknown()).optional(),
+});
+const verifyArgs = invokeArgs.extend({
+  expected: z.union([z.strictObject({ discord: z.unknown() }), z.strictObject({ result: z.unknown() })]),
 });
 const extension = /\.(ts|js|mjs)$/;
 
@@ -114,6 +118,7 @@ export class FunctionService {
       // Only the selected source and arguments cross the process boundary.
       const result = await runIsolatedFunction({ source, typescript: filename.endsWith('.ts'), tool, args },
         undefined, (action, target) => runDiscordOperation(request, action, target));
+      if (failedResult(result)) throw new FunctionVerificationError('Function reported a failure.');
       failed = false;
       return result;
     } finally {
@@ -127,7 +132,16 @@ export class FunctionService {
       case 'read_func': return { content: await this.read(fileName.parse(args).filename) };
       case 'write_func': {
         const { filename, content } = writeFileArgs.parse(args);
+        const skill = /^(reaction|edit)\.(?:ts|m?js)$/.exec(filename)?.[1];
+        if (skill === 'reaction' || skill === 'edit') {
+          this.file(filename);
+          await verifyDiscordSkill(skill, content, filename.endsWith('.ts'), true);
+        }
         return { success: true, path: await this.write(filename, content) };
+      }
+      case 'verify_func': {
+        const { filename, tool, args: input, expected } = verifyArgs.parse(args);
+        return verifyFunction(await this.read(filename), filename.endsWith('.ts'), tool, input ?? {}, expected);
       }
       case 'delete_func':
         await this.delete(fileName.parse(args).filename);

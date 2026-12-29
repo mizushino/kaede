@@ -112,7 +112,7 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'write_func',
-    description: 'Write a standalone ESM .ts/.js/.mjs file exporting name, description and createTools() returning tools with name, description, parameters (Zod or JSON schema) and handler. No credentials, bot context or file access. Invoke with run_func. ' + discordFunctionGuide,
+    description: 'Write a standalone ESM .ts/.js/.mjs file exporting name, description and createTools() returning tools with name, description, parameters (Zod or JSON schema) and handler. No credentials, bot context or file access. Test with verify_func before claiming success. ' + discordFunctionGuide,
     inputSchema: {
       type: 'object',
       properties: {
@@ -131,6 +131,20 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
         filename: { type: 'string', description: 'Function filename' },
       },
       required: ['filename'],
+    },
+  },
+  {
+    name: 'verify_func',
+    description: 'Test a workspace tool on synthetic inputs without calling the Discord client. Supply expected as {discord: {method, path, body?, query?, ...}} for the exact outgoing request or {result: value} for a plain return value. Use run_func only for an actual requested action.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filename: { type: 'string' },
+        tool: { type: 'string' },
+        args: { type: 'object' },
+        expected: { type: 'object', properties: { discord: { type: 'object' }, result: {} } },
+      },
+      required: ['filename', 'tool', 'args', 'expected'],
     },
   },
   {

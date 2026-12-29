@@ -6,6 +6,7 @@ export const FUNCTION_MANAGEMENT_TOOL_NAMES = [
   'write_func',
   'delete_func',
   'run_func',
+  'verify_func',
 ] as const;
 
 export const SCHEDULE_MANAGEMENT_TOOL_NAMES = [

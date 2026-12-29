@@ -1,6 +1,7 @@
 import type { Client } from 'discord.js';
 import { z } from 'zod';
 import { DiscordApiError } from '../core/discord_api.js';
+import { FunctionVerificationError } from '../core/function_verification.js';
 import type { FunctionService } from '../core/function_service.js';
 import { getDiscordToolContracts } from '../core/tool_contract.js';
 import { activeRequest } from '../core/queue_state.js';
@@ -45,7 +46,7 @@ export function createTools(discord: Client, scheduler: Scheduler | undefined, f
         try {
           return text(await functions.invoke(name, args, request));
         } catch (error) {
-          if (error instanceof DiscordApiError) {
+          if (error instanceof DiscordApiError || error instanceof FunctionVerificationError) {
             return { ...text({ error: error.message }), isError: true };
           }
           throw error;

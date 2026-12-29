@@ -43,7 +43,10 @@ export class FunctionLoader {
         parameters: tool.inputSchema,
         handler: async args => {
           try { return await this.service.invoke(tool.name, args, this.current?.()); }
-          catch (error) { return { error: error instanceof Error ? error.message : 'Function operation failed' }; }
+          catch (error) {
+            const message = error instanceof Error ? error.message : 'Function operation failed';
+            return { resultType: 'failure', textResultForLlm: message, error: message };
+          }
         },
       }));
   }
