@@ -242,6 +242,24 @@ function useRemoteSpeech(t: TestContext, f: ReturnType<typeof fixture>, root?: s
   return bodies;
 }
 
+test('Irodori voice turns send the tagged line intact and add a delivery tag to untagged replies', async t => {
+  const f = fixture(t);
+  const bodies = useRemoteSpeech(t, f);
+  await f.command('join');
+  const line = '[shy] 今日は<emphasis>本当に</emphasis>ありがとう。[pause] <whisper>ここだけの話だけど、すごく嬉しかったんだ。</whisper>';
+  f.conversation.mock.mockImplementationOnce(async message => { await message.voice.speak(line); });
+  f.talk('どうだった？');
+  await setImmediate();
+  await f.setVoice('voice2');
+  f.talk('次の返事。');
+  await setImmediate();
+  assert.equal(f.conversation.mock.calls[0].arguments[0].voice.irodori, true);
+  assert.deepEqual(bodies.map(({ voice, input }) => [voice, input]), [
+    ['voice3', line], ['voice2', '[calm] 次の返事。'],
+  ]);
+  assert.equal(f.played.length, 2);
+});
+
 test('voice set is admin-only, works outside calls and persists per guild without changing the bot default', async t => {
   const f = fixture(t);
   useRemoteSpeech(t, f);
@@ -271,14 +289,15 @@ test('voice set is admin-only, works outside calls and persists per guild withou
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.workspace, 'voices.json'), 'utf8')), { '789': 'voice1' });
 });
 
-test('voice changes apply to the next reply, with one preset for all chunks and voice3 greeting handling', async t => {
+test('voice changes apply to the next reply, with one preset for all tagged chunks', async t => {
   const f = fixture(t);
   const bodies = useRemoteSpeech(t, f);
   await f.command('join');
   await f.setVoice('voice1');
   const playing = Promise.withResolvers<void>();
   f.transport.play.mock.mockImplementationOnce(() => playing.promise);
-  f.talk('こんにちは！聞こえる？');
+  const first = 'あ'.repeat(59) + '！';
+  f.talk('[cheerful] ' + first + '聞こえる？');
   await setImmediate();
   assert.equal(bodies.length, 1);
   await f.setVoice('custom');
@@ -291,8 +310,8 @@ test('voice changes apply to the next reply, with one preset for all chunks and 
     await setImmediate();
   }
   assert.deepEqual(bodies.map(({ voice, input }) => [voice, input]), [
-    ['voice1', 'こんにちは！'], ['voice1', '聞こえる？'], ['custom', '次です。'],
-    ['voice2', 'こんにちは！'], ['voice2', '聞こえる？'], ['voice3', 'こんにちは。 聞こえる？'],
+    ['voice1', '[cheerful] ' + first], ['voice1', '[cheerful] 聞こえる？'], ['custom', '[calm] 次です。'],
+    ['voice2', '[calm] こんにちは！聞こえる？'], ['voice3', '[calm] こんにちは！聞こえる？'],
   ]);
   assert.equal(f.connect.mock.callCount(), 1);
 });
@@ -322,7 +341,7 @@ test('voice3 uses the same Base preset for the greeting and later replies on eve
     f.talk('こんにちは！ふふ、聞こえてるよ。');
     f.talk('今日は何をする？');
     await setImmediate();
-    assert.deepEqual(bodies.splice(0), [expected('こんにちは。 ふふ、聞こえてるよ。'), expected('今日は何をする？')]);
+    assert.deepEqual(bodies.splice(0), [expected('[calm] こんにちは！ふふ、聞こえてるよ。'), expected('[calm] 今日は何をする？')]);
     assert.equal(f.played.length, (i + 1) * 2);
     await f.command('leave');
   }

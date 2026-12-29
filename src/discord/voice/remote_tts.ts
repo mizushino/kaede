@@ -1,4 +1,5 @@
 import type { ApiVoice } from '../../core/config.js';
+import { bisectSpeech, MAX_INPUT } from './irodori.js';
 
 const MAX_PCM_BYTES = 20 * 24_000 * 2;
 class AudioTooLong extends Error {}
@@ -115,7 +116,7 @@ export class RemoteTTS {
   }
 
   async synthesize(text: string, signal: AbortSignal) {
-    if (!validText(text, 100)) throw new Error('Invalid speech text');
+    if (!validText(text, MAX_INPUT)) throw new Error('Invalid speech text');
     return this.render(text, AbortSignal.any([signal, this.session.signal]), 0);
   }
 
@@ -126,13 +127,10 @@ export class RemoteTTS {
       return discordPcm(await this.read(signal, text));
     } catch (error) {
       if (!(error instanceof AudioTooLong) || depth >= 2) throw error;
-      const mid = text.length / 2;
-      const cuts = [...new Intl.Segmenter('ja', { granularity: 'word' }).segment(text)]
-        .map(s => s.index).filter(i => i > 0 && /[\p{L}\p{N}]/u.test(text.slice(0, i)) && /[\p{L}\p{N}]/u.test(text.slice(i)));
-      const cut = cuts.sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))[0];
-      if (!cut) throw error;
-      const first = await this.render(text.slice(0, cut).trim(), signal, depth + 1);
-      const last = await this.render(text.slice(cut).trim(), signal, depth + 1);
+      const parts = bisectSpeech(text);
+      if (!parts) throw error;
+      const first = await this.render(parts[0], signal, depth + 1);
+      const last = await this.render(parts[1], signal, depth + 1);
       if (first.length + last.length > 30 * 48_000 * 4) throw error;
       return Buffer.concat([first, last]);
     }

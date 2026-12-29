@@ -109,6 +109,21 @@ test('spoken input answers only the current question for that participant, never
   assert.deepEqual(clarification.mock.calls.map(c => c.arguments), [['地域は？', '東京']]);
 });
 
+test('only the spoken question carries Irodori tags, leaving choices and history in plain text', async t => {
+  const { client } = fixture(t, VoiceChannel.prototype);
+  const signal = new AbortController().signal;
+  const speak = t.mock.fn(), clarification = t.mock.fn();
+  const voice = { signal, sourceId: '12', irodori: true, speak, clarification, failed() {} };
+  const question = '[curious] <soft>どの地域ですか？</soft>';
+  const pending = askDiscordQuestion(client, { channelId: '100', requesterId: '101', voice }, {
+    question, options: [{ label: '東京' }, { label: '大阪' }], allowFreeform: false,
+  });
+  assert.deepEqual(speak.mock.calls[0].arguments, [question + ' 東京 大阪']);
+  assert.equal(consumeVoiceAnswer('100', '101', signal, performance.now(), '東京。'), true);
+  assert.equal((await pending).answer, '東京');
+  assert.deepEqual(clarification.mock.calls[0].arguments, ['どの地域ですか？', '東京']);
+});
+
 test('spoken choices wait for playback and cannot overlap or take an answer from chat', async t => {
   const { client, messenger, prompt } = fixture(t, VoiceChannel.prototype);
   const playback = Promise.withResolvers<boolean>();

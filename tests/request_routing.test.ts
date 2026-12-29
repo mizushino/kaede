@@ -170,7 +170,8 @@ test('spoken and typed turns share history and model but reply only in the origi
     prompts.push(...data);
     turns.push([request.kind, request.requesterId, request.model, request.voice?.sourceId]);
     if (turns.length === 3) request.voice!.clarification!('何時ごろ？', 'お昼');
-    const args = { channelId: request.channelId, content: '返事' + turns.length };
+    const content = request.voice?.irodori ? '[cheerful] <soft>返事3</soft>' : '返事' + turns.length;
+    const args = { channelId: request.channelId, content };
     if (turns.length === 3) {
       messenger.activeRequest = request;
       const send = copilotTools({ messenger, request: () => request, model: request.model })
@@ -202,7 +203,7 @@ test('spoken and typed turns share history and model but reply only in the origi
     ...input, author: { id: '3', username: 'person' }, type: MessageType.Default, client, guildId: '44',
     attachments: new Map(),
   } as unknown as Message);
-  await processConversation(ctx, { ...first, id: '9002', content: '明日は？' }, '44');
+  await processConversation(ctx, { ...first, voice: { ...voice, irodori: true }, id: '9002', content: '明日は？' }, '44');
   assert.deepEqual(errors, []);
   assert.deepEqual(turns, [
     ['voice', '3', 'selected', '9001'], [undefined, '3', 'selected', undefined], ['voice', '3', 'selected', '9002'],
@@ -213,7 +214,7 @@ test('spoken and typed turns share history and model but reply only in the origi
   assert.deepEqual(delivered.map(d => [d.content, d.reply?.messageReference]), [['返事2', input.id]]);
   const speechReceipt = { success: true, channelId: input.channelId, voiceQueued: true, messagesSent: 0, messageIds: [] };
   assert.deepEqual([receipts[0], receipts[2]], [speechReceipt, speechReceipt]);
-  assert.deepEqual(spoken, ['返事1', '返事3']);
+  assert.deepEqual(spoken, ['返事1', '[cheerful] <soft>返事3</soft>']);
   assert.equal(failed.mock.callCount(), 0);
   assert.deepEqual(counter.getLogs().map(log => log.sent), [0, 1, 0]);
   const profile = JSON.parse(fs.readFileSync(path.join(root, 'memory/1/2/3.json'), 'utf8'));

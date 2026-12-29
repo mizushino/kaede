@@ -130,6 +130,16 @@ Discord で `/` を入力し、Kaede のコマンドを選びます。表の `<�
 
 URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede/wakaba/.env` の `VOICE_API_KEY` に保存されます。管理用バックアップにもキーが含まれます。接続先を変更すると以前のキーは削除されます。ローカルに戻す場合はローカル合成モデルを準備し、セットアップの URL 入力で `:clear` を指定します。API 接続に失敗したときの自動切り替えはありません。
 
+**Irodori-TTS v5 で感情や間を付ける**
+
+外部音声合成 API を利用する場合は、通話での返事と聞き返しにだけ、AI が[発話タグ](https://github.com/Aratako/Irodori-TTS/blob/main/docs/inference.md#tags)を付けます。次の例のように、セリフに短い英語の自由タグと必要な範囲タグを挿入し、絵文字を除いて合成 API の `input` に渡します。
+
+```text
+[shy] 今日は<emphasis>本当に</emphasis>ありがとう。[pause] <whisper>ここだけの話だけど、すごく嬉しかったんだ。</whisper>
+```
+
+範囲タグは `whisper`、`emphasis`、`soft`、`fast`、`slow`、`stress`、`forceful` の 7 種類です。先頭の自由タグがないときは `[calm]` を補います。長文を分割するときは各部分に先頭タグを付け、区切りをまたぐ範囲タグを閉じて開き直します。通常のチャットやローカル合成にはこの指示を付けません。GROWTH の音声履歴にはタグを除いたセリフを保存します。
+
 **音声と会話データの扱い**
 
 - [Haas-ja-v1.5 の公式 ONNX INT8 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) で日本語を認識します。ローカル合成には [Qwen3-TTS 1.7B VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) の [GGUF 変換版](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF) の Q4_K_M と Q8_0 音声コーデックを [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) で使います。
@@ -141,7 +151,7 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 - 音声でもチャットと同じツール、スキル、権限設定を使います。発話の認識結果に基づき操作が行われるため、自動承認の設定を確認してください。
 - 会話中の聞き返し（`ask_user`）も音声だけで行います。話しかけた本人が声で答えてください。安全のために必要な操作の承認や実行確認には、従来どおりチャットのリアクションで回答してください。
 - 読み上げでは URL、コードブロック、メンションなどを省き、長い返事を短く区切ります。音声の返事にファイルは添付できません。ファイルやコードが必要な場合はテキストで依頼してください。
-- `voice3` では短い挨拶だけ声が低くなるのを抑えるため、読み上げ用の冒頭の句読点を整え、次の文も短ければ一緒に合成します。
+- 外部合成では、タグを含めて 1 回のリクエストが 100 文字以内になるように区切ります。
 
 **返事が聞こえないとき** は、`/voice join` の参加完了メッセージを確認してから普通に話しかけ、1 秒ほど間を空けてください。呼びかけの言葉は不要です。ボットの再起動後は各自で `/voice join` をやり直してください。
 

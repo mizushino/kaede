@@ -1,5 +1,6 @@
 import { type Client, type Message, MessageType } from 'discord.js';
 import { isChatChannel } from './channel.js';
+import { irodoriTranscript } from './voice/irodori.js';
 import { isAdmin } from '../security/admin.js';
 import type { ActiveRequest } from '../core/queue_state.js';
 
@@ -110,7 +111,9 @@ function askSpokenQuestion(target: Target, voice: NonNullable<Target['voice']>, 
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
       resume?.();
-      if (!result.cancelled && !result.timedOut) voice.clarification?.(question.question, result.answer);
+      if (!result.cancelled && !result.timedOut) {
+        voice.clarification?.(voice.irodori ? irodoriTranscript(question.question) : question.question, result.answer);
+      }
       resolve(result);
     }
     spoken.set(voice.signal, current);

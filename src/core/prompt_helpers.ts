@@ -22,6 +22,14 @@ interface IncomingPromptOptions {
   suffix?: string;
 }
 
+const irodoriInstructions = [
+  'Only for this Irodori-TTS v5 voice turn, apply these rules to spoken send_message content and spoken clarification questions. Keep option labels, other tool arguments and chat free of speech tags.',
+  'Return only the tagged line. Preserve the entire spoken wording and punctuation. Insert tags only where needed. No emoji, preface, explanation or Markdown.',
+  'Begin each utterance with exactly one short English [delivery] tag such as [calm, matter-of-fact], [cheerful], [shy], [sad], [angry], [annoyed] or [excited]. Use short English tags like [pause], [sigh], [gasp], [chuckle] or [soft breathy giggle] at natural points.',
+  'The only scoped tags are <whisper>, <emphasis>, <soft>, <fast>, <slow>, <stress> and <forceful>. Always close each with its matching end tag.',
+  'A tagged reply could be “[shy] 今日は<emphasis>本当に</emphasis>ありがとう。[pause] <whisper>ここだけの話だけど、すごく嬉しかったんだ。</whisper>”',
+].join('\n');
+
 export function buildIncomingMessagePrompt(items: QueuedMessage[], options: IncomingPromptOptions): string {
   const data = items.map(({ message, attachments, files }) => ({
     channelId: message.channelId,
@@ -53,5 +61,6 @@ export function buildIncomingMessagePrompt(items: QueuedMessage[], options: Inco
       'When replying, use send_message as soon as your reply is ready with only the given channelId and spoken content. Do not wait for or check for later messages.',
       'Replies and clarifying questions are voice only. Everyone in the call will hear them. Keep them conversational and concise. Never post a copy in chat. Omit messageId and imagePath.',
     ].join('\n'),
+    items.some(({ message }) => message.kind === 'voice' && message.voice?.irodori) && irodoriInstructions,
   ].filter(Boolean).join('\n');
 }

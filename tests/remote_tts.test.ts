@@ -150,6 +150,19 @@ test('remote TTS handles unavailable services, cancellation, closing and a later
   assert.ok(requests.every(r => !r.headers.has('Authorization')));
 });
 
+test('audio_too_long retries preserve both the Irodori delivery tag and enclosing scopes', async () => {
+  const requests: string[] = [];
+  const remote = new RemoteTTS(base, undefined, { voice: 'voice3' }, async (_, options) => {
+    requests.push(JSON.parse(options!.body as string).input);
+    if (requests.length === 1) return Response.json({ error: { code: 'audio_too_long' } }, { status: 400 });
+    return pcm([1, 0]);
+  });
+  const tag = (line: string) => '[calm, matter-of-fact] <soft><slow>' + line + '</slow></soft>';
+  const words = ['今日は寒いね。', '明日は晴れるよ。'];
+  await remote.synthesize(tag(words.join('')), signal);
+  assert.deepEqual(requests, [tag(words.join('')), ...words.map(tag)]);
+});
+
 test('only an explicit audio_too_long response splits the utterance, preserving order and bounding requests', async () => {
   const inputs: string[] = [];
   const original = '東京の今日の天気を調べて教えて。';

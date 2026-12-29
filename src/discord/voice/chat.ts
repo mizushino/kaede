@@ -4,6 +4,7 @@ import { apiVoice, type ApiVoice } from '../../core/config.js';
 import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
 import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
+import { irodoriChunks } from './irodori.js';
 import { GuildOverrides, volumePercent } from './settings.js';
 import { spokenChunks } from './spoken.js';
 import { createSpeech, type Speech } from './speech.js';
@@ -252,7 +253,7 @@ export class VoiceChat {
       try {
         // A change during playback takes effect at the next reply boundary.
         const voice = this.currentVoice(room.channel.guild.id);
-        const chunks = spokenChunks(text, voice);
+        const chunks = voice ? irodoriChunks(text) : spokenChunks(text);
         if (!chunks.length) {
           report(room, speaker, '読み上げられる内容がありません。');
           return false;
@@ -301,6 +302,7 @@ export class VoiceChat {
       id, kind: 'voice', channelId: room.channel.id, requesterId: userId,
       author: member.user.username, content: heard,
       voice: {
+        irodori: !!this.speech.remoteVoice,
         signal, speak: text => this.speak(room, userId, speaker, text), failed,
         silent: () => {
           if (!signal.aborted) report(room, speaker, '今回は返事を見送りました。聞き取りを続けています。');

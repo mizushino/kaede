@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { AttachmentBuilder, type Client, type User } from 'discord.js';
 import { isChatChannel } from './channel.js';
+import { irodoriTranscript } from './voice/irodori.js';
 import { logger } from '../core/logger.js';
 import type { SendMessageResult } from '../core/messenger.js';
 import { beginDelivery, type ActiveRequest, type Reply } from '../core/queue_state.js';
@@ -47,7 +48,8 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
       // only after playback, independent of the provider attempt's lifetime.
       void Promise.resolve(playback).then(played => {
         if (played !== false && !voice.signal.aborted && requesterId) {
-          observers.get(client)?.(channelId, requesterId, voice.sourceId, 'voice:' + randomUUID(), content);
+          observers.get(client)?.(channelId, requesterId, voice.sourceId, 'voice:' + randomUUID(),
+            voice.irodori ? irodoriTranscript(content) : content);
         }
       }).catch(() => logger.warn('[Voice] Failed to complete spoken reply'));
       return { success: true, channelId, voiceQueued: true, messagesSent: 0, messageIds: [] };

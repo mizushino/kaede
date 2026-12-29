@@ -88,8 +88,21 @@ test('all five providers keep the standard chat prompt compact and route by inco
       assert.match(voice, /Never post a copy in chat/);
       assert.doesNotMatch(instructions, /voice only/);
       assert.doesNotMatch(voice, /Reconsider unsent drafts/);
+      const tagged = agent['buildPrompt']([{ ...item, message: {
+        ...message, kind: 'voice', voice: { irodori: true, signal: new AbortController().signal, speak() {}, failed() {} },
+      } }]);
+      assert.deepEqual(payload(tagged), payload(voice));
+      assert.match(tagged, /Irodori-TTS v5/);
+      assert.match(tagged, /exactly one short English/);
+      assert.match(tagged, /No emoji/);
+      assert.match(tagged, /finish silently without calling any tool/);
+      for (const tag of ['whisper', 'emphasis', 'soft', 'fast', 'slow', 'stress', 'forceful']) {
+        assert.ok(tagged.includes('<' + tag + '>'));
+      }
+      assert.doesNotMatch(voice, /Irodori|<whisper>|\[shy\]/);
       assert.match(instructions, /growth reports to dedicated commands/);
       const next = agent['buildPrompt']([{ ...item, message: { ...message, channelId: messenger.channelId } }]);
+      assert.doesNotMatch(next, /Irodori|<whisper>|\[shy\]/);
       assert.equal(payload(next)[0].channelId, messenger.channelId);
       assert.ok(!next.includes(message.channelId));
     }
