@@ -4,7 +4,8 @@ import { growthCycle, progress } from '../growth/cycle.js';
 import { GrowthPaused, isPaused, setPaused } from '../growth/stop.js';
 import { GrowthRunner, loadGrowthConfig } from '../growth/runner.js';
 import { diagnosis } from '../growth/health.js';
-import { withControl, BudgetExceeded } from '../growth/control.js';
+import { withControl, BudgetExceeded, PermanentFailure } from '../growth/control.js';
+import { InferenceFailed, InputTooLarge, InvalidModelResponse } from '../growth/model.js';
 import { activeRevision } from '../growth/workspace.js';
 import { MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction, type Client, type ClientEvents } from 'discord.js';
 import { GrowthChannels } from '../growth/store.js';
@@ -77,6 +78,34 @@ export function setupGrowth(client: Client, dir: string, reset: ResetSession) {
   return channels;
 }
 
+function failureMessage(action: string, error: unknown) {
+  if (error instanceof GrowthPaused) return error.message;
+  if (error instanceof BudgetExceeded) return '実行時間または実行回数の上限に達しました。';
+  // The exception may contain conversations, provider credentials or local paths.
+  function failure(reason: string, message: string) {
+    logger.warn(`[Growth] /growth ${action} failed (${reason})`);
+    return message;
+  }
+  if (error instanceof InvalidModelResponse) {
+    return failure('invalid AI response: ' + error.reason,
+      'AI の学習提案を検証できませんでした。対象の会話は未処理のままです。/growth run で再試行できます。');
+  }
+  if (error instanceof InputTooLarge) {
+    return failure('input too large', 'AI が受け取れる長さを超えた会話が残っています。管理者にモデルの入力上限の確認を依頼してください。');
+  }
+  if (error instanceof PermanentFailure) {
+    return failure('AI request rejected', 'AI が学習リクエストを拒否しました。管理者に接続先と認証設定の確認を依頼してください。');
+  }
+  if (error instanceof InferenceFailed) {
+    return failure('AI unavailable', 'AI の応答を取得できませんでした。時間をおいて /growth run で再試行してください。');
+  }
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code && ['EACCES', 'EPERM', 'ENOSPC', 'EROFS', 'EDQUOT', 'EIO', 'ERR_SQLITE_ERROR'].includes(code)) {
+    return failure(code, '学習データにアクセスできませんでした。管理者に保存先の権限と空き容量の確認を依頼してください。');
+  }
+  return failure('unexpected error', '学習処理に失敗しました。管理者に /growth doctor での診断を依頼してください。');
+}
+
 export async function handleGrowthCommand(
   interaction: ChatInputCommandInteraction, channels: GrowthChannels | undefined, reset: ResetSession,
 ) {
@@ -142,6 +171,6 @@ export async function handleGrowthCommand(
     }
     await interaction.editReply({ content: text, allowedMentions: { parse: [] } });
   } catch (error) {
-    await interaction.editReply(error instanceof GrowthPaused ? error.message : error instanceof BudgetExceeded ? '実行時間または実行回数の上限に達しました。' : '学習処理が失敗しました。設定と保存先を確認してください。');
+    await interaction.editReply(failureMessage(action, error));
   }
 }

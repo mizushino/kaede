@@ -13,6 +13,7 @@ export type Evidence = z.infer<typeof metricsSchema>;
 
 // Retrying the same payload cannot help. Reflection can split the observations.
 export class InputTooLarge extends PermanentFailure {}
+export class InferenceFailed extends Error {}
 export class InvalidModelResponse extends Error {
   constructor(readonly reason: 'json' | 'proposal' | 'source' | 'goal' | 'lesson' | 'triggers' | 'steps') {
     super(reason === 'source' ? 'Unknown experience' : 'Growth inference failed');
@@ -69,7 +70,7 @@ export async function askValidatedModel<T>(
         correction = '\nThe previous response was invalid (' + error.reason + '). Follow the required JSON format exactly.';
         throw error;
       }
-      throw new Error('Growth inference failed');
+      throw new InferenceFailed('Growth inference failed');
     } finally { meter.settle(); }
   });
 }

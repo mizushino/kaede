@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { TextChannel, type ChatInputCommandInteraction, type Client } from 'discord.js';
+import { logger } from '../src/core/logger.js';
 import { Control } from '../src/growth/control.js';
 import type { ActiveRequest } from '../src/core/queue_state.js';
 import { DiscordBot } from '../src/discord/bot.js';
@@ -61,6 +62,26 @@ test('growth run retries an invalid proposal within the metered budget and adopt
   } finally { control.db.close(); }
 });
 
+test('growth run separates AI failures from storage errors and leaves unverified evidence pending', async t => {
+  const { run, profile } = reflection(t);
+  const warnings = t.mock.method(logger, 'warn', () => {});
+  const fetch = t.mock.method(globalThis, 'fetch', async () => response({ ...proposal, source: '77', goal: 'private draft' }));
+  const reply = await run();
+  assert.match(reply, /AI.*提案.*再試行/);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.doesNotMatch(reply, /保存先|private draft/);
+  const logs = JSON.stringify(warnings.mock.calls.map(call => call.arguments));
+  assert.match(logs, /source/);
+  assert.doesNotMatch(logs, /private draft|天気|kaede-discord-reflection/);
+  assert.ok(!profile().events[0].reviewed);
+  assert.equal(profile().reports.length, 0);
+  fetch.mock.mockImplementation(async () => new Response('private detail', { status: 401 }));
+  assert.match(await run(), /AI.*設定/);
+  assert.equal(fetch.mock.callCount(), 3);
+  fetch.mock.mockImplementation(async () => response(proposal));
+  assert.match(await run(), /習得 1/);
+});
+
 test('growth run never resends a forgotten conversation when a retry is due', async t => {
   const { run, store, profile } = reflection(t);
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
@@ -72,6 +93,18 @@ test('growth run never resends a forgotten conversation when a retry is due', as
   assert.equal(fetch.mock.callCount(), 1);
   assert.deepEqual(profile().events.map((e: { id: string }) => e.id), ['5678']);
   assert.ok(!profile().events[0].reviewed);
+});
+
+test('growth run logs a storage error code without leaking the file path or blaming the model', async t => {
+  const { run, store } = reflection(t);
+  const warnings = t.mock.method(logger, 'warn', () => {});
+  t.mock.method(store, 'session', () => { throw Object.assign(new Error('/private/path'), { code: 'EACCES' }); });
+  const reply = await run();
+  assert.match(reply, /保存先/);
+  assert.doesNotMatch(reply, /private|AI/);
+  const logs = JSON.stringify(warnings.mock.calls.map(call => call.arguments));
+  assert.match(logs, /EACCES/);
+  assert.doesNotMatch(logs, /private/);
 });
 
 test('automatic learning routes complete replies and ratings to the right user and guild channel', async t => {
