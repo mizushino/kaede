@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AutocompleteInteraction, ChatInputCommandInteraction, Message, RateLimitData } from 'discord.js';
-import { MessageFlags, REST, Routes } from 'discord.js';
+import type { APIRequest, AutocompleteInteraction, ChatInputCommandInteraction, Message, RateLimitData, ResponseLike } from 'discord.js';
+import { MessageFlags, REST, RESTEvents, Routes } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
 import { RequestCounter } from '../src/core/counter.js';
 import { DiscordBot } from '../src/discord/bot.js';
@@ -57,12 +57,16 @@ test('missing commands register individually and a restart updates the list with
   assert.ok(Array.isArray(request?.body) && request.body.length > 0);
 
   // Discord can report a short route cooldown and a much longer creation limit.
-  const wait = (get.mock.calls[0].this as REST).options.rejectOnRateLimit;
+  const rest = get.mock.calls[0].this as REST;
+  const wait = rest.options.rejectOnRateLimit;
   assert.ok(typeof wait === 'function');
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  const limited = { status: 429, json: async () => ({ code: 30034, retry_after: 410 }) } as ResponseLike;
+  await rest.emit(RESTEvents.Response, {} as APIRequest, limited);
   let done = false;
-  const pending = Promise.resolve(wait({ retryAfter: 410_000, timeToReset: 4_000, sublimitTimeout: 0, global: false } as RateLimitData))
+  const pending = Promise.resolve(wait({ retryAfter: 4_000, timeToReset: 4_000, sublimitTimeout: 0, global: false } as RateLimitData))
     .then(rejected => { done = true; return rejected; });
+  await new Promise(resolve => setImmediate(resolve));
   t.mock.timers.tick(4_000);
   await Promise.resolve();
   assert.equal(done, false);

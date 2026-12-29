@@ -86,18 +86,26 @@ export class DiscordBot extends Bot {
     if (!this.discord.user || !process.env.DISCORD_BOT_TOKEN) return;
     try {
       const body = await definitions(this.commands());
+      let requestedDelay: Promise<number> | undefined;
       const rest = new REST({
-        // A daily creation limit can outlast the route's own short cooldown.
-        // discord.js already sleeps for global limits and separate sublimits.
+        // The daily create limit in the JSON body can outlast the route
+        // cooldown in the headers. discord.js sleeps for sublimits itself.
         async rejectOnRateLimit({ global, sublimitTimeout, retryAfter, timeToReset }) {
-          if (!global && !sublimitTimeout && retryAfter > timeToReset) {
-            await new Promise(resolve => setTimeout(resolve, retryAfter));
+          const wait = Math.max(retryAfter, await requestedDelay ?? 0);
+          requestedDelay = undefined;
+          if (!global && wait > timeToReset && wait > sublimitTimeout) {
+            await new Promise(resolve => setTimeout(resolve, wait - sublimitTimeout));
           }
           return false;
         },
       }).setToken(process.env.DISCORD_BOT_TOKEN);
       rest.on(RESTEvents.Response, (_, response) => {
-        if (response.status === 429) logger.warn('[BOT] Slash command registration rate limited. Waiting to retry.');
+        if (response.status !== 429) return;
+        requestedDelay = response.json().then(data => {
+          const seconds = (data as { retry_after?: number })?.retry_after;
+          return seconds && Number.isFinite(seconds) ? Math.ceil(seconds * 1000) : 0;
+        }).catch(() => 0);
+        logger.warn('[BOT] Slash command registration rate limited. Waiting to retry.');
       });
       const route = Routes.applicationCommands(this.discord.user.id);
       // Add missing commands one at a time so rate-limited recovery can make
