@@ -1,8 +1,9 @@
 import { askDiscordQuestion } from './questions.js';
-import { Client, ActivityType, TextChannel, ThreadChannel } from 'discord.js';
+import { Client, ActivityType, Routes, TextChannel, ThreadChannel } from 'discord.js';
 import { sendDiscordMessage } from './delivery.js';
 import { Messenger } from '../core/messenger.js';
 import type { MessageInfo, ChannelInfo } from '../core/messenger.js';
+import type { Reaction, ReactionAction } from '../core/reactions.js';
 import { logger } from '../core/logger.js';
 
 export class DiscordMessenger extends Messenger {
@@ -16,6 +17,13 @@ export class DiscordMessenger extends Messenger {
   async sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string): Promise<number> {
     const sent = await sendDiscordMessage(this.client, { channelId, content, messageId: replyTo, imagePath }, this.activeRequest);
     return sent.count;
+  }
+
+  async react(action: ReactionAction, { channelId, messageId, emoji }: Reaction, signal: AbortSignal) {
+    // Only the authenticated Discord client constructs the URL and authorization header.
+    const route = Routes.channelMessageOwnReaction(channelId, messageId, encodeURIComponent(emoji));
+    if (action === 'add_reaction') await this.client.rest.put(route, { signal });
+    else await this.client.rest.delete(route, { signal });
   }
 
   async getMessages(channelId: string, limit: number): Promise<MessageInfo[]> {

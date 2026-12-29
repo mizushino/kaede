@@ -270,7 +270,7 @@ export class CopilotAgent extends BaseAgent {
 			const msg = (err as Error).message || '';
 			const request = this.request!;
 			if (request.signal?.aborted) return 'fatal';
-			if (request.delivery || request.meter.sent || request.deferred || request.sendFailed) return 'done';
+			if (request.delivery || request.meter.sent || request.reacted || request.deferred || request.sendFailed) return 'done';
 			logger.log(`[${this.activeModel}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 			if (request.toolStarted || request.questionAsked) {
 				await this.messenger.sendError('処理が中断されました。操作の重複を避けるため再実行していません。');

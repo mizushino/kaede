@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { RequestCounter } from './counter.js';
 import type { FunctionResult, QueuedMessage } from './messages.js';
+import type { ReactionHandler } from './reactions.js';
 
 export type Reply = { channelId: string; content?: string; messageId?: string; imagePath?: string };
 
 export interface ActiveRequest {
   signal?: AbortSignal;
   functionResult?: FunctionResult;
+  react?: ReactionHandler;
+  reacted?: boolean;
   deferred?: boolean;
   questionAsked?: boolean;
   toolStarted?: boolean;
@@ -20,6 +23,19 @@ export interface ActiveRequest {
   kind?: QueuedMessage['message']['kind'];
   queue: QueuedMessage[];
   meter: ReturnType<RequestCounter['startRequest']>;
+}
+
+// A provider can disconnect before Discord acknowledges a message or a reaction.
+export function beginDelivery(request?: ActiveRequest) {
+  if (!request) return () => {};
+  const pending = request.delivery ??= { count: 0, finished: Promise.withResolvers<void>() };
+  pending.count++;
+  return () => {
+    if (--pending.count === 0) {
+      request.delivery = undefined;
+      pending.finished.resolve();
+    }
+  };
 }
 
 // Only consecutive follow-ups from the same person can supersede a reply.

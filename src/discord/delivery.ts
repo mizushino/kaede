@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { AttachmentBuilder, type Client, TextChannel, ThreadChannel } from 'discord.js';
-import type { ActiveRequest, Reply } from '../core/queue_state.js';
+import { beginDelivery, type ActiveRequest, type Reply } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
 
 type ReplyObserver = (channel: string, user: string, source: string, id: string, content: string) => void;
@@ -25,10 +25,7 @@ function* chunks(text: string) {
 export async function sendDiscordMessage(client: Client, reply: Reply, request?: ActiveRequest) {
   let count = 0;
   let id: string | undefined;
-  // Publish the in-flight operation before the first await. Native and MCP
-  // providers can finish or disconnect before Discord returns its receipt.
-  const pending = request && (request.delivery ??= { count: 0, finished: Promise.withResolvers<void>() });
-  if (pending) pending.count++;
+  const finish = beginDelivery(request);
   try {
     const { channelId, content, imagePath, messageId } = reply;
     request?.signal?.throwIfAborted();
@@ -66,9 +63,6 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     }
     throw error;
   } finally {
-    if (request && pending && --pending.count === 0) {
-      request.delivery = undefined;
-      pending.finished.resolve();
-    }
+    finish();
   }
 }

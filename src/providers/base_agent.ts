@@ -172,6 +172,7 @@ export abstract class BaseAgent implements Agent {
       const controller = this.attemptController = new AbortController();
       const request: ActiveRequest = {
         ...turn, queue: this.queue, meter: this.counter.startRequest(this.logTag(), received), signal: controller.signal,
+        react: (action, target) => this.messenger.react(action, target, controller.signal),
         // A single tool call in a merged batch cannot be attributed to every question.
         functionResult: items.length === 1 ? items[0].message.growth?.functionResult : undefined,
       };
@@ -189,7 +190,8 @@ export abstract class BaseAgent implements Agent {
             return false;
           }
         }
-        if (!request.partialSend && !request.sendFailed && (request.deferred || request.meter.sent || request.questionAsked)) return true;
+        if (!request.partialSend && !request.sendFailed &&
+            (request.deferred || request.meter.sent || request.reacted || request.questionAsked)) return true;
         // A completed AI turn is not a Discord receipt. Replaying it can repeat side effects.
         if (outcome === 'done' || request.toolStarted || request.sendFailed || attempt === this.maxRetries) {
           await this.messenger.sendError(request.partialSend

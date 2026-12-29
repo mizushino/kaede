@@ -87,7 +87,7 @@ export class McpAgent extends BaseAgent {
     } catch (err) {
       const request = this.request!;
       if (request.signal?.aborted) return 'fatal';
-      if (request.delivery || request.meter.sent || request.deferred || request.sendFailed) return 'done';
+      if (request.delivery || request.meter.sent || request.reacted || request.deferred || request.sendFailed) return 'done';
       const msg = (err as Error).message || '';
       logger.log(`[${tag}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 

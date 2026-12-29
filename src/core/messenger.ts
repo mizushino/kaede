@@ -1,5 +1,6 @@
 import { logger } from './logger.js';
 import type { ActiveRequest } from './queue_state.js';
+import type { Reaction, ReactionAction } from './reactions.js';
 export interface MessageInfo {
   id: string;
   author: string;
@@ -52,6 +53,7 @@ export abstract class Messenger {
   // --- Message operations (platform-specific) ---
 
   abstract sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string): Promise<number>;
+  abstract react(action: ReactionAction, target: Reaction, signal: AbortSignal): Promise<void>;
   abstract getMessages(channelId: string, limit: number): Promise<MessageInfo[]>;
   abstract getChannels(serverId: string): Promise<ChannelInfo[]>;
   abstract sendError(message: string): Promise<void>;

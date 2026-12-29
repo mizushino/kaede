@@ -59,6 +59,8 @@ for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, Ge
     const disconnected = () => { throw new Error('Connection is closed'); };
     await run(() => {}, false);
     await run(request => { request.meter.sentMessages(); disconnected(); }, true);
+    await run(request => { request.reacted = true; disconnected(); }, true);
+    await run(request => { request.reacted = request.sendFailed = true; }, false);
     await run(request => { request.deferred = true; disconnected(); }, true);
     await run(request => { request.questionAsked = true; }, true);
     await run(request => { request.sendFailed = true; disconnected(); }, false);
