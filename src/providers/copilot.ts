@@ -1,5 +1,5 @@
 import { CopilotSession } from '@github/copilot-sdk';
-import type { ElicitationContext, ElicitationResult, MessageOptions, ResumeSessionConfig, SessionEvent, SessionHooks, Tool } from '@github/copilot-sdk';
+import type { ElicitationContext, ElicitationResult, MessageOptions, SessionEvent, SessionHooks } from '@github/copilot-sdk';
 import path from 'path';
 import type { CopilotClientManager } from '../core/client.js';
 import { copilotTurnTimeout } from '../core/config.js';
@@ -88,9 +88,7 @@ export class CopilotCodeProvider extends BaseProvider {
 	}
 
 	async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
-		const { config, fnTools } = await this.buildSessionConfig();
-		this.context.messenger.activeRequest?.signal?.throwIfAborted();
-		const session = await this.ensureSession(config, fnTools.length);
+		const session = await this.ensureSession();
 
 		const imageAttachments = (options?.attachments ?? []).map(filePath => ({ type: 'file' as const, path: filePath }));
 
@@ -317,8 +315,12 @@ export class CopilotCodeProvider extends BaseProvider {
 		return { config, fnTools };
 	}
 
-	private async ensureSession(config: ResumeSessionConfig, fnToolCount: number): Promise<CopilotSession> {
+	private async ensureSession(): Promise<CopilotSession> {
+		this.context.messenger.activeRequest?.signal?.throwIfAborted();
 		if (this.currentSession) return this.currentSession;
+		// The SDK binds tools on create/resume. Inspecting them spawns isolated workers.
+		const { config, fnTools } = await this.buildSessionConfig();
+		this.context.messenger.activeRequest?.signal?.throwIfAborted();
 		const client = await this.context.clientManager.getClient();
 		const sessionId = this.getSessionId();
 
@@ -328,7 +330,7 @@ export class CopilotCodeProvider extends BaseProvider {
 			: await client.resumeSession(sessionId, config);
 		this.setupEventHandlers(session);
 		this.currentSession = session;
-		logger.log(`[${this.context.getModel()}] ${existing ? 'Resumed' : 'Created'} session ${sessionId} (${fnToolCount} function tool(s) loaded)`);
+		logger.log(`[${this.context.getModel()}] ${existing ? 'Resumed' : 'Created'} session ${sessionId} (${fnTools.length} function tool(s) loaded)`);
 		return session;
 	}
 

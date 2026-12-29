@@ -87,6 +87,56 @@ test('/clear reports unconfirmed deletion without exposing provider errors', asy
   assert.doesNotMatch(reply, /リセットしました|private detail/);
 });
 
+function copilot(t: TestContext, client: object) {
+  const context = setup(t);
+  const loadTools = t.mock.fn(async () => []);
+  const provider = new CopilotCodeProvider({
+    ...context, clientManager: { getClient: async () => client }, getModel: () => 'mock',
+    getReasoningEffort: () => '', createToolContext: () => ({ messenger: context.messenger }),
+    functionLoader: { loadTools, createTools: () => [] },
+  } as unknown as CopilotProviderContext);
+  return { provider, loadTools, messenger: context.messenger };
+}
+
+test('Copilot loads function tools once per live session and reloads them on resume', async t => {
+  const prompts: string[] = [];
+  const session = () => {
+    let notify: (event: { type: string }) => void;
+    return {
+      on(listener: string | typeof notify) {
+        if (typeof listener === 'function') notify = listener;
+        return () => {};
+      },
+      async send({ prompt }: { prompt: string }) { prompts.push(prompt); notify({ type: 'session.idle' }); },
+      async disconnect() {},
+    };
+  };
+  const { provider, loadTools, messenger } = copilot(t, {
+    getSessionMetadata: async () => prompts.length ? {} : undefined,
+    createSession: session, resumeSession: session,
+  });
+  await provider.sendPrompt('first');
+  await provider.sendPrompt('second');
+  messenger.activeRequest = { signal: AbortSignal.abort() } as Messenger['activeRequest'];
+  await assert.rejects(provider.sendPrompt('cancelled'), { name: 'AbortError' });
+  messenger.activeRequest = undefined;
+  assert.equal(loadTools.mock.callCount(), 1);
+  await provider.setModel();
+  await provider.sendPrompt('third');
+  assert.equal(loadTools.mock.callCount(), 2);
+  assert.deepEqual(prompts, ['first', 'second', 'third']);
+  await provider.dispose();
+});
+
+test('cancelling while Copilot loads tools prevents opening the session', async t => {
+  const { provider, messenger } = copilot(t, {});
+  const controller = new AbortController();
+  messenger.activeRequest = { signal: controller.signal } as Messenger['activeRequest'];
+  const sending = provider.sendPrompt('cancelled');
+  controller.abort();
+  await assert.rejects(sending, { name: 'AbortError' });
+});
+
 test('Copilot never discards a conversation on resume or tool errors, and creates only missing sessions', async t => {
   let existing = true;
   const calls: string[] = [];
@@ -96,10 +146,8 @@ test('Copilot never discards a conversation on resume or tool errors, and create
     deleteSession: async () => { calls.push('delete'); throw new Error('delete failed'); },
     createSession: async () => { calls.push('create'); return { on() {}, async disconnect() {} }; },
   };
-  const provider = new CopilotCodeProvider({
-    ...setup(t), clientManager: { getClient: async () => client }, getModel: () => 'mock',
-  } as unknown as CopilotProviderContext);
-  const open = () => provider['ensureSession']({}, 0);
+  const { provider } = copilot(t, client);
+  const open = () => provider['ensureSession']();
   await assert.rejects(open(), /resume failed/);
   await provider.handleSendError(new Error('No tool output found for function call'));
   assert.deepEqual(calls, ['resume']);
