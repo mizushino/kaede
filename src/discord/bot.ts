@@ -1,7 +1,10 @@
 import { serveTools } from '../mcp/bridge.js';
 import { createTools } from '../mcp/tools.js';
 import { FunctionService } from '../core/function_service.js';
-import { Client, GatewayIntentBits, MessageFlags, REST, Routes } from 'discord.js';
+import {
+  ApplicationCommandType, Client, GatewayIntentBits, MessageFlags, REST, RESTEvents, Routes,
+  type RESTGetAPIApplicationCommandsResult,
+} from 'discord.js';
 import type { startGrowth } from './growth.js';
 import { growthEnabled } from '../core/config.js';
 import { Bot } from '../core/bot.js';
@@ -83,8 +86,30 @@ export class DiscordBot extends Bot {
     if (!this.discord.user || !process.env.DISCORD_BOT_TOKEN) return;
     try {
       const body = await definitions(this.commands());
-      const rest = new REST().setToken(process.env.DISCORD_BOT_TOKEN);
-      await rest.put(Routes.applicationCommands(this.discord.user.id), { body });
+      const rest = new REST({
+        // A daily creation limit can outlast the route's own short cooldown.
+        // discord.js already sleeps for global limits and separate sublimits.
+        async rejectOnRateLimit({ global, sublimitTimeout, retryAfter, timeToReset }) {
+          if (!global && !sublimitTimeout && retryAfter > timeToReset) {
+            await new Promise(resolve => setTimeout(resolve, retryAfter));
+          }
+          return false;
+        },
+      }).setToken(process.env.DISCORD_BOT_TOKEN);
+      rest.on(RESTEvents.Response, (_, response) => {
+        if (response.status === 429) logger.warn('[BOT] Slash command registration rate limited. Waiting to retry.');
+      });
+      const route = Routes.applicationCommands(this.discord.user.id);
+      // Add missing commands one at a time so rate-limited recovery can make
+      // progress even when Discord won't accept the entire list at once.
+      const current = await rest.get(route) as RESTGetAPIApplicationCommandsResult;
+      const installed = new Set(current.filter(c => c.type === ApplicationCommandType.ChatInput).map(c => c.name));
+      for (const command of body) {
+        if (!installed.has(command.name)) await rest.post(route, { body: command });
+      }
+      // Update existing definitions and retire disabled commands at startup.
+      // Clearing on shutdown would consume the daily create quota on restart.
+      if (current.length) await rest.put(route, { body });
       logger.log(`[BOT] Successfully registered ${body.length} slash commands`);
     } catch { logger.error('[BOT] Failed to register slash commands'); }
   }
@@ -183,16 +208,6 @@ export class DiscordBot extends Bot {
     this.voice = undefined;
     this.growth?.stop();
     this.closeBridge?.();
-    const token = process.env.DISCORD_BOT_TOKEN;
-    if (token && this.discord.user) {
-      try {
-        const rest = new REST().setToken(token);
-        await rest.put(Routes.applicationCommands(this.discord.user.id), { body: [] });
-        logger.log('[BOT] Cleared all slash commands');
-      } catch (err) {
-        logger.error('[BOT] Failed to clear slash commands:', err);
-      }
-    }
     await super.shutdown();
     this.discord.destroy();
   }

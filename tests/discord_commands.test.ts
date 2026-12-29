@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AutocompleteInteraction, ChatInputCommandInteraction, Message } from 'discord.js';
-import { MessageFlags } from 'discord.js';
+import type { AutocompleteInteraction, ChatInputCommandInteraction, Message, RateLimitData } from 'discord.js';
+import { MessageFlags, REST, Routes } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
 import { RequestCounter } from '../src/core/counter.js';
+import { DiscordBot } from '../src/discord/bot.js';
 import { allowed, complete, definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
 import { choices } from '../src/discord/commands/restart.js';
@@ -25,6 +26,49 @@ function fixture(t: TestContext) {
   });
   return dir;
 }
+
+test('missing commands register individually and a restart updates the list without clearing it', async t => {
+  const root = fixture(t);
+  Object.assign(process.env, {
+    WORKSPACE_DIR: path.join(root, 'work'), CONFIG_DIR: path.join(root, 'state'), TEMPORARY_DIR: path.join(root, 'tmp'),
+    DISCORD_BOT_TOKEN: 'mock', AGENT_PROVIDER: 'copilot',
+  });
+  const installed: { name: string; type: number }[] = [];
+  const get = t.mock.method(REST.prototype, 'get', async () => [...installed]);
+  const post = t.mock.method(REST.prototype, 'post', async (...[_route, request]: Parameters<REST['post']>) => {
+    const { name } = request!.body as { name: string };
+    installed.push({ name, type: 1 });
+  });
+  const put = t.mock.method(REST.prototype, 'put', async () => []);
+  const bot = new DiscordBot();
+  Object.defineProperty(bot.discord, 'user', { value: { id: '123' }, writable: true });
+  const expected = (await definitions(bot['commands']())).map(c => c.name);
+  await bot['registerSlashCommands']();
+  assert.deepEqual(installed.map(c => c.name), expected);
+  assert.equal(put.mock.callCount(), 0);
+  installed.pop();
+  await bot['registerSlashCommands']();
+  await bot.shutdown();
+  assert.equal(post.mock.callCount(), expected.length + 1);
+  assert.deepEqual(installed.map(c => c.name), expected);
+  assert.equal(put.mock.callCount(), 1);
+  const [route, request] = put.mock.calls[0].arguments;
+  assert.equal(route, Routes.applicationCommands('123'));
+  assert.ok(Array.isArray(request?.body) && request.body.length > 0);
+
+  // Discord can report a short route cooldown and a much longer creation limit.
+  const wait = (get.mock.calls[0].this as REST).options.rejectOnRateLimit;
+  assert.ok(typeof wait === 'function');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let done = false;
+  const pending = Promise.resolve(wait({ retryAfter: 410_000, timeToReset: 4_000, sublimitTimeout: 0, global: false } as RateLimitData))
+    .then(rejected => { done = true; return rejected; });
+  t.mock.timers.tick(4_000);
+  await Promise.resolve();
+  assert.equal(done, false);
+  t.mock.timers.tick(406_000);
+  assert.equal(await pending, false);
+});
 
 test('Discord command catalog keeps built-ins, provider options and automatic GROWTH reserved', async t => {
   const dir = fixture(t);
