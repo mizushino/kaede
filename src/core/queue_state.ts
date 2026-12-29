@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { RequestCounter } from './counter.js';
-import type { FunctionResult, QueuedMessage } from './messages.js';
+import type { FunctionResult, QueuedMessage, VoiceTurn } from './messages.js';
 import type { ReactionHandler } from './reactions.js';
 import type { DiscordApiRequest, DiscordApiResponse } from './discord_api.js';
 
@@ -8,6 +8,7 @@ export type Reply = { channelId: string; content?: string; messageId?: string; i
 
 export interface ActiveRequest {
   signal?: AbortSignal;
+  voice?: VoiceTurn & { sourceId: string };
   functionResult?: FunctionResult;
   react?: ReactionHandler;
   reacted?: boolean;

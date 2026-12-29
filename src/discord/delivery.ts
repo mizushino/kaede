@@ -56,8 +56,13 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     // Only the first chunk has a Discord reply reference. Capture the whole
     // acknowledged answer once, tied to the requester of this specific turn.
     const messageId = messageIds[0];
-    if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && replyTo && messageId) {
-      observers.get(client)?.(channelId, request.requesterId, replyTo, messageId, parts.join(''));
+    const source = request?.voice?.sourceId ?? replyTo;
+    if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && source && messageId) {
+      observers.get(client)?.(channelId, request.requesterId, source, messageId, parts.join(''));
+    }
+    if (request?.voice && !request.signal?.aborted && !request.voice.signal.aborted) {
+      // Playback is queued separately. A TTS failure must not replay a tool call.
+      request.voice.speak(parts.join('') || '添付ファイルをチャットに送りました。');
     }
     return {
       success: true, messagesSent: messageIds.length, channelId, messageId, messageIds,

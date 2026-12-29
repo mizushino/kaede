@@ -126,6 +126,7 @@ export abstract class BaseProvider {
   }
 
   protected formatToolStatus(toolName: string, detail?: string): string {
+    if (this.context.messenger.activeRequest?.voice) detail = undefined;
     const icon = STATUS_ICON[toolName] ?? '🤔';
     const raw = `${icon} ${toolName}${detail ? ` | ${detail}` : ''}`.trim();
     return raw.length > STATUS_MAX_LENGTH ? `${raw.slice(0, STATUS_MAX_LENGTH - 1)}…` : raw;

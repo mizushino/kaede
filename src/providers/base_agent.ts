@@ -99,7 +99,7 @@ export abstract class BaseAgent implements Agent {
   }
 
   async processMessage(message: IncomingMessage, attachments: string[], files: string[] = [], prepare?: QueuedMessage['prepare']): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || message.voice?.signal.aborted) return;
     this.queue.push({ message, attachments, files, prepare, model: message.model ?? this.model, effort: this.reasoningEffort });
     if (!this.processingPromise) this.processingPromise = this.runProcessingLoop();
     await this.processingPromise;
@@ -114,8 +114,13 @@ export abstract class BaseAgent implements Agent {
     try {
       while (this.queue.length && !this.disposed) {
         const first = this.queue.shift()!;
+        const voice = first.message.voice;
+        if (voice?.signal.aborted) continue;
         const { channelId, requesterId, kind } = first.message;
-        const turn = { channelId, requesterId, kind, model: first.model ?? this.model, effort: first.effort };
+        const turn = {
+          channelId, requesterId, kind, model: first.model ?? this.model, effort: first.effort,
+          ...(voice && { voice: { ...voice, sourceId: first.message.id } }),
+        };
         const batch = [first];
         while (this.queue.length && sameConversation(turn, this.queue[0])) batch.push(this.queue.shift()!);
         if (this.messenger.channelId !== channelId) this.messenger.setActiveChannel(channelId);
@@ -138,14 +143,19 @@ export abstract class BaseAgent implements Agent {
             }
           }
           if (this.disposed) break;
-          if (!items.length) continue;
+          if (!items.length || voice?.signal.aborted) continue;
           if (failures.size) this.messenger.onToolFailure = () => failed('tool');
           if (this.applied && (this.applied.model !== turn.model || this.applied.effort !== turn.effort)) {
             await this.provider.setModel();
           }
           this.applied = { model: turn.model, effort: turn.effort };
-          if (!await this.sendMessages(items, turn)) failed('provider');
+          if (!await this.sendMessages(items, turn) && !voice?.signal.aborted) {
+            failed('provider');
+            voice?.failed();
+          }
         } catch (error) {
+          if (voice?.signal.aborted) continue;
+          voice?.failed();
           failed('provider');
           logger.error(`[${this.logTag()}] Processing error:`, error);
           if (!this.disposed) await this.messenger.sendError((error as Error).message || String(error)).catch(() => {});
@@ -169,6 +179,7 @@ export abstract class BaseAgent implements Agent {
   private async sendMessages(items: QueuedMessage[], turn: Omit<ActiveRequest, 'queue' | 'meter'>): Promise<boolean> {
     const received = items.filter(item => item.message.kind !== 'draft').length;
     for (let attempt = 1; attempt <= this.maxRetries && !this.disposed; attempt++) {
+      if (turn.voice?.signal.aborted) return false;
       const controller = this.attemptController = new AbortController();
       const request: ActiveRequest = {
         ...turn, queue: this.queue, meter: this.counter.startRequest(this.logTag(), received), signal: controller.signal,
@@ -178,12 +189,18 @@ export abstract class BaseAgent implements Agent {
         functionResult: items.length === 1 ? items[0].message.growth?.functionResult : undefined,
       };
       this.messenger.activeRequest = this.request = request;
+      // Leaving a call cancels this turn, never the shared chat session.
+      const cancel = () => {
+        controller.abort();
+        this.provider.sendToTerminal('\x03');
+      };
+      turn.voice?.signal.addEventListener('abort', cancel, { once: true });
       try {
         const outcome = await this.attemptSend(items, attempt);
-        if (this.disposed || outcome === 'fatal') return false;
+        if (controller.signal.aborted || outcome === 'fatal') return false;
         if (request.delivery) {
           await waitForDelivery(request, controller.signal);
-          if (this.disposed) return false;
+          if (controller.signal.aborted) return false;
           if (request.delivery) {
             // A request already submitted to Discord cannot safely be replayed.
             controller.abort();
@@ -200,6 +217,7 @@ export abstract class BaseAgent implements Agent {
           return false;
         }
       } finally {
+        turn.voice?.signal.removeEventListener('abort', cancel);
         controller.abort();
         this.attemptController = undefined;
         this.messenger.activeRequest = this.request = undefined;

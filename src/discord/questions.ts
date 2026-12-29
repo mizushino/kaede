@@ -14,7 +14,7 @@ type Question = {
   allowFreeform?: boolean;
 };
 type Answer = { answer: string; answers: string[]; wasFreeform: boolean; timedOut?: true; cancelled?: true };
-type Target = Pick<ActiveRequest, 'channelId' | 'requesterId' | 'signal' | 'questionAsked' | 'toolStarted'>;
+type Target = Pick<ActiveRequest, 'channelId' | 'requesterId' | 'signal' | 'questionAsked' | 'toolStarted' | 'voice'>;
 type Controls = { mode?: 'approval' | 'confirm'; timeoutMs?: number; pause?: () => () => void };
 
 function canApprove(userId: string) {
@@ -26,9 +26,24 @@ function canApprove(userId: string) {
 type PendingQuestion = {
   channelId: string;
   requesterId?: string;
+  voice?: { signal: AbortSignal; since: number };
   accept(text: string): boolean;
 };
 const pending = new Map<string, PendingQuestion>();
+
+// Only the original participant in the same call may answer a spoken question.
+// Approval prompts never install a voice handler.
+export function consumeVoiceAnswer(channelId: string, userId: string, signal: AbortSignal, at: number, text: string) {
+  if (signal.aborted) return false;
+  let match: PendingQuestion | undefined;
+  for (const question of pending.values()) {
+    if (question.channelId !== channelId || question.requesterId !== userId ||
+        question.voice?.signal !== signal || at < question.voice.since) continue;
+    if (match) return false;
+    match = question;
+  }
+  return match?.accept(text.replace(/[。！？]+$/u, '').trim() || text) ?? false;
+}
 
 export function consumeQuestionReply(message: Message): boolean {
   if (!pending.size) return false;
@@ -122,18 +137,28 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       const status = result.cancelled ? '取り消しました' : result.timedOut ? '⏰ タイムアウト'
         : confirm ? (result.answer === '✅' ? '✅ 許可されました' : '❌ 拒否されました') : '回答済み';
       void message.edit({ content: prompt + '\n\n**→ ' + status + '**', allowedMentions: { parse: [] } }).catch(() => {});
+      if (!approval && !result.cancelled && !result.timedOut && !target.voice?.signal.aborted) {
+        target.voice?.clarification?.(question.question, result.answer);
+      }
       resolve(result);
     }
 
-    pending.set(message.id, { channelId, requesterId: approval ? undefined : requesterId, accept(text) {
-      if (approval) return false;
-      const result = parseAnswer(text, question);
-      if (!result) return false;
-      finish(result);
-      return true;
-    } });
+    pending.set(message.id, {
+      channelId, requesterId: approval ? undefined : requesterId,
+      voice: target.voice && !approval ? { signal: target.voice.signal, since: performance.now() } : undefined,
+      accept(text) {
+        if (approval) return false;
+        const result = parseAnswer(text, question);
+        if (!result) return false;
+        finish(result);
+        return true;
+      },
+    });
     if (signal?.aborted) { cancel(); return; }
     signal?.addEventListener('abort', cancel, { once: true });
+    target.voice?.speak(approval
+      ? '承認が必要です。通話のチャットを確認してください。'
+      : [question.question, ...options.map(o => o.label)].join(' '));
     collector?.on('collect', reaction => {
       const index = indexOf(reaction.emoji.name);
       const answer = confirm ? reactions[index] : options[index].label;

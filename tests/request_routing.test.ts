@@ -3,8 +3,9 @@ import { test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { type Client, type Message, type ChatInputCommandInteraction, MessageType, TextChannel } from 'discord.js';
+import { type Client, type Message, type ChatInputCommandInteraction, MessageType, TextChannel, VoiceChannel } from 'discord.js';
 import { DiscordMessenger } from '../src/discord/messenger.js';
+import { observeReplies } from '../src/discord/delivery.js';
 import { DiscordTools } from '../src/mcp/discord_tools.js';
 import { RequestCounter } from '../src/core/counter.js';
 import { createTools as copilotTools } from '../src/core/tools.js';
@@ -14,7 +15,7 @@ import { activeRequest, deferReplyIfPending, type ActiveRequest } from '../src/c
 import { GrowthChannels } from '../src/growth/store.js';
 import { run as custom } from '../src/discord/commands/custom.js';
 import type { Commands } from '../src/discord/commands/types.js';
-import { receive, type MessageContext } from '../src/discord/messages.js';
+import { processConversation, receive, type MessageContext } from '../src/discord/messages.js';
 import { McpAgent } from '../src/providers/mcp_agent.js';
 import { BaseProvider } from '../src/providers/provider.js';
 import { pruneAttachments, receiveAttachments } from '../src/security/attachments.js';
@@ -152,6 +153,132 @@ test('automatic learning starts before session routing and attachment downloads 
   assert.deepEqual(sessions, [profile.session, profile.session]);
   assert.deepEqual(profile.events.map((e: {id:string}) => e.id), ['11','12']);
   assert.equal(fs.readdirSync(root).some(name => name.startsWith('kaede-incoming-')), false);
+});
+
+test('spoken and typed turns use the same channel history and model, but only voice replies are read aloud', async t => {
+  const channel = Object.create(VoiceChannel.prototype);
+  const delivered: { content: string; reply?: { messageReference: string } }[] = [];
+  channel.send = async (payload: typeof delivered[number]) => {
+    delivered.push(payload);
+    return { id: String(100 + delivered.length), author: bot };
+  };
+  const client = { channels: { fetch: async () => channel }, user: bot } as unknown as Client;
+  const discord = new DiscordTools(client);
+  const messenger = new DiscordMessenger(client, input.channelId);
+  const prompts: unknown[] = [], turns: unknown[] = [];
+  const { root, agent, counter, errors } = fixture(t, async (request, data) => {
+    prompts.push(...data);
+    turns.push([request.kind, request.requesterId, request.model, request.voice?.sourceId]);
+    if (turns.length === 3) request.voice!.clarification!('何時ごろ？', 'お昼');
+    const args = { channelId: request.channelId, content: '返事' + turns.length };
+    if (turns.length === 3) {
+      messenger.activeRequest = request;
+      const send = copilotTools({ messenger, request: () => request, model: request.model })
+        .find(tool => tool.name === 'send_message')!;
+      await send.handler!(args as never, {} as never);
+    } else {
+      await discord.sendMessage(request.kind === 'voice' ? args : { ...args, messageId: input.id }, 'server');
+    }
+  });
+  await agent.setModel('selected');
+  const growth = new GrowthChannels(root, '1', async () => null);
+  observeReplies(client, (channel, user, source, id, answer) => growth.forChannel(channel).reply(user, source, id, answer));
+  const routes: unknown[] = [];
+  const ctx = {
+    growth, model: 'default', temp: root, filter: { shouldRespond: () => true }, duplicate: () => false,
+    agent: async (channel: string, guild: string, user: string) => {
+      routes.push([channel, guild, user, growth.forChannel(channel).session(user)]);
+      return agent;
+    },
+  } as unknown as MessageContext;
+  const spoken: string[] = [];
+  const failed = t.mock.fn();
+  const voice = { signal: new AbortController().signal, speak: (text: string) => { spoken.push(text); }, failed };
+  const first = { ...input, kind: 'voice' as const, voice, id: '9001', content: '大阪の天気は？' };
+  await processConversation(ctx, first, '44');
+  await receive(ctx, {
+    ...input, author: { id: '3', username: 'person' }, type: MessageType.Default, client, guildId: '44',
+    attachments: new Map(),
+  } as unknown as Message);
+  await processConversation(ctx, { ...first, id: '9002', content: '明日は？' }, '44');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(turns, [
+    ['voice', '3', 'selected', '9001'], [undefined, '3', 'selected', undefined], ['voice', '3', 'selected', '9002'],
+  ]);
+  assert.deepEqual(prompts[0], {
+    kind: 'voice', channelId: '2', author: 'person', username: 'person', userId: '3', content: first.content,
+  });
+  assert.deepEqual(delivered.map(d => d.reply?.messageReference), [undefined, input.id, undefined]);
+  assert.deepEqual(spoken, ['返事1', '返事3']);
+  assert.equal(failed.mock.callCount(), 0);
+  assert.deepEqual(counter.getLogs().map(log => log.sent), [1, 1, 1]);
+  const profile = JSON.parse(fs.readFileSync(path.join(root, 'memory/1/2/3.json'), 'utf8'));
+  assert.ok(profile.session);
+  assert.deepEqual(routes, Array(3).fill(['2', '44', '3', profile.session]));
+  assert.deepEqual(profile.events.map((event: { id: string; replyId: string; answer: string }) =>
+    [event.id, event.replyId, event.answer]), [
+    ['9001', '101', '返事1'], ['11', '102', '返事2'], ['9002', '103', '返事3'],
+  ]);
+  const restored = new GrowthChannels(root, '1', async () => null).forChannel('2');
+  assert.deepEqual(restored.voiceHistory('3').map(e => e.turns.map(t => t.text)), [
+    ['大阪の天気は？', '返事1'], ['明日は？', '何時ごろ？', 'お昼', '返事3'],
+  ]);
+});
+
+test('partial voice delivery neither reads an incomplete answer nor attributes a full reply to Growth', async t => {
+  const channel = Object.create(VoiceChannel.prototype);
+  let sends = 0;
+  channel.send = async () => {
+    if (++sends > 1) throw new Error('second message rejected');
+    return { id: '101', author: bot };
+  };
+  const client = { channels: { fetch: async () => channel } } as unknown as Client;
+  const observed = t.mock.fn(), speak = t.mock.fn(), failed = t.mock.fn();
+  observeReplies(client, observed);
+  const { agent, counter } = fixture(t, async req => {
+    await new DiscordTools(client).sendMessage({ channelId: req.channelId, content: '声'.repeat(2100) }, 'server');
+  });
+  await agent.processMessage({ ...input, kind: 'voice', voice: { signal: new AbortController().signal, speak, failed } }, []);
+  assert.equal(sends, 2);
+  assert.equal(speak.mock.callCount(), 0);
+  assert.equal(observed.mock.callCount(), 0);
+  assert.equal(failed.mock.callCount(), 1);
+  assert.deepEqual(counter.getLogs().map(log => log.sent), [1]);
+});
+
+test('leaving cancels active and queued speech while the same participant can continue typing', async t => {
+  const started = Promise.withResolvers<ActiveRequest>();
+  const release = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const { agent, counter, errors } = fixture(t, async (req, data) => {
+    seen.push(...data.map(d => d.content));
+    if (req.kind === 'voice') {
+      started.resolve(req);
+      await release.promise;
+      req.signal!.throwIfAborted();
+    }
+    req.meter.sentMessages();
+  });
+  const caller = new AbortController();
+  const voice = { signal: caller.signal, speak: t.mock.fn(), failed: t.mock.fn() };
+  const initial = agent.processMessage({ ...input, kind: 'voice', voice, content: '通話中' }, []);
+  const active = await started.promise;
+  const prepare = t.mock.fn(async () => {});
+  const queued = agent.processMessage({ ...input, kind: 'voice', voice, id: '12', content: '待機中' }, [], [], prepare);
+  const text = agent.processMessage({ ...input, id: '13', content: 'テキスト' }, []);
+  assert.equal(active.voice?.signal, caller.signal);
+  assert.equal(active.signal?.aborted, false);
+  caller.abort();
+  assert.equal(active.signal?.aborted, true);
+  release.resolve();
+  await Promise.all([initial, queued, text]);
+  assert.deepEqual(seen, ['通話中', 'テキスト']);
+  assert.equal(prepare.mock.callCount(), 0);
+  assert.equal(voice.speak.mock.callCount(), 0);
+  assert.equal(voice.failed.mock.callCount(), 0);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(counter.getLogs().map(log => log.sent), [0, 1]);
+  assert.equal(activeRequest('server'), undefined);
 });
 
 test('incoming files enforce a combined byte limit, clean partial downloads and leave provider state alone', async t => {

@@ -2,12 +2,21 @@ import type { ReasoningEffort } from '../providers/provider.js';
 
 export type FunctionResult = (fingerprint: string, failed: boolean) => void;
 
+/** Local callbacks, never included in the model prompt or MCP arguments. */
+export interface VoiceTurn {
+  signal: AbortSignal;
+  speak(text: string): void;
+  clarification?(question: string, answer: string): void;
+  failed(): void;
+}
+
 export interface IncomingMessage {
   /** Trusted requester for routing and authorization. Drafts inherit it but have no Discord author. */
   requesterId?: string;
   model?: string;
   /** Only Discord messages (no kind) have an ID that can be used for a reply. */
-  kind?: 'command' | 'schedule' | 'draft';
+  kind?: 'command' | 'schedule' | 'draft' | 'voice';
+  voice?: VoiceTurn;
   id: string;
   replyToMessageId?: string;
   channelId: string;

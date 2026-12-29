@@ -303,7 +303,7 @@ export class CopilotCodeProvider extends BaseProvider {
 		session.on('tool.execution_start', (event) => {
 			const toolName = event?.data?.toolName || '';
 			const args = asJsonObject(event?.data?.arguments) ?? {};
-			const detail = this.formatToolDetail(toolName, args);
+			const detail = this.context.messenger.activeRequest?.voice ? '' : this.formatToolDetail(toolName, args);
 			logger.log(`[${this.context.getModel()}] tool: ${toolName}${detail ? ` | ${detail}` : ''}`);
 			if (toolName !== 'send_message') {
 				this.context.messenger.setStatus(this.formatToolStatus(toolName, detail || undefined));

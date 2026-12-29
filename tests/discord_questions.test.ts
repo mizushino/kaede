@@ -2,21 +2,21 @@ import assert from 'node:assert/strict';
 import { once, EventEmitter } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { type Client, type Message, MessageType, TextChannel } from 'discord.js';
+import { type Client, type Message, MessageType, TextChannel, VoiceChannel } from 'discord.js';
 import type { CopilotSession } from '@github/copilot-sdk';
 import { CopilotCodeProvider, type CopilotProviderContext } from '../src/providers/copilot.js';
 import { bindMcpQueue } from '../src/core/queue_state.js';
 import { type MessageContext, receive } from '../src/discord/messages.js';
 import { DiscordMessenger } from '../src/discord/messenger.js';
-import { consumeQuestionReply } from '../src/discord/questions.js';
+import { askDiscordQuestion, consumeQuestionReply, consumeVoiceAnswer } from '../src/discord/questions.js';
 import { askUser } from '../src/mcp/questions.js';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, prototype: TextChannel | VoiceChannel = TextChannel.prototype) {
   const original = process.env;
   process.env = { ...original, USER_RESPONSE_TIMEOUT_MS: '1000', BOT_ADMIN_IDS: '999' };
   t.after(() => { process.env = original; });
   const sent = new EventEmitter();
-  const channel = Object.create(TextChannel.prototype);
+  const channel = Object.create(prototype);
   let id = 0;
   channel.send = async () => {
     const message = {
@@ -57,6 +57,49 @@ function reply(id: string, content: string, user = '101', bot = false) {
 function post(content: string, user = '101') {
   return { ...reply('', content, user), type: MessageType.Default, reference: null } as Message;
 }
+
+test('voice channel chat keeps requester-only answers and admin-only approvals separate', async t => {
+  const { messenger, prompt, react } = fixture(t, VoiceChannel.prototype);
+  const question = prompt();
+  const requested = messenger.requestUserInput('どの地域ですか？');
+  await question;
+  assert.equal(consumeQuestionReply(post('福岡', '999')), false);
+  assert.equal(consumeQuestionReply(post('東京')), true);
+  assert.equal((await requested).answer, '東京');
+
+  const approval = prompt();
+  const approved = messenger.requestApproval('許可しますか？', 1000);
+  await approval;
+  assert.equal(consumeQuestionReply(post('許可')), false);
+  react('101', '✅');
+  react('999', '❌');
+  assert.equal(await approved, false);
+});
+
+test('spoken input answers only the current question for that participant, never a permission prompt', async t => {
+  const { client, prompt, react } = fixture(t, VoiceChannel.prototype);
+  const signal = new AbortController().signal;
+  const speak = t.mock.fn();
+  const clarification = t.mock.fn();
+  const target = { channelId: '100', requesterId: '101', voice: { signal, sourceId: '12', speak, clarification, failed() {} } };
+  const ready = prompt();
+  const reply = askDiscordQuestion(client, target, { question: '地域は？' });
+  await ready;
+  const now = performance.now();
+  assert.equal(consumeVoiceAnswer('100', '101', signal, 0, '古い発話'), false);
+  assert.equal(consumeVoiceAnswer('100', '102', signal, now, '別人'), false);
+  assert.equal(consumeVoiceAnswer('100', '101', new AbortController().signal, now, '別の通話'), false);
+  assert.equal(consumeVoiceAnswer('100', '101', signal, now, '東京。'), true);
+  assert.equal((await reply).answer, '東京');
+  const waiting = prompt();
+  const approval = askDiscordQuestion(client, target, { question: 'private operation' }, { mode: 'confirm' });
+  await waiting;
+  assert.equal(consumeVoiceAnswer('100', '101', signal, performance.now(), '許可'), false);
+  assert.doesNotMatch(JSON.stringify(speak.mock.calls.map(c => c.arguments)), /private operation/);
+  react('999', '❌');
+  assert.equal((await approval).answer, '❌');
+  assert.deepEqual(clarification.mock.calls.map(c => c.arguments), [['地域は？', '東京']]);
+});
 
 test('plain answers are restricted to the requester and channel and consumed only once', async t => {
   const { messenger, prompt } = fixture(t);
