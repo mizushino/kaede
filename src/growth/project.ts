@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { reactionFunctionGuide } from '../core/reactions.js';
 import { operationSignal, type Control } from './control.js';
 import { askModel } from './model.js';
 import { digest, week } from './strategy.js';
@@ -136,6 +137,7 @@ export async function advanceProject(env: NodeJS.ProcessEnv, run: Control, impac
     }
     const brief = [title(p.topic), approaches[approach],
       approach === 'function' ? 'Propose a new functions/*.ts tool with export function createTools(), returning [{name, description, parameters: JSON schema object, handler: async function}]. Test its handler. No dependencies or side effects.' : '',
+      approach === 'function' ? reactionFunctionGuide : '',
     ].filter(Boolean).join('\n');
     return { brief, topic: priority?.topic, reference: result.excerpt, tool: approach === 'function', finish: (sha?: string) => save({ ...p!, baseline: main, sha,
       stage: sha ? 'review' : 'done', conclusion: sha ? undefined : '根拠が不足し変更を見送りました。' }) };

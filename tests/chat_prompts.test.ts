@@ -38,6 +38,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
     const contracts = getDiscordToolContracts();
     assert.equal(contracts.some(tool => tool.name === 'add_schedule'), enabled);
     assert.equal(contracts.some(tool => tool.name === 'write_func'), enabled);
+    assert.equal(contracts.some(tool => tool.name.endsWith('_reaction')), false);
     for (const Agent of providers) {
       const agent: BaseAgent = new Agent(messenger, root, 'model', {} as RequestCounter, {} as Scheduler, 'server', '100000000000000001');
       const prompt = agent['buildPrompt']([item]);
@@ -49,6 +50,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
         assert.equal(config.skipCustomInstructions, true);
         assert.equal(config.tools.some(tool => tool.name === 'add_schedule'), enabled);
         assert.equal(config.tools.some(tool => tool.name === 'write_func'), enabled);
+        assert.equal(config.tools.some(tool => tool.name.endsWith('_reaction')), false);
       } else if (agent instanceof CodexAgent) {
         const provider = agent['provider'];
         assert.ok(provider instanceof CodexCodeProvider);
@@ -60,6 +62,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
       }]);
       const instructions = system + prompt;
       assert.equal(instructions.match(/send_message/g)?.length, 1);
+      assert.equal(instructions.includes('Create missing skills'), enabled);
       assert.doesNotMatch(instructions, /growth\/|@template:|npm run doctor|Only respond|mcp__discord__|add_schedule|write_func|personalHints/);
       assert.ok(!instructions.includes(messenger.channelId) && !instructions.includes(root));
       assert.match(instructions, /推測と事実/);

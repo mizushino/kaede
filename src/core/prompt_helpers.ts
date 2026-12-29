@@ -1,10 +1,11 @@
 import { chatInstructions } from './customization.js';
+import { areFunctionManagementToolsEnabled } from './tool_features.js';
 import type { QueuedMessage } from './messages.js';
 
 // Session-safe instructions. Even a single batch can span multiple channels.
 export function discordInstructions(provider: 'copilot' | 'mcp'): string {
   return [
-    'Reply only via send_message. Use the source channelId and its messageId if present.',
+    'Send text only via send_message. Use source channelId and messageId if present.',
     "Use the user's language unless asked otherwise. Avoid unnecessary language mixing.",
     'Proofread before sending. Once delivered, do not reply again to the same request.',
     'If queued, stop and wait for the next turn.',
@@ -35,6 +36,8 @@ export function buildIncomingMessagePrompt(items: QueuedMessage[], options: Inco
   return [
     JSON.stringify(data),
     options.workspaceDir && chatInstructions(options.workspaceDir),
+    options.workspaceDir && areFunctionManagementToolsEnabled() &&
+      'Reuse workspace functions. Create missing skills as needed by writing and running a function. If only a reaction is requested, stop after it succeeds.',
     items.some(item => item.message.kind === 'draft') && (items.every(item => item.message.kind === 'draft')
       ? 'Reconsider unsent drafts for the original request. The follow-up was unavailable. Reply using the original replyTo if present. Never repeat earlier actions.'
       : 'Reconsider unsent drafts in light of the new messages before replying.'),
