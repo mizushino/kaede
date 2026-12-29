@@ -87,16 +87,84 @@ test('/clear reports unconfirmed deletion without exposing provider errors', asy
   assert.doesNotMatch(reply, /リセットしました|private detail/);
 });
 
-function copilot(t: TestContext, client: object) {
+function copilot(t: TestContext, client: object, voice = false) {
   const context = setup(t);
+  if (voice) process.env.VOICE_ENABLED = '1';
   const loadTools = t.mock.fn(async () => []);
   const provider = new CopilotCodeProvider({
     ...context, clientManager: { getClient: async () => client }, getModel: () => 'mock',
     getReasoningEffort: () => '', createToolContext: () => ({ messenger: context.messenger }),
     functionLoader: { loadTools, createTools: () => [] },
   } as unknown as CopilotProviderContext);
-  return { provider, loadTools, messenger: context.messenger };
+  return { provider, loadTools, messenger: context.messenger, workspaceDir: context.workspaceDir };
 }
+
+test('voice Copilot refreshes changed workspace instructions on the next turn without clearing history', async t => {
+  const systems: string[] = [], sends: string[] = [];
+  const ids: string[] = [];
+  let connected = false;
+  function open(id: string, config: { systemMessage: { content: string } }) {
+    assert.equal(connected, false);
+    connected = true;
+    ids.push(id);
+    systems.push(config.systemMessage.content);
+    let notify: (event: { type: string }) => void;
+    return {
+      on(listener: string | typeof notify) {
+        if (typeof listener === 'function') notify = listener;
+        return () => {};
+      },
+      async send({ prompt }: { prompt: string }) {
+        sends.push(prompt);
+        notify({ type: 'session.idle' });
+      },
+      async disconnect() {
+        await new Promise(resolve => setImmediate(resolve));
+        connected = false;
+      },
+    };
+  }
+  type Config = Parameters<typeof open>[1] & { sessionId: string };
+  const createSession = t.mock.fn(async (config: Config) => open(config.sessionId, config));
+  const { provider, loadTools, workspaceDir } = copilot(t, {
+    getSessionMetadata: async () => ids.length ? {} : undefined,
+    createSession, resumeSession: open,
+  }, true);
+  const write = (name: string, text: string) => fs.writeFileSync(path.join(workspaceDir, name), text);
+  fs.mkdirSync(path.join(workspaceDir, 'prompts'), { recursive: true });
+  write('config.json', '{"language":"ja","replyStyle":"natural"}');
+  write('personality.md', '古い口調');
+  write('AGENTS.md', '## 会話の方針\n方針A\n## 運用\n手順1');
+  await provider.sendPrompt('first');
+  assert.match(systems[0], /古い口調/);
+  assert.match(systems[0], /方針A/);
+  // An unrelated section, whitespace or a new mtime must not invalidate the session.
+  write('AGENTS.md', '## 会話の方針\n方針A\n## 運用\n手順2');
+  write('personality.md', '古い口調\n');
+  await provider.sendPrompt('second');
+  assert.equal(loadTools.mock.callCount(), 1);
+  write('personality.md', '新しい口調');
+  await provider.sendPrompt('third');
+  assert.match(systems[1], /新しい口調/);
+  assert.doesNotMatch(systems[1], /古い口調/);
+  write('config.json', '{"language":"ja","replyStyle":"concise"}');
+  await provider.sendPrompt('fourth');
+  assert.match(systems[2], /Response style: concise/);
+  write('AGENTS.md', '## 会話の方針\n方針B');
+  await provider.sendPrompt('fifth');
+  assert.match(systems[3], /方針B/);
+  write('prompts/chat.md', '追加の指示');
+  await provider.sendPrompt('sixth');
+  assert.match(systems[4], /追加の指示/);
+  fs.unlinkSync(path.join(workspaceDir, 'prompts/chat.md'));
+  await provider.sendPrompt('seventh');
+  assert.doesNotMatch(systems[5], /追加の指示/);
+  assert.deepEqual(ids, Array(6).fill('session_test_2'));
+  assert.equal(createSession.mock.callCount(), 1);
+  assert.equal(loadTools.mock.callCount(), 6);
+  assert.deepEqual(sends, ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh']);
+  await provider.dispose();
+});
 
 test('Copilot loads function tools once per live session and reloads them on resume', async t => {
   const prompts: string[] = [];

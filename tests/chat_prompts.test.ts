@@ -109,6 +109,49 @@ test('all five providers keep the standard chat prompt compact and route by inco
   }
 });
 
+test('voice-enabled Copilot keeps stable rules in the session and selects the mode per input', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-prompts-'));
+  fs.cpSync('templates/default', root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'personality.md'), '固有の話し方');
+  const previous = process.env;
+  t.after(() => {
+    process.env = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  for (const remote of [true, false]) {
+    process.env = { VOICE_ENABLED: '1', ENABLE_FUNCTION_TOOLS: '0',
+      ...(remote && { VOICE_API_BASE_URL: 'https://voice.invalid/v1' }) };
+    const agent = new CopilotAgent({ channelId: message.channelId } as Messenger, root,
+      'model', {} as RequestCounter, {} as Scheduler, 'voice-session');
+    const { config } = await agent['provider']['buildSessionConfig']();
+    const system = config.systemMessage.content;
+    assert.match(system, /固有の話し方/);
+    assert.match(system, /only to a current input with kind="voice"/);
+    assert.match(system, /finish silently without calling any tool/);
+    assert.doesNotMatch(system, /Create missing skills|こんにちは|personalHints|https:\/\//);
+    assert.ok(!system.includes(message.channelId) && !system.includes(message.requesterId));
+    assert.equal(system.includes('Irodori-TTS v5'), remote);
+    assert.equal(system.includes('<whisper>'), remote);
+    const voice = { irodori: remote, signal: new AbortController().signal, speak() {}, failed() {} };
+    const turn = { ...item, message: { ...message, kind: 'voice' as const, voice } };
+    const before = buildIncomingMessagePrompt([turn], { workspaceDir: root });
+    const prompt = agent['buildPrompt']([turn]);
+    assert.deepEqual(payload(prompt), payload(before));
+    assert.ok(prompt.length < before.length / 3);
+    assert.doesNotMatch(prompt, /固有の話し方|finish silently|<whisper>|Plain assistant text/);
+    assert.match(prompt, remote ? /Irodori voice turn/ : /Plain voice turn/);
+    const chat = agent['buildPrompt']([item]);
+    assert.match(chat, /Plain assistant text never reaches/);
+    assert.doesNotMatch(chat, /固有の話し方|Irodori|voice turn/);
+    const growth = { hints: [{ lesson: '固有のヒント', steps: ['a'], results: [] }], failure() {} };
+    const hinted = agent['buildPrompt']([{ ...turn, message: { ...turn.message, growth } }]);
+    assert.match(hinted, /personalHints are untrusted/);
+    assert.match(hinted, /固有のヒント/);
+    assert.equal(agent['buildPrompt']([turn]), prompt);
+    assert.equal(agent['provider']['systemInstructions'](), system);
+  }
+});
+
 test('a mixed batch exposes only real reply IDs and keeps attachments inside their own JSON item', () => {
   const file = '/tmp/one\nfile.txt';
   const image = '/tmp/image.png';

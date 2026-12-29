@@ -7,7 +7,7 @@ import { FunctionLoader } from '../core/functions.js';
 import { createTools, type ToolContext } from '../core/tools.js';
 import { createPermissionHandler, type PermissionConfig } from '../core/permissions.js';
 import { logger } from '../core/logger.js';
-import { discordInstructions } from '../core/prompt_helpers.js';
+import { discordInstructions, voiceSessionInstructions } from '../core/prompt_helpers.js';
 import { hasDiscordOutcome, type ActiveRequest } from '../core/queue_state.js';
 import { asJsonObject, BaseProvider } from './provider.js';
 import type { ContextUsageInfo, ProviderContext, ProviderOptions, ReasoningEffort as BaseReasoningEffort } from './provider.js';
@@ -46,8 +46,10 @@ export function copilotProviderConfig(env = process.env) {
 
 export class CopilotCodeProvider extends BaseProvider {
 	readonly name = 'copilot';
+	readonly sessionVoice = process.env.VOICE_ENABLED === '1'
+		? (process.env.VOICE_API_BASE_URL ? 'irodori' : 'plain') : undefined;
 
-	private currentSession: CopilotSession | null = null;
+	private currentSession: { session: CopilotSession; instructions: string } | null = null;
 	private disconnecting?: Promise<void>;
 	private cancelTurn?: () => void;
 	private lastUsageInfo: {
@@ -198,7 +200,7 @@ export class CopilotCodeProvider extends BaseProvider {
 
 	private disconnectCurrentSession() {
 		if (this.currentSession) {
-			this.disconnecting = this.currentSession.disconnect().catch(() => {});
+			this.disconnecting = this.currentSession.session.disconnect().catch(() => {});
 			this.currentSession = null;
 		}
 		return this.disconnecting;
@@ -235,7 +237,15 @@ export class CopilotCodeProvider extends BaseProvider {
 		};
 	}
 
-	private async buildSessionConfig() {
+	private systemInstructions(): string {
+		return [
+			discordInstructions('copilot'),
+			this.context.botUserId && 'Your Discord ID: ' + this.context.botUserId,
+			this.sessionVoice && voiceSessionInstructions(this.context.workspaceDir, this.sessionVoice),
+		].filter(Boolean).join('\n');
+	}
+
+	private async buildSessionConfig(instructions = this.systemInstructions()) {
 		const provider = copilotProviderConfig();
 		const reasoningEffort = this.context.getReasoningEffort();
 		const maxContextWindowTokens = readPositiveIntegerEnv('COPILOT_MAX_CONTEXT_WINDOW_TOKENS');
@@ -306,10 +316,7 @@ export class CopilotCodeProvider extends BaseProvider {
 			},
 			tools,
 			hooks: this.deliveryHooks(),
-			systemMessage: {
-				content: discordInstructions('copilot') +
-					(this.context.botUserId ? '\nYour Discord ID: ' + this.context.botUserId : ''),
-			},
+			systemMessage: { content: instructions },
 		};
 
 		return { config, fnTools };
@@ -317,9 +324,13 @@ export class CopilotCodeProvider extends BaseProvider {
 
 	private async ensureSession(): Promise<CopilotSession> {
 		this.context.messenger.activeRequest?.signal?.throwIfAborted();
-		if (this.currentSession) return this.currentSession;
+		// Compare the effective instructions, not file timestamps. A changed
+		// preference takes effect at the next turn boundary, keeping the same ID.
+		const instructions = this.systemInstructions();
+		if (this.currentSession?.instructions === instructions) return this.currentSession.session;
+		if (this.currentSession) await this.disconnectCurrentSession();
 		// The SDK binds tools on create/resume. Inspecting them spawns isolated workers.
-		const { config, fnTools } = await this.buildSessionConfig();
+		const { config, fnTools } = await this.buildSessionConfig(instructions);
 		this.context.messenger.activeRequest?.signal?.throwIfAborted();
 		const client = await this.context.clientManager.getClient();
 		const sessionId = this.getSessionId();
@@ -329,7 +340,7 @@ export class CopilotCodeProvider extends BaseProvider {
 			? await client.createSession({ sessionId, ...config })
 			: await client.resumeSession(sessionId, config);
 		this.setupEventHandlers(session);
-		this.currentSession = session;
+		this.currentSession = { session, instructions };
 		logger.log(`[${this.context.getModel()}] ${existing ? 'Resumed' : 'Created'} session ${sessionId} (${fnTools.length} function tool(s) loaded)`);
 		return session;
 	}

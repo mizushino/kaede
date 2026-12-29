@@ -255,6 +255,7 @@ export class CopilotAgent extends BaseAgent {
 	protected buildPrompt(items: QueuedMessage[]): string {
 		return buildIncomingMessagePrompt(items, {
 			workspaceDir: this.workspaceDir,
+			sessionVoice: this.provider.sessionVoice,
 			suffix: items.some(item => !item.message.kind)
 				? 'This is Discord chat. Use a tool call to deliver your reply. Plain assistant text never reaches the user.'
 				: undefined,

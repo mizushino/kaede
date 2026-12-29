@@ -705,6 +705,8 @@ GitHub との連携は任意です。`gh` で認証し、`GROWTH_REPOSITORY=所�
 
 Copilot と Codex は指示の重複を避けるため、通常会話では SDK によるプロジェクト指示ファイルの自動読み込みを既定で無効にしています。`.github/copilot-instructions.md` などの指示も会話で使う場合は、必要な部分を `prompts/chat.md` に書いてください。
 
+ボイスチャットを有効にした Copilot では、会話設定と音声の応答ルールをセッションのシステム指示にまとめます。`config.json`、`personality.md`、`AGENTS.md` の会話方針、`prompts/chat.md` は引き続き入力ごとに読みます。使う指示が変わると、次の発話やチャットを処理する直前に同じ ID でセッションを再開します。会話履歴は残り、ボットの再起動や `/clear` は不要です。変更直後の最初の返事は、再開や入力の再処理で時間がかかることがあります。
+
 上の会話設定と指示は各 16 KiB まで、定期タスクの本文は 64 KiB までです。
 
 `npm run doctor -- sakura` は通常会話と同じ条件でファイルを検査します。管理対象の `config.json` や `personality.md` が壊れていたら、`npm run setup -- sakura` で再設定できます。読み取れる設定項目は引き継ぎ、JSON の構文エラーやサイズ超過時は初期値を使います。保存時に原本を `.kaede/.backups/sakura/repair-<時刻>/` に退避します。`AGENTS.md` と `prompts/chat.md` は警告を確認して個別に修正してください。
