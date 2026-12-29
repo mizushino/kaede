@@ -81,7 +81,7 @@ export class VoiceChat {
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
     const guildId = channel.guild.id;
-    const notice = this.speech.remoteTts ? listening + ' 返答の読み上げには外部の音声合成 API を使用します。' : listening;
+    const notice = this.speech.remoteVoice ? listening + ' 返答の読み上げには外部の音声合成 API を使用します。' : listening;
     const existing = this.rooms.get(guildId);
     const speaker: Speaker = { controller: new AbortController(), status: 'まだ音声が届いていません。' };
     if (existing) {
@@ -211,7 +211,7 @@ export class VoiceChat {
     room.playback = room.playback.then(async () => {
       let stage = '音声合成';
       try {
-        const chunks = spokenChunks(text);
+        const chunks = spokenChunks(text, this.speech.remoteVoice);
         if (!chunks.length) chunks.push('詳しくは通話のチャットを見てください。');
         for (const chunk of chunks) {
           if (signal.aborted || !present(room.channel, userId)) return;

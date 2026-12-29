@@ -45,9 +45,9 @@ async function checkSpeech() {
   }
   const at = performance.now();
   const text = await speech.transcribe(Buffer.concat(frames), signal);
-  const voice = speech.remoteTts ? env.VOICE_API_VOICE : undefined;
+  const voice = speech.remoteVoice;
   const model = voice && voice !== 'custom' ? 'Base / ' + voice : 'VoiceDesign';
-  console.log('Qwen3-TTS 1.7B %s（%s）→ Opus → Haas-ja-v1.5', model, speech.remoteTts ? 'API' : 'ローカル');
+  console.log('Qwen3-TTS 1.7B %s（%s）→ Opus → Haas-ja-v1.5', model, voice ? 'API' : 'ローカル');
   console.log('合成と変換 %d ms / 認識 %d ms', Math.round(at - start), Math.round(performance.now() - at));
   if (!/こんにちは|天気/.test(text)) throw new Error('日本語の読み上げと認識を確認できませんでした。');
 }

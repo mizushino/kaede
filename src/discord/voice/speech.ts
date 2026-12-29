@@ -2,11 +2,11 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
-import { apiVoice, voiceApiBaseUrl } from '../../core/config.js';
+import { apiVoice, voiceApiBaseUrl, type ApiVoice } from '../../core/config.js';
 import { RemoteTTS } from './remote_tts.js';
 
 export interface Speech {
-  readonly remoteTts?: boolean;
+  readonly remoteVoice?: ApiVoice;
   ready(signal: AbortSignal): Promise<void>;
   transcribe(pcm: Buffer, signal: AbortSignal): Promise<string>;
   synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
@@ -42,7 +42,7 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
     ? { voice, instruction: readFileSync(path.join(root, 'voice/description.txt'), 'utf8').trim() }
     : { voice });
   return {
-    remoteTts: true,
+    remoteVoice: voice,
     async ready(signal) {
       await Promise.all([asr.ready(signal), tts.ready(signal)]);
     },

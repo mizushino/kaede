@@ -11,7 +11,7 @@ import { definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
 import { VoiceChat } from '../src/discord/voice/chat.js';
 import type { connectVoice } from '../src/discord/voice/transport.js';
-import type { Speech } from '../src/discord/voice/speech.js';
+import { createSpeech, LocalSpeech, type Speech } from '../src/discord/voice/speech.js';
 import { askDiscordQuestion } from '../src/discord/questions.js';
 
 function fixture(t: TestContext) {
@@ -139,7 +139,7 @@ test('long voice histories paginate without splitting emoji, interpreting mentio
 
 test('remote synthesis is disclosed to every participant joining the call', async t => {
   const f = fixture(t);
-  Object.assign(f.speech, { remoteTts: true });
+  Object.assign(f.speech, { remoteVoice: 'custom' });
   assert.match(await f.command('join'), /外部の音声合成 API/);
   assert.match(await f.command('join', '2'), /外部の音声合成 API/);
   assert.deepEqual(f.played, []);
@@ -178,6 +178,33 @@ test('joining and rejoining are silent and the first utterance gets a reply imme
   await setImmediate();
   assert.equal(synthesize.mock.callCount(), 1);
   assert.deepEqual(f.played, ['返事最初。']);
+});
+
+test('voice3 uses the same Base preset for the greeting and later replies on every join', async t => {
+  const f = fixture(t);
+  const bodies: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    if (options.method === 'GET') return Response.json({ status: 'ready' });
+    bodies.push(JSON.parse(options.body as string));
+    return new Response(Uint8Array.of(1, 0), { headers: { 'Content-Type': 'audio/pcm' } });
+  });
+  t.mock.method(LocalSpeech.prototype, 'ready', async () => {});
+  const remote = createSpeech({ VOICE_API_BASE_URL: 'https://voice.invalid/v1', VOICE_API_VOICE: 'voice3' });
+  Object.assign(f.speech, remote, { transcribe: f.speech.transcribe });
+  f.conversation.mock.mockImplementation(async message => message.voice.speak(message.content));
+  const expected = (input: string) => ({
+    model: 'qwen3-tts-1.7b-base', voice: 'voice3', language: 'ja', seed: 42, response_format: 'pcm', input,
+  });
+  for (let i = 0; i < 2; i++) {
+    await f.command('join');
+    assert.equal(bodies.length, 0);
+    f.talk('こんにちは！ふふ、聞こえてるよ。');
+    f.talk('今日は何をする？');
+    await setImmediate();
+    assert.deepEqual(bodies.splice(0), [expected('こんにちは。 ふふ、聞こえてるよ。'), expected('今日は何をする？')]);
+    assert.equal(f.played.length, (i + 1) * 2);
+    await f.command('leave');
+  }
 });
 
 test('voice checks current talkers after consent and reports individual progress without transcripts', async t => {

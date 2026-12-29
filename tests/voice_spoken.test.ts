@@ -2,6 +2,20 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spokenChunks } from '../src/discord/voice/spoken.js';
 
+test('voice3 keeps short Japanese greetings with their continuation without changing other voices', () => {
+  const greeting = '**こんにちは！** ふふ、聞こえてるよ。次の文。';
+  assert.deepEqual(spokenChunks(greeting, 'voice3'), ['こんにちは。 ふふ、聞こえてるよ。', '次の文。']);
+  assert.deepEqual(spokenChunks('こんにちは！', 'voice3'), ['こんにちは。']);
+  assert.deepEqual(spokenChunks('こんばんは。\n聞こえてる？', 'voice3'), ['こんばんは。 聞こえてる？']);
+  assert.deepEqual(spokenChunks('聞こえる？ はい！', 'voice3'), ['聞こえる？', 'はい！']);
+  const long = 'あ'.repeat(59) + '。';
+  assert.deepEqual(spokenChunks('こんにちは！' + long, 'voice3'), ['こんにちは。', long]);
+  assert.deepEqual(spokenChunks('<@123>', 'voice3'), []);
+  for (const voice of [undefined, 'custom', 'voice1', 'voice2'] as const) {
+    assert.deepEqual(spokenChunks(greeting, voice), ['こんにちは！', 'ふふ、聞こえてるよ。', '次の文。']);
+  }
+});
+
 test('speech keeps every sentence and link label but excludes private reasoning, code, URLs and mentions', () => {
   const raw = [
     '<think>読み上げない。\n秘密です。</think>**こんにちは！** 次の文。',

@@ -1,3 +1,5 @@
+import type { ApiVoice } from '../../core/config.js';
+
 const MAX_LENGTH = 60;
 const sentences = new Intl.Segmenter('ja', { granularity: 'sentence' });
 const words = new Intl.Segmenter('ja', { granularity: 'word' });
@@ -52,10 +54,19 @@ function splitSentence(text: string, chunks: string[]) {
   }
 }
 
-export function spokenChunks(raw: string): string[] {
+export function spokenChunks(raw: string, voice?: ApiVoice): string[] {
   const chunks: string[] = [];
   for (const { segment } of sentences.segment(speechText(raw))) {
     splitSentence(segment.trim(), chunks);
+  }
+  // voice3 can switch register on isolated short greetings such as こんにちは！
+  // Keep a natural pause and give it the next sentence when both are short.
+  if (voice === 'voice3' && chunks[0] && /^[\p{Script=Hiragana}\p{Script=Katakana}ー]{1,8}[。！!]+$/u.test(chunks[0])) {
+    chunks[0] = chunks[0].replace(/[。！!]+$/u, '。');
+    if (chunks[1]) {
+      const opening = chunks[0] + ' ' + chunks[1];
+      if (Array.from(opening).length <= 30) chunks.splice(0, 2, opening);
+    }
   }
   return chunks;
 }
