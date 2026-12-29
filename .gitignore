@@ -15,3 +15,5 @@ workspace/
 workspace-*/
 .serena/
 .kaede/
+.voice/
+__pycache__/

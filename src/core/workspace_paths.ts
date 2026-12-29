@@ -34,7 +34,7 @@ export function storageRoot(dir: string, state = false) {
   const relative = path.relative(process.cwd(), full);
   if (!relative || process.cwd().startsWith(full + path.sep) ||
       full === path.parse(full).root || full.split(path.sep).includes('.git') ||
-      /^(src|tests|templates|examples|scripts|assets|node_modules|dist|\.github|\.agents|\.codex)([\\/]|$)/i.test(relative) ||
+      /^(src|tests|templates|examples|scripts|assets|voice|\.voice|node_modules|dist|\.github|\.agents|\.codex)([\\/]|$)/i.test(relative) ||
       (relative === '.kaede' || (!state && relative.startsWith('.kaede' + path.sep)))) {
     throw new Error('Expected a separate workspace or runtime directory');
   }
