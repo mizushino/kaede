@@ -91,7 +91,9 @@ test('voice picks up an ongoing utterance when the speaker becomes eligible', as
   assert.ok(stream);
   for (let n = 0; n < 12; n++) stream.push(tone);
   await setImmediate();
-  t.mock.timers.tick(700);
+  t.mock.timers.tick(399);
+  assert.equal(incoming.length, 0);
+  t.mock.timers.tick(1);
   assert.equal(incoming.length, 1);
   assert.equal(incoming[0][0], 'speaker');
 });
@@ -146,11 +148,11 @@ test('voice decodes per speaker into 16 kHz mono, segments on inactivity and dro
   await setImmediate();
   voice.stopUser('stopped');
   blocked.add('revoked');
-  t.mock.timers.tick(600);
+  t.mock.timers.tick(399);
   assert.equal(incoming.length, 0);
   assert.equal(start('speaker'), user);
   user.push(tone);
-  t.mock.timers.tick(700);
+  t.mock.timers.tick(400);
   await setImmediate();
   assert.equal(incoming.length, 1);
   const [name, samples] = incoming[0];
@@ -195,7 +197,7 @@ test('voice preserves quiet input below the old gate and distinguishes silent st
     }
   } finally { encoder.delete(); }
   await setImmediate();
-  t.mock.timers.tick(700);
+  t.mock.timers.tick(400);
   await setImmediate();
   assert.deepEqual(incoming.map(([id]) => id), ['speaker']);
   assert.ok(incoming[0][1].length <= 600 * 32);
@@ -223,7 +225,7 @@ test('voice preserves a stereo microphone with inverted channels that cancel in 
     }
   } finally { encoder.delete(); original.delete(); }
   await setImmediate();
-  t.mock.timers.tick(700);
+  t.mock.timers.tick(400);
   await setImmediate();
   assert.ok(Math.sqrt(energy / (20 * 320)) < 8);
   assert.ok(input.mock.calls.some(({ arguments: [, state] }) => state === 'singleChannel'));
@@ -254,7 +256,7 @@ test('voice distinguishes lost media followed by silence from silence transmitte
     for (let i = 0; i < 10; i++) quiet.push(encoder.encode(Buffer.alloc(1920), 960));
   } finally { encoder.delete(); }
   await setImmediate();
-  t.mock.timers.tick(700);
+  t.mock.timers.tick(400);
   await setImmediate();
   assert.equal(incoming.length, 0);
   assert.ok(input.mock.calls.some(({ arguments: [id, state] }) => id === 'speaker' && state === 'unreadable'));

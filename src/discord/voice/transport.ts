@@ -26,7 +26,7 @@ interface Hooks {
   error(): void;
 }
 
-const SILENCE_MS = 700;
+const SILENCE_MS = 400;
 const INPUT_BYTES_PER_MS = 16 * 2; // 16 kHz mono PCM16
 const PREROLL_BYTES = 200 * INPUT_BYTES_PER_MS;
 const MIN_RMS = 8; // About -72 dBFS. Haas can still recognize speech near this level.
