@@ -105,6 +105,11 @@ export abstract class BaseAgent implements Agent {
     await this.processingPromise;
   }
 
+  // Voice failures are shown privately through /voice status.
+  protected async sendError(turn: Pick<ActiveRequest, 'kind'>, message: string) {
+    if (!this.disposed && turn.kind !== 'voice') await this.messenger.sendError(message).catch(() => {});
+  }
+
   private async runProcessingLoop(): Promise<void> {
     // Hold only cleanup and failure callbacks across deferrals. A draft
     // can still use the downloaded image and finish the original request.
@@ -127,7 +132,8 @@ export abstract class BaseAgent implements Agent {
         this.messenger.requesterId = requesterId;
         const items: QueuedMessage[] = [];
         try {
-          await this.messenger.startTyping();
+          if (kind === 'voice') this.messenger.stopTyping();
+          else await this.messenger.startTyping();
           this.messenger.setStatus('👀 check_message');
           for (const item of batch) {
             if (this.disposed) break;
@@ -139,7 +145,8 @@ export abstract class BaseAgent implements Agent {
             } catch (error) {
               // One failed download must not discard unrelated follow-ups.
               item.message.growth?.failure('tool');
-              if (!this.disposed) await this.messenger.sendError((error as Error).message).catch(() => {});
+              voice?.failed();
+              await this.sendError(turn, (error as Error).message);
             }
           }
           if (this.disposed) break;
@@ -158,7 +165,7 @@ export abstract class BaseAgent implements Agent {
           voice?.failed();
           failed('provider');
           logger.error(`[${this.logTag()}] Processing error:`, error);
-          if (!this.disposed) await this.messenger.sendError((error as Error).message || String(error)).catch(() => {});
+          await this.sendError(turn, (error as Error).message || String(error));
         } finally {
           this.messenger.onToolFailure = undefined;
           this.messenger.requesterId = undefined;
@@ -204,16 +211,16 @@ export abstract class BaseAgent implements Agent {
           if (request.delivery) {
             // A request already submitted to Discord cannot safely be replayed.
             controller.abort();
-            await this.messenger.sendError('返信の送信を確認できませんでした。重複を避けるため再送していません。').catch(() => {});
+            await this.sendError(request, '返信の送信を確認できませんでした。重複を避けるため再送していません。');
             return false;
           }
         }
         if (!request.partialSend && !request.sendFailed && (hasDiscordOutcome(request) || request.questionAsked)) return true;
         // A completed AI turn is not a Discord receipt. Replaying it can repeat side effects.
         if (outcome === 'done' || request.toolStarted || request.sendFailed || attempt === this.maxRetries) {
-          await this.messenger.sendError(request.partialSend
+          await this.sendError(request, request.partialSend
             ? '返信の一部しか送信できませんでした。'
-            : '返信を送信できませんでした。').catch(() => {});
+            : '返信を送信できませんでした。');
           return false;
         }
       } finally {

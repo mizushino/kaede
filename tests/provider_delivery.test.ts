@@ -36,8 +36,9 @@ for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, Ge
     provider.dispose = () => {};
     t.after(() => agent.dispose());
 
-    async function run(simulate: (request: ActiveRequest) => void, succeeded: boolean) {
+    async function run(simulate: (request: ActiveRequest) => void, succeeded: boolean, spoken = false) {
       const failures: string[] = [];
+      const voice = { signal: new AbortController().signal, speak: t.mock.fn(), failed: t.mock.fn() };
       errors.length = 0;
       const attempts: ActiveRequest[] = [];
       provider.sendPrompt = async () => {
@@ -47,17 +48,24 @@ for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, Ge
       };
       await agent.processMessage({
         id: '1', channelId: '2', requesterId: '3', author: 'person', content: 'message',
+        ...(spoken && { kind: 'voice' as const, voice }),
         growth: { hints: [], failure: reason => failures.push(reason) },
       }, []);
       assert.equal(attempts.length, 1);
       assert.equal(attempts[0].signal?.aborted, true);
       assert.equal(messenger.activeRequest, undefined);
-      assert.equal(errors.length, succeeded ? 0 : 1);
+      assert.equal(errors.length, succeeded || spoken ? 0 : 1);
       assert.deepEqual(failures, succeeded ? [] : ['provider']);
+      assert.equal(voice.failed.mock.callCount(), spoken && !succeeded ? 1 : 0);
+      return attempts[0];
     }
 
     const disconnected = () => { throw new Error('Connection is closed'); };
     await run(() => {}, false);
+    const queued = await run(request => { request.voiceQueued = true; disconnected(); }, true, true);
+    assert.equal(queued.meter.sent, 0);
+    await run(request => { request.sendFailed = true; }, false, true);
+    await run(() => { provider['markToolStarted'](); disconnected(); }, false, true);
     await run(request => { request.meter.sentMessages(); disconnected(); }, true);
     await run(request => { request.reacted = true; disconnected(); }, true);
     await run(request => { request.discordActionCompleted = true; disconnected(); }, true);

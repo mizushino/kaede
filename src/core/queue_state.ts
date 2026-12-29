@@ -9,6 +9,7 @@ export type Reply = { channelId: string; content?: string; messageId?: string; i
 export interface ActiveRequest {
   signal?: AbortSignal;
   voice?: VoiceTurn & { sourceId: string };
+  voiceQueued?: boolean;
   functionResult?: FunctionResult;
   react?: ReactionHandler;
   reacted?: boolean;
@@ -30,7 +31,7 @@ export interface ActiveRequest {
 }
 
 export function hasDiscordOutcome(request: ActiveRequest) {
-  return !!(request.meter.sent || request.reacted || request.discordActionCompleted || request.deferred);
+  return !!(request.meter.sent || request.voiceQueued || request.reacted || request.discordActionCompleted || request.deferred);
 }
 
 // A provider can disconnect before Discord acknowledges a write.

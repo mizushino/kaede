@@ -10,12 +10,18 @@ interface MessageIdentity {
   userId: string;
 }
 
-export interface SendMessageResult extends MessageIdentity {
+export type SendMessageResult = (MessageIdentity & {
   success: true;
   messagesSent: number;
   /** All acknowledged IDs in send order. messageId identifies the first part. */
   messageIds: string[];
-}
+}) | {
+  success: true;
+  channelId: string;
+  voiceQueued: true;
+  messagesSent: 0;
+  messageIds: [];
+};
 
 export interface MessageInfo extends MessageIdentity {
   id: string;

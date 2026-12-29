@@ -14,7 +14,7 @@ type Question = {
   allowFreeform?: boolean;
 };
 type Answer = { answer: string; answers: string[]; wasFreeform: boolean; timedOut?: true; cancelled?: true };
-type Target = Pick<ActiveRequest, 'channelId' | 'requesterId' | 'signal' | 'questionAsked' | 'toolStarted' | 'voice'>;
+type Target = Pick<ActiveRequest, 'channelId' | 'requesterId' | 'signal' | 'questionAsked' | 'toolStarted' | 'kind' | 'voice'>;
 type Controls = { mode?: 'approval' | 'confirm'; timeoutMs?: number; pause?: () => () => void };
 
 function canApprove(userId: string) {
@@ -26,23 +26,17 @@ function canApprove(userId: string) {
 type PendingQuestion = {
   channelId: string;
   requesterId?: string;
-  voice?: { signal: AbortSignal; since: number };
   accept(text: string): boolean;
 };
 const pending = new Map<string, PendingQuestion>();
+const spoken = new Map<AbortSignal, PendingQuestion & { since: number }>();
 
 // Only the original participant in the same call may answer a spoken question.
 // Approval prompts never install a voice handler.
 export function consumeVoiceAnswer(channelId: string, userId: string, signal: AbortSignal, at: number, text: string) {
-  if (signal.aborted) return false;
-  let match: PendingQuestion | undefined;
-  for (const question of pending.values()) {
-    if (question.channelId !== channelId || question.requesterId !== userId ||
-        question.voice?.signal !== signal || at < question.voice.since) continue;
-    if (match) return false;
-    match = question;
-  }
-  return match?.accept(text.replace(/[。！？]+$/u, '').trim() || text) ?? false;
+  const match = spoken.get(signal);
+  if (signal.aborted || !match || match.channelId !== channelId || match.requesterId !== userId || at < match.since) return false;
+  return match.accept(text.replace(/[。！？]+$/u, '').trim() || text);
 }
 
 export function consumeQuestionReply(message: Message): boolean {
@@ -86,20 +80,72 @@ function parseAnswer(text: string, question: Question): Answer | undefined {
   return { answer, answers: [answer], wasFreeform: !answers.length };
 }
 
+function timeoutMs(controls: Controls) {
+  return controls.timeoutMs ?? (Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000);
+}
+
+function askSpokenQuestion(target: Target, voice: NonNullable<Target['voice']>, question: Question, controls: Controls) {
+  const signal = target.signal ? AbortSignal.any([target.signal, voice.signal]) : voice.signal;
+  signal.throwIfAborted();
+  // A participant has no message ID to distinguish simultaneous spoken questions.
+  if (spoken.has(voice.signal)) throw new Error('Already waiting for a spoken answer');
+  target.toolStarted = true;
+  target.questionAsked = true;
+  return new Promise<Answer>(resolve => {
+    const resume = controls.pause?.();
+    const cancel = () => finish({ answer: '', answers: [], wasFreeform: true, cancelled: true });
+    const timer = setTimeout(() => finish({ answer: '', answers: [], wasFreeform: true, timedOut: true }), timeoutMs(controls));
+    const current = {
+      channelId: target.channelId, requesterId: target.requesterId, since: Infinity,
+      accept(text: string) {
+        const result = parseAnswer(text, question);
+        if (!result) return false;
+        finish(result);
+        return true;
+      },
+    };
+    function finish(result: Answer) {
+      if (spoken.get(voice.signal) !== current) return;
+      spoken.delete(voice.signal);
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+      resume?.();
+      if (!result.cancelled && !result.timedOut) voice.clarification?.(question.question, result.answer);
+      resolve(result);
+    }
+    spoken.set(voice.signal, current);
+    signal.addEventListener('abort', cancel, { once: true });
+    // Ignore clips captured before the question has actually played.
+    const prompt = [question.question, ...(question.options ?? []).map(o => o.label)].join(' ');
+    try {
+      const playback = voice.speak(prompt);
+      if (!playback) current.since = performance.now();
+      else void playback.then(played => {
+        if (played) current.since = performance.now();
+        else cancel();
+      }, cancel);
+    } catch { cancel(); }
+  });
+}
+
 export async function askDiscordQuestion(client: Client, target: Target, question: Question, controls: Controls = {}): Promise<Answer> {
   const { channelId, requesterId, signal } = target;
   const confirm = controls.mode === 'confirm';
   const approval = confirm || controls.mode === 'approval';
   signal?.throwIfAborted();
   if (!approval && !requesterId) throw new Error('A Discord question requires an active requester');
+  const options = question.options ?? [];
+  if (!confirm && !options.length && (approval || question.allowFreeform === false)) throw new Error('Missing question choices');
+  if (!approval && (target.kind === 'voice' || target.voice)) {
+    if (!target.voice) throw new Error('No active voice call');
+    return askSpokenQuestion(target, target.voice, question, controls);
+  }
   const channel = await client.channels.fetch(channelId);
   signal?.throwIfAborted();
   if (!isChatChannel(channel)) throw new Error('Channel not found');
 
-  const options = question.options ?? [];
   const reactions = confirm ? ['✅', '❌'] : question.multiSelect ? [] : numbers.slice(0, options.length);
   const indexOf = (emoji: string | null) => reactions.findIndex(item => emojiKey(item) === emojiKey(emoji ?? ''));
-  if (!confirm && !options.length && (approval || question.allowFreeform === false)) throw new Error('Missing question choices');
   const lines = [`❓ **${question.header ?? '質問'}**\n${question.question}`];
   for (const [i, option] of options.entries()) {
     lines.push(`${numbers[i] ?? (i + 1) + '.'} ${option.label}${option.description ? ' - ' + option.description : ''}`);
@@ -124,8 +170,7 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
     }) : undefined;
     const resume = controls.pause?.();
     const cancel = () => finish({ answer: '', answers: [], wasFreeform: true, cancelled: true });
-    const timer = setTimeout(() => finish({ answer: '', answers: [], wasFreeform: true, timedOut: true }),
-      controls.timeoutMs ?? (Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000));
+    const timer = setTimeout(() => finish({ answer: '', answers: [], wasFreeform: true, timedOut: true }), timeoutMs(controls));
 
     function finish(result: Answer) {
       if (!pending.delete(message.id)) return;
@@ -137,15 +182,11 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       const status = result.cancelled ? '取り消しました' : result.timedOut ? '⏰ タイムアウト'
         : confirm ? (result.answer === '✅' ? '✅ 許可されました' : '❌ 拒否されました') : '回答済み';
       void message.edit({ content: prompt + '\n\n**→ ' + status + '**', allowedMentions: { parse: [] } }).catch(() => {});
-      if (!approval && !result.cancelled && !result.timedOut && !target.voice?.signal.aborted) {
-        target.voice?.clarification?.(question.question, result.answer);
-      }
       resolve(result);
     }
 
     pending.set(message.id, {
       channelId, requesterId: approval ? undefined : requesterId,
-      voice: target.voice && !approval ? { signal: target.voice.signal, since: performance.now() } : undefined,
       accept(text) {
         if (approval) return false;
         const result = parseAnswer(text, question);
@@ -156,9 +197,7 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
     });
     if (signal?.aborted) { cancel(); return; }
     signal?.addEventListener('abort', cancel, { once: true });
-    target.voice?.speak(approval
-      ? '承認が必要です。通話のチャットを確認してください。'
-      : [question.question, ...options.map(o => o.label)].join(' '));
+    if (approval) target.voice?.speak('承認が必要です。通話のチャットを確認してください。');
     collector?.on('collect', reaction => {
       const index = indexOf(reaction.emoji.name);
       const answer = confirm ? reactions[index] : options[index].label;

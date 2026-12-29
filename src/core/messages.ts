@@ -5,7 +5,8 @@ export type FunctionResult = (fingerprint: string, failed: boolean) => void;
 /** Local callbacks, never included in the model prompt or MCP arguments. */
 export interface VoiceTurn {
   signal: AbortSignal;
-  speak(text: string): void;
+  /** Queue immediately. Async playback resolves true only after the full reply plays. */
+  speak(text: string): Promise<boolean> | void;
   clarification?(question: string, answer: string): void;
   failed(): void;
 }

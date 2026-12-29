@@ -96,12 +96,12 @@ export class McpAgent extends BaseAgent {
       this.provider = this.spawnProvider();
 
       if (request.toolStarted || request.questionAsked) {
-        await this.messenger.sendError('処理が中断されました。操作の重複を避けるため再実行していません。');
+        await this.sendError(request, '処理が中断されました。操作の重複を避けるため再実行していません。');
         return 'fatal';
       }
       if (isFatal) {
         logger.error(`[${tag}] Error:`, err);
-        await this.messenger.sendError('AI の応答を取得できませんでした。');
+        await this.sendError(request, 'AI の応答を取得できませんでした。');
         return 'fatal';
       }
 

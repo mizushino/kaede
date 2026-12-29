@@ -84,7 +84,7 @@ test('voice is optional, guild-only, checks channel permissions and only subscri
   assert.match(await f.command('join', '99'), /先に/);
   assert.match(await f.voice.join({ ...f.channel, speakable: false } as VoiceChannel, '1'), /権限/);
   assert.equal(f.connect.mock.callCount(), 0);
-  assert.match(await f.command('join'), /AI/);
+  assert.match(await f.command('join'), /AI.*返事は音声のみ/);
   assert.equal(f.hooks.allowed('1'), true);
   assert.equal(f.hooks.allowed('2'), false);
   assert.equal(f.hooks.allowed('99'), false);
@@ -364,8 +364,35 @@ test('voice handles a spoken follow-up while waiting for a tool question and rea
   f.talk('東京。');
   await setImmediate();
   assert.equal(answer, '東京');
+  assert.equal(sent.mock.callCount(), 0);
   assert.equal(f.conversation.mock.callCount(), 1);
   assert.deepEqual(f.played.slice(-2), ['晴れです。', '夜は冷えます。']);
+});
+
+test('voice reports playback success only after every sentence plays, with no chat fallback', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  const outcomes: (boolean | void)[] = [];
+  f.conversation.mock.mockImplementation(async message => {
+    outcomes.push(await message.voice.speak(message.content));
+  });
+  f.talk('https://example.org');
+  await setImmediate();
+  assert.match(await f.command('status'), /読み上げられる内容がありません/);
+  assert.deepEqual(f.played, []);
+  const playing = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(async () => playing.promise);
+  f.transport.play.mock.mockImplementationOnce(async () => { throw new Error('disconnected'); }, 1);
+  f.talk('晴れです。夜は冷えます。');
+  await setImmediate();
+  assert.deepEqual(outcomes, [false]);
+  playing.resolve();
+  await setImmediate();
+  assert.match(await f.command('status'), /再生に失敗/);
+  f.talk('もう一度。');
+  await setImmediate();
+  assert.deepEqual(outcomes, [false, false, true]);
+  assert.deepEqual(f.played, ['もう一度。']);
 });
 
 test('late replies cannot speak after a participant leaves and rejoins', async t => {

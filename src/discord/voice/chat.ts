@@ -29,7 +29,7 @@ interface Room {
   idle: NodeJS.Timeout;
   queue: Clip[];
   busy: boolean;
-  playback: Promise<void>;
+  playback: Promise<boolean>;
   pending: number;
   reported: Set<string>;
   problem?: string;
@@ -40,7 +40,7 @@ function present(channel: VoiceChannel, userId: string) {
   return state?.channelId === channel.id && state.member?.user.bot === false;
 }
 
-const listening = 'あなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。返事はそのチャットに投稿し、通話で読み上げます。終了は /voice leave です。終了後も履歴は残ります。'
+const listening = 'あなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。返事は音声のみです。操作の承認にはチャットを使います。終了は /voice leave です。終了後も履歴は残ります。'
   + ' GROWTH が有効な場合、文字起こしと返事を保存して学習に使います。AI で振り返る設定では学習用 AI にも送信します。自分の履歴は /voice history で確認できます。';
 
 // Record only the first occurrence of each fixed diagnostic per call.
@@ -97,7 +97,7 @@ export class VoiceChat {
     // Reserve before the first await. A concurrent join must never move the bot.
     const room: Room = {
       channel, speakers: new Map([[userId, speaker]]), connected: false, queue: [], busy: false, reported: new Set(),
-      playback: Promise.resolve(), pending: 0,
+      playback: Promise.resolve(true), pending: 0,
       idle: setTimeout(() => {
         if (room.busy || room.pending) room.idle.refresh();
         else this.end(room);
@@ -202,37 +202,45 @@ export class VoiceChat {
     if (!room.busy) void this.drain(room);
   }
 
-  // Deliveries are acknowledged in chat before the audio is queued. Do not
-  // block the agent or later questions while another reply is being read.
+  // Play in order. Questions and history need to know when playback finishes.
   private speak(room: Room, userId: string, speaker: Speaker, text: string) {
     const { signal } = speaker.controller;
-    if (signal.aborted || !present(room.channel, userId)) return;
+    if (signal.aborted || !present(room.channel, userId)) return Promise.resolve(false);
     room.pending++;
     room.playback = room.playback.then(async () => {
       let stage = '音声合成';
       try {
         const chunks = spokenChunks(text, this.speech.remoteVoice);
-        if (!chunks.length) chunks.push('詳しくは通話のチャットを見てください。');
+        if (!chunks.length) {
+          report(room, speaker, '読み上げられる内容がありません。');
+          return false;
+        }
         for (const chunk of chunks) {
-          if (signal.aborted || !present(room.channel, userId)) return;
+          if (signal.aborted || !present(room.channel, userId)) return false;
           stage = '音声合成';
           report(room, speaker, '返事の音声を合成中です。');
           const audio = await this.speech.synthesize(chunk, signal);
-          if (signal.aborted || !present(room.channel, userId)) return;
+          if (signal.aborted || !present(room.channel, userId)) return false;
           stage = '再生';
-          if (!room.channel.speakable) return this.end(room);
+          if (!room.channel.speakable) {
+            this.end(room);
+            return false;
+          }
           report(room, speaker, '返事を再生中です。');
           await room.transport!.play(audio, signal);
         }
-        if (signal.aborted) return;
+        if (signal.aborted || !present(room.channel, userId)) return false;
         room.problem = undefined;
         report(room, speaker, '返事を再生しました。');
+        return true;
       } catch {
         if (!signal.aborted) report(room, speaker, stage + 'に失敗しました。');
+        return false;
       } finally {
         room.pending--;
       }
     });
+    return room.playback;
   }
 
   private submit(room: Room, userId: string, speaker: Speaker, heard: string) {

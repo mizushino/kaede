@@ -274,14 +274,14 @@ export class CopilotAgent extends BaseAgent {
 			if (request.delivery || hasDiscordOutcome(request) || request.sendFailed) return 'done';
 			logger.log(`[${this.activeModel}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 			if (request.toolStarted || request.questionAsked) {
-				await this.messenger.sendError('処理が中断されました。操作の重複を避けるため再実行していません。');
+				await this.sendError(request, '処理が中断されました。操作の重複を避けるため再実行していません。');
 				return 'fatal';
 			}
 			const action = await this.provider.handleSendError(err as Error);
 			if (this.shouldRetry(action, attempt)) return 'retry';
 
 			logger.error(`[${this.activeModel}] Error:`, err);
-			await this.messenger.sendError('Copilot の応答を取得できませんでした。');
+			await this.sendError(request, 'Copilot の応答を取得できませんでした。');
 			return 'fatal';
 		}
 	}

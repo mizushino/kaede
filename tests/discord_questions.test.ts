@@ -78,15 +78,21 @@ test('voice channel chat keeps requester-only answers and admin-only approvals s
 
 test('spoken input answers only the current question for that participant, never a permission prompt', async t => {
   const { client, prompt, react } = fixture(t, VoiceChannel.prototype);
+  const fetch = t.mock.method(client.channels, 'fetch');
   const signal = new AbortController().signal;
   const speak = t.mock.fn();
   const clarification = t.mock.fn();
+  await assert.rejects(askDiscordQuestion(client, {
+    channelId: '100', requesterId: '101', kind: 'voice',
+  }, { question: '地域は？' }), /No active voice call/);
   const target = { channelId: '100', requesterId: '101', voice: { signal, sourceId: '12', speak, clarification, failed() {} } };
-  const ready = prompt();
   const reply = askDiscordQuestion(client, target, { question: '地域は？' });
-  await ready;
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(speak.mock.calls[0].arguments, ['地域は？']);
+  assert.equal(consumeQuestionReply(post('東京')), false);
   const now = performance.now();
   assert.equal(consumeVoiceAnswer('100', '101', signal, 0, '古い発話'), false);
+  assert.equal(consumeVoiceAnswer('200', '101', signal, now, '別のチャンネル'), false);
   assert.equal(consumeVoiceAnswer('100', '102', signal, now, '別人'), false);
   assert.equal(consumeVoiceAnswer('100', '101', new AbortController().signal, now, '別の通話'), false);
   assert.equal(consumeVoiceAnswer('100', '101', signal, now, '東京。'), true);
@@ -94,11 +100,70 @@ test('spoken input answers only the current question for that participant, never
   const waiting = prompt();
   const approval = askDiscordQuestion(client, target, { question: 'private operation' }, { mode: 'confirm' });
   await waiting;
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(speak.mock.calls[1].arguments, ['承認が必要です。通話のチャットを確認してください。']);
   assert.equal(consumeVoiceAnswer('100', '101', signal, performance.now(), '許可'), false);
   assert.doesNotMatch(JSON.stringify(speak.mock.calls.map(c => c.arguments)), /private operation/);
   react('999', '❌');
   assert.equal((await approval).answer, '❌');
   assert.deepEqual(clarification.mock.calls.map(c => c.arguments), [['地域は？', '東京']]);
+});
+
+test('spoken choices wait for playback and cannot overlap or take an answer from chat', async t => {
+  const { client, messenger, prompt } = fixture(t, VoiceChannel.prototype);
+  const playback = Promise.withResolvers<boolean>();
+  const speak = t.mock.fn(() => playback.promise);
+  const signal = new AbortController().signal;
+  const target = { channelId: '100', requesterId: '101', voice: { signal, sourceId: '12', speak, failed() {} } };
+  const spoken = askDiscordQuestion(client, target, {
+    question: '地域は？', options: [{ label: '大阪' }, { label: '東京' }], allowFreeform: false,
+  });
+  await assert.rejects(askDiscordQuestion(client, target, { question: 'いつ？' }), /Already waiting/);
+  assert.deepEqual(speak.mock.calls.map(c => c.arguments), [['地域は？ 大阪 東京']]);
+  const early = performance.now();
+  assert.equal(consumeVoiceAnswer('100', '101', signal, early, '東京'), false);
+  playback.resolve(true);
+  await setImmediate();
+  assert.equal(consumeVoiceAnswer('100', '101', signal, early, '東京'), false);
+  const ready = prompt();
+  const typed = messenger.requestUserInput('チャットの質問');
+  await ready;
+  assert.equal(consumeQuestionReply(post('大阪')), true);
+  assert.equal((await typed).answer, '大阪');
+  assert.equal(consumeVoiceAnswer('100', '101', signal, performance.now(), '不明'), false);
+  assert.equal(consumeVoiceAnswer('100', '101', signal, performance.now(), '２。'), true);
+  assert.equal((await spoken).answer, '東京');
+  assert.equal(consumeVoiceAnswer('100', '101', signal, performance.now(), '大阪'), false);
+});
+
+test('spoken questions release the participant and resume the provider on cancellation, playback failure and timeout', async t => {
+  const { client } = fixture(t, VoiceChannel.prototype);
+  const fetch = t.mock.method(client.channels, 'fetch');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const participant = new AbortController();
+  const turn = new AbortController();
+  const clarification = t.mock.fn(), resume = t.mock.fn();
+  const playback = Promise.withResolvers<boolean>();
+  const ask = (speak: () => Promise<boolean>, signal?: AbortSignal) => askDiscordQuestion(client, {
+    channelId: '100', requesterId: '101', signal,
+    voice: { signal: participant.signal, sourceId: '12', speak, clarification, failed() {} },
+  }, { question: 'どこ？' }, { timeoutMs: 100, pause: () => resume });
+  const abandoned = ask(() => playback.promise, turn.signal);
+  turn.abort();
+  assert.equal((await abandoned).cancelled, true);
+  assert.equal((await ask(async () => false)).cancelled, true);
+  assert.equal((await ask(async () => { throw new Error('unavailable'); })).cancelled, true);
+  const timeout = ask(async () => true);
+  playback.resolve(false);
+  await setImmediate();
+  t.mock.timers.tick(100);
+  assert.equal((await timeout).timedOut, true);
+  const leaving = ask(async () => true);
+  participant.abort();
+  assert.equal((await leaving).cancelled, true);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(clarification.mock.callCount(), 0);
+  assert.equal(resume.mock.callCount(), 5);
 });
 
 test('plain answers are restricted to the requester and channel and consumed only once', async t => {

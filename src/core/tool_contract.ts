@@ -14,7 +14,7 @@ export type ToolContract = {
 };
 
 export const sendMessageDescription =
-  'Send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
+  'For voice, use channelId and content only. voiceQueued means speech was queued in the call with no chat post. For text, send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
 export const getMessagesDescription =
   'Get recent Discord messages with messageId, username and userId. To edit a past reply, match its content and verify isSelf is true.';
 

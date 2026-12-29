@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { AttachmentBuilder, type Client, type User } from 'discord.js';
 import { isChatChannel } from './channel.js';
+import { logger } from '../core/logger.js';
 import type { SendMessageResult } from '../core/messenger.js';
 import { beginDelivery, type ActiveRequest, type Reply } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
@@ -33,6 +35,23 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     request?.signal?.throwIfAborted();
     if (request?.partialSend) throw new Error('Partial reply already sent. Do not resend.');
     if (request && request.channelId !== channelId) throw new Error('Reply channel does not match the current request');
+    if (request?.kind === 'voice' || request?.voice) {
+      const { voice, requesterId } = request;
+      if (!voice) throw new Error('No active voice call');
+      voice.signal.throwIfAborted();
+      if (imagePath || !content?.trim()) throw new Error('Voice replies require spoken content only. Omit imagePath.');
+      const playback = voice.speak(content);
+      request.voiceQueued = true;
+      request.sendFailed = false;
+      // Let the next turn start while speech plays. History uses a local key
+      // only after playback, independent of the provider attempt's lifetime.
+      void Promise.resolve(playback).then(played => {
+        if (played !== false && !voice.signal.aborted && requesterId) {
+          observers.get(client)?.(channelId, requesterId, voice.sourceId, 'voice:' + randomUUID(), content);
+        }
+      }).catch(() => logger.warn('[Voice] Failed to complete spoken reply'));
+      return { success: true, channelId, voiceQueued: true, messagesSent: 0, messageIds: [] };
+    }
     const parts = [...chunks(content ?? '')];
     if (!parts.length && !imagePath) throw new Error('A message or attachment is required');
     const channel = await client.channels.fetch(channelId);
@@ -56,13 +75,8 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     // Only the first chunk has a Discord reply reference. Capture the whole
     // acknowledged answer once, tied to the requester of this specific turn.
     const messageId = messageIds[0];
-    const source = request?.voice?.sourceId ?? replyTo;
-    if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && source && messageId) {
-      observers.get(client)?.(channelId, request.requesterId, source, messageId, parts.join(''));
-    }
-    if (request?.voice && !request.signal?.aborted && !request.voice.signal.aborted) {
-      // Playback is queued separately. A TTS failure must not replay a tool call.
-      request.voice.speak(parts.join('') || '添付ファイルをチャットに送りました。');
+    if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && replyTo && messageId) {
+      observers.get(client)?.(channelId, request.requesterId, replyTo, messageId, parts.join(''));
     }
     return {
       success: true, messagesSent: messageIds.length, channelId, messageId, messageIds,
