@@ -186,7 +186,7 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
   const detailed = [
     ...basic.slice(0, 12), 'y', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'local', apiKey, 'n',
     'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n', '11', '12',
-    'y', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '3', '2', '15', '3', 'y',
+    'y', 'y', '', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '3', '2', '15', '3', 'y',
   ];
   await saveWizard(input(detailed), root, p.id, false);
   const installed = execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }).trim().split('\n');
@@ -196,6 +196,8 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
   assert.equal(fs.existsSync(path.join(p.work, 'growth/exercises')), false);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.GROWTH_API_KEY, apiKey);
+  assert.equal(env.VOICE_ENABLED, '1');
+  assert.equal(env.VOICE_API_BASE_URL, undefined);
   assert.equal(env.GROWTH_ADMIN_IDS, '12');
   assert.equal(env.GROWTH_MAX_EXPERIMENTS, '3');
   assert.equal(env.GROWTH_MAX_COMMITS_PER_DAY, '2');
@@ -509,6 +511,42 @@ test('setup adds only newly enabled templates and preserves user edits and delet
   assert.equal(fs.existsSync(daily), false);
   await saveWizard(choose({ 'GROWTH を有効化': 'n' }), root, p.id, true);
   assert.equal(read(keywords), custom);
+});
+
+test('speech settings bind the hidden key to the remote endpoint and keep doctor offline', async t => {
+  const { root, p } = fixture(t);
+  const current = () => resolveBotEnv(p.id, {}, root);
+  const advanced = { '詳細設定': 'y' };
+  await saveWizard(input([
+    ...basic.slice(0, 14), 'n', 'y', 'y', 'https://voice.invalid/wrong',
+    'https://voice.invalid/v1/', apiKey, 'voice1', '', '', 'y',
+  ]), root, p.id, false);
+  assert.equal(current().VOICE_API_BASE_URL, 'https://voice.invalid/v1');
+  assert.equal(current().VOICE_API_KEY, apiKey);
+  assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /private-test-key/);
+  await saveWizard(choose(advanced), root, p.id, true);
+  assert.equal(current().VOICE_API_KEY, apiKey);
+  assert.equal(current().VOICE_API_VOICE, 'voice1');
+  await saveWizard(choose({ ...advanced, '音声合成 API の声': 'voice2' }), root, p.id, true);
+  assert.equal(current().VOICE_API_VOICE, 'voice2');
+  assert.equal(current().VOICE_API_BASE_URL, 'https://voice.invalid/v1');
+  assert.equal(current().VOICE_API_KEY, apiKey);
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network request'); });
+  const lines: string[] = [];
+  await doctor({ ...input(), print: text => lines.push(text) }, root, p.id);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.match(lines.join('\n'), /音声合成 API .*未確認.*voice:check -- sakura/);
+  assert.doesNotMatch(lines.join('\n'), /private-test-key|voice\.invalid/);
+  await saveWizard(choose({ ...advanced, '音声合成 API のベース URL': 'https://other.invalid/v1' }), root, p.id, true);
+  assert.equal(current().VOICE_API_KEY, undefined);
+  assert.equal(current().VOICE_API_VOICE, 'custom');
+  await saveWizard(choose({ ...advanced, '音声合成 API キー': apiKey }), root, p.id, true);
+  assert.equal(current().VOICE_API_KEY, apiKey);
+  await saveWizard(choose({ ...advanced, '音声合成 API のベース URL': ':clear' }), root, p.id, true);
+  assert.equal(current().VOICE_ENABLED, '1');
+  assert.equal(current().VOICE_API_BASE_URL, undefined);
+  assert.equal(current().VOICE_API_KEY, undefined);
+  assert.equal(current().VOICE_API_VOICE, undefined);
 });
 
 test('setup binds the Growth API key and model to the selected endpoint and forgets both on return to chat or local', async t => {

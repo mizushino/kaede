@@ -1,0 +1,288 @@
+import type { Client, Guild, VoiceChannel, VoiceState } from 'discord.js';
+import { randomBytes } from 'node:crypto';
+import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
+import { logger } from '../../core/logger.js';
+import { consumeVoiceAnswer } from '../questions.js';
+import { spokenChunks } from './spoken.js';
+import { createSpeech, type Speech } from './speech.js';
+import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
+
+type VoiceMessage = IncomingMessage & { kind: 'voice'; requesterId: string; voice: VoiceTurn };
+type Conversation = (message: VoiceMessage, guildId: string) => Promise<void>;
+const inputStatus: Record<VoiceInput, string> = {
+  source: 'Discord から話者情報が届きました。音声の受信待ちです。',
+  packet: '音声パケットを受信しました。',
+  decoded: '音声を受信中です。',
+  singleChannel: '左右の音の打ち消しを検出し、片側の音声を使っています。',
+  unreadable: '音声パケットを読み取れませんでした。',
+  silent: '左右のチャンネルとも、音声を変換した結果がほぼ無音でした。',
+  padding: 'Discord の無音フレームだけが届いています。',
+  quiet: '音声が小さいか短すぎました。もう少し長く話してみてください。',
+};
+type Speaker = { controller: AbortController; status: string };
+type Clip = { userId: string; pcm: Buffer; at: number };
+interface Room {
+  channel: VoiceChannel;
+  speakers: Map<string, Speaker>;
+  transport?: VoiceTransport;
+  connected: boolean;
+  idle: NodeJS.Timeout;
+  queue: Clip[];
+  busy: boolean;
+  playback: Promise<void>;
+  pending: number;
+  reported: Set<string>;
+  problem?: string;
+}
+
+function present(channel: VoiceChannel, userId: string) {
+  const state = channel.guild.voiceStates.cache.get(userId);
+  return state?.channelId === channel.id && state.member?.user.bot === false;
+}
+
+const listening = 'あなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。返事はそのチャットに投稿し、通話で読み上げます。終了は /voice leave です。終了後も履歴は残ります。'
+  + ' GROWTH が有効な場合、文字起こしと返事を保存して学習に使います。AI で振り返る設定では学習用 AI にも送信します。自分の履歴は /voice history で確認できます。';
+
+// Record only the first occurrence of each fixed diagnostic per call.
+function report(room: Room, speaker: Speaker, status: string) {
+  speaker.status = status;
+  if (room.reported.has(status)) return;
+  room.reported.add(status);
+  logger.log('[Voice] ' + status);
+}
+
+export class VoiceChat {
+  private readonly rooms = new Map<string, Room>();
+  private closed = false;
+
+  constructor(
+    private readonly client: Client,
+    private readonly conversation: Conversation,
+    private readonly speech: Speech = createSpeech(),
+    private readonly connect = connectVoice,
+  ) {
+    client.on('voiceStateUpdate', this.changed);
+    client.on('guildDelete', this.removed);
+    client.on('guildUnavailable', this.removed);
+  }
+
+  private readonly changed = (_before: VoiceState, after: VoiceState) => {
+    const room = this.rooms.get(after.guild.id);
+    if (!room) return;
+    const left = after.channelId !== room.channel.id;
+    if (after.id === this.client.user?.id) {
+      if (left || after.mute || after.deaf) this.end(room);
+    } else if (left) this.leave(after.guild.id, after.id);
+  };
+
+  private readonly removed = (guild: Guild) => this.stop(guild.id);
+
+  async join(channel: VoiceChannel, userId: string) {
+    if (this.closed) return '終了処理中です。';
+    if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
+    const guildId = channel.guild.id;
+    const notice = this.speech.remoteTts ? listening + ' 返答の読み上げには外部の音声合成 API を使用します。' : listening;
+    const existing = this.rooms.get(guildId);
+    const speaker: Speaker = { controller: new AbortController(), status: 'まだ音声が届いていません。' };
+    if (existing) {
+      if (existing.channel.id !== channel.id) return 'このサーバーの別の通話に参加中です。';
+      if (!existing.connected) return '接続中です。少し待ってからもう一度お試しください。';
+      if (!existing.speakers.has(userId)) existing.speakers.set(userId, speaker);
+      existing.transport!.resumeListening();
+      existing.idle.refresh();
+      return notice;
+    }
+    if (!channel.joinable || !channel.speakable) return 'チャンネルの空きと、Bot の閲覧・接続・発言権限を確認してください。';
+
+    // Reserve before the first await. A concurrent join must never move the bot.
+    const room: Room = {
+      channel, speakers: new Map([[userId, speaker]]), connected: false, queue: [], busy: false, reported: new Set(),
+      playback: Promise.resolve(), pending: 0,
+      idle: setTimeout(() => {
+        if (room.busy || room.pending) room.idle.refresh();
+        else this.end(room);
+      }, 10 * 60_000).unref(),
+    };
+    this.rooms.set(guildId, room);
+    const { signal } = speaker.controller;
+    let prepared = false;
+    try {
+      await this.speech.ready(signal);
+      signal.throwIfAborted();
+      prepared = true;
+      if (!present(channel, userId)) throw new Error('Caller left');
+      room.transport = this.connect(channel, {
+        allowed: id => room.connected && room.speakers.has(id) && present(channel, id),
+        participants: () => room.speakers.keys(),
+        input: (id, state) => {
+          const current = room.speakers.get(id);
+          if (current) report(room, current, inputStatus[state]);
+        },
+        utterance: (id, pcm) => this.enqueue(room, id, pcm),
+        disconnected: () => this.end(room),
+        error: () => this.problem(room, '音声の接続または変換'),
+      });
+      await room.transport.ready(signal);
+      signal.throwIfAborted();
+      if (!present(channel, userId)) throw new Error('Caller left');
+      room.connected = true;
+      logger.log('[Voice] 接続完了。音声の受信を開始します。');
+      room.transport.resumeListening();
+    } catch {
+      const cancelled = signal.aborted;
+      this.end(room);
+      if (cancelled) return '接続を中止しました。';
+      if (!prepared) return '音声の準備ができません。管理者は npm run voice:check -- Bot名 で接続とモデルを確認してください。';
+      return '通話に接続できませんでした。チャンネルと Bot の権限を確認してください。';
+    }
+
+    const muted = channel.guild.voiceStates.cache.get(userId)?.mute;
+    if (muted) logger.log('[Voice] 参加者のマイクがミュートされています。');
+    return notice + (room.problem ?? '') + (muted ? ' マイクのミュートを解除してください。' : '');
+  }
+
+  status(channel: VoiceChannel, userId: string) {
+    const room = this.rooms.get(channel.guild.id);
+    if (!room || room.channel.id !== channel.id) return 'このチャンネルでは通話していません。';
+    if (!room.connected) return '接続中です。';
+    const speaker = room.speakers.get(userId);
+    if (!speaker) return 'あなたの音声認識はオフです。ご自身で /voice join を実行してください。';
+    const muted = channel.guild.voiceStates.cache.get(userId)?.mute;
+    return 'あなたの音声認識はオンです。' + (muted ? 'マイクがミュートされています。' : speaker.status) + (room.problem ?? '');
+  }
+
+  leave(guildId: string, userId: string) {
+    const room = this.rooms.get(guildId);
+    const speaker = room?.speakers.get(userId);
+    if (!room || !speaker) return false;
+    room.speakers.delete(userId);
+    room.queue = room.queue.filter(clip => clip.userId !== userId);
+    speaker.controller.abort();
+    room.transport?.stopUser(userId);
+    if (!room.speakers.size) this.end(room);
+    return true;
+  }
+
+  stop(guildId: string) {
+    const room = this.rooms.get(guildId);
+    if (room) this.end(room);
+  }
+
+  private end(room: Room) {
+    if (this.rooms.get(room.channel.guild.id) !== room) return;
+    this.rooms.delete(room.channel.guild.id);
+    if (room.connected) logger.log('[Voice] 通話を終了しました。');
+    clearTimeout(room.idle);
+    room.connected = false;
+    room.queue.length = 0;
+    for (const speaker of room.speakers.values()) speaker.controller.abort();
+    room.speakers.clear();
+    room.transport?.destroy();
+    if (!this.rooms.size) this.speech.close();
+  }
+
+  close() {
+    this.closed = true;
+    this.client.off('voiceStateUpdate', this.changed);
+    this.client.off('guildDelete', this.removed);
+    this.client.off('guildUnavailable', this.removed);
+    for (const room of this.rooms.values()) this.end(room);
+  }
+
+  private problem(room: Room, stage: string) {
+    room.problem = stage + 'に失敗しました。';
+    logger.warn('[Voice] ' + room.problem);
+  }
+
+  private enqueue(room: Room, userId: string, pcm: Buffer) {
+    if (!room.connected || !room.speakers.has(userId) || !present(room.channel, userId)) return;
+    room.idle.refresh();
+    if (room.queue.length >= 3) room.queue.shift();
+    room.queue.push({ userId, pcm, at: performance.now() });
+    if (!room.busy) void this.drain(room);
+  }
+
+  // Deliveries are acknowledged in chat before the audio is queued. Do not
+  // block the agent or later questions while another reply is being read.
+  private speak(room: Room, userId: string, speaker: Speaker, text: string) {
+    const { signal } = speaker.controller;
+    if (signal.aborted || !present(room.channel, userId)) return;
+    room.pending++;
+    room.playback = room.playback.then(async () => {
+      let stage = '音声合成';
+      try {
+        const chunks = spokenChunks(text);
+        if (!chunks.length) chunks.push('詳しくは通話のチャットを見てください。');
+        for (const chunk of chunks) {
+          if (signal.aborted || !present(room.channel, userId)) return;
+          stage = '音声合成';
+          report(room, speaker, '返事の音声を合成中です。');
+          const audio = await this.speech.synthesize(chunk, signal);
+          if (signal.aborted || !present(room.channel, userId)) return;
+          stage = '再生';
+          if (!room.channel.speakable) return this.end(room);
+          report(room, speaker, '返事を再生中です。');
+          await room.transport!.play(audio, signal);
+        }
+        if (signal.aborted) return;
+        room.problem = undefined;
+        report(room, speaker, '返事を再生しました。');
+      } catch {
+        if (!signal.aborted) report(room, speaker, stage + 'に失敗しました。');
+      } finally {
+        room.pending--;
+      }
+    });
+  }
+
+  private submit(room: Room, userId: string, speaker: Speaker, heard: string) {
+    const { signal } = speaker.controller;
+    const member = room.channel.guild.voiceStates.cache.get(userId)?.member;
+    if (signal.aborted || !member || member.user.bot) return;
+    const failed = () => {
+      if (!signal.aborted) report(room, speaker, 'AI の応答に失敗しました。');
+    };
+    report(room, speaker, 'AI の返事を待っています。');
+    room.pending++;
+    // Growth expects a decimal source key. It is never a Discord reply target.
+    const id = BigInt('0x' + randomBytes(16).toString('hex')).toString();
+    void this.conversation({
+      id, kind: 'voice', channelId: room.channel.id, requesterId: userId,
+      author: member.user.username, content: heard,
+      voice: { signal, speak: text => this.speak(room, userId, speaker, text), failed },
+    }, room.channel.guild.id).catch(failed).finally(() => { room.pending--; });
+  }
+
+  private async drain(room: Room) {
+    room.busy = true;
+    try {
+      while (room.queue.length) {
+        const { userId, pcm, at } = room.queue.shift()!;
+        const speaker = room.speakers.get(userId);
+        if (!speaker || performance.now() - at > 30_000) continue;
+        const { signal } = speaker.controller;
+        const active = () => !signal.aborted && present(room.channel, userId);
+        if (!active()) continue;
+        try {
+          report(room, speaker, '音声を認識中です。');
+          const heard = (await this.speech.transcribe(pcm, signal)).trim();
+          if (!active()) continue;
+          if (!heard) {
+            report(room, speaker, '音声は届きましたが、言葉を聞き取れませんでした。');
+            continue;
+          }
+          // Keep ASR available while the agent waits for a spoken clarification.
+          if (consumeVoiceAnswer(room.channel.id, userId, signal, at, heard)) {
+            report(room, speaker, '回答を受け付けました。');
+            continue;
+          }
+          this.submit(room, userId, speaker, heard);
+        } catch {
+          if (!signal.aborted) report(room, speaker, '音声認識に失敗しました。');
+        }
+      }
+    } finally {
+      room.busy = false;
+    }
+  }
+}

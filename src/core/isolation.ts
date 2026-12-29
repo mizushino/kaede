@@ -25,6 +25,8 @@ export function launchRestricted(entry: string, args: string[] = []): never {
   const reads = [entry, process.execPath, 'src', 'dist', 'node_modules', 'tsconfig.json', 'package.json',
     guardScript, providerRunner, 'templates/default', path.resolve(process.execPath, '../../lib/node_modules/npm')];
   if (env.AGENT_PROVIDER === 'antigravity') reads.push('.kaede/bin/agy');
+  const voice = env.VOICE_ENABLED === '1' && /^runtime\.(ts|js)$/.test(path.basename(entry));
+  if (voice) reads.push('voice', '.voice');
   for (const key of ['COPILOT_CLI_PATH', 'CODEX_PATH', 'CLAUDE_COMMAND', 'ANTIGRAVITY_COMMAND', 'ACP_COMMAND']) {
     const binary = env[key];
     if (binary?.includes('/') && fs.statSync(binary, { throwIfNoEntry: false })?.isFile()) {
@@ -47,6 +49,8 @@ export function launchRestricted(entry: string, args: string[] = []): never {
   };
   for (const [name, value] of Object.entries(env)) {
     if (platform.test(name) || app.test(name) || providers[provider]?.test(name) ||
+        (voice && (name === 'VOICE_ENABLED' || name === 'VOICE_API_BASE_URL' ||
+          ((name === 'VOICE_API_KEY' || name === 'VOICE_API_VOICE') && env.VOICE_API_BASE_URL))) ||
         (env.GROWTH_PUSH === '1' && name === 'GH_TOKEN')) scoped[name] = value;
   }
   process.execve(python, [python, '-I', '-S', guardScript, JSON.stringify({ roots, read }), process.execPath, ...launch, ...args],

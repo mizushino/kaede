@@ -15,6 +15,7 @@ import * as custom from './custom.js';
 const modules = [clear, watch, stats, context, model, restart];
 const builtins = new Map(modules.map(m => [m.command.name, m]));
 const optional = {
+  voice: () => import('./voice.js'),
   schedule: () => import('./schedule.js'),
   function: () => import('./functions.js'),
   growth: async () => ({
@@ -24,6 +25,7 @@ const optional = {
 };
 
 function enabled(name: string, ctx: Commands) {
+  if (name === 'voice') return !!ctx.voice;
   if (name === 'function') return areFunctionManagementToolsEnabled();
   if (name === 'schedule') return areScheduleManagementToolsEnabled();
   if (name === 'growth') return ctx.learning;

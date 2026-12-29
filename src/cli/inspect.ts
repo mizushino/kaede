@@ -74,6 +74,28 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
   });
   await check('Discord トークンの設定', () => !!env.DISCORD_BOT_TOKEN && env.DISCORD_BOT_TOKEN !== 'your_bot_token_here');
   await check('プロバイダーの SDK', () => provider !== 'unknown' && !!import.meta.resolve(sdk[provider]));
+  if (env.VOICE_ENABLED === '1') {
+    const remote = !!env.VOICE_API_BASE_URL;
+    const label = remote ? '音声認識モデルと Opus（npm run voice:setup -- --asr-only）'
+      : 'ボイスチャットの音声モデルと Opus（セットアップは npm run voice:setup）';
+    await check(label, async () => {
+      const { createLocalSpeech } = await import('../discord/voice/speech.js');
+      const { default: OpusScript } = await import('opusscript');
+      await import('@discordjs/voice');
+      const codec = new OpusScript(48_000, 2);
+      codec.delete();
+      const speech = createLocalSpeech(root, remote);
+      try {
+        await speech.ready(AbortSignal.timeout(45_000));
+        return true;
+      } finally {
+        speech.close();
+      }
+    });
+    if (remote) {
+      io.print('  音声合成 API の接続と認証は未確認です。動作確認は npm run voice:check -- ' + id);
+    }
+  }
   const login = cliLogin(env);
   const ready = await check('AI の認証設定または CLI のログイン保存先（オフライン確認）', () => {
     if (provider === 'acp') return !!env.ACP_COMMAND;

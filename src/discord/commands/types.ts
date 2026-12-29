@@ -6,8 +6,12 @@ import type { FunctionService } from '../../core/function_service.js';
 import type { PromptLoader } from '../../core/prompts.js';
 import type { ModelListing } from '../../providers/base_agent.js';
 import type { ResponseFilter } from '../response_filter.js';
+import type { VoiceChat } from '../voice/chat.js';
+import type { GrowthStore } from '../../growth/store.js';
 
 export interface Commands {
+  voice?: VoiceChat;
+  voiceHistory?(channelId: string, userId: string): ReturnType<GrowthStore['voiceHistory']>;
   responseFilter: ResponseFilter;
   promptLoader: PromptLoader;
   functions: FunctionService;

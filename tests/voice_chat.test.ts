@@ -1,0 +1,361 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { ChannelType, InteractionContextType, MessageFlags, type ChatInputCommandInteraction, type Client, VoiceChannel } from 'discord.js';
+import { PromptLoader } from '../src/core/prompts.js';
+import { definitions, dispatch } from '../src/discord/commands/index.js';
+import type { Commands } from '../src/discord/commands/types.js';
+import { VoiceChat } from '../src/discord/voice/chat.js';
+import type { connectVoice } from '../src/discord/voice/transport.js';
+import type { Speech } from '../src/discord/voice/speech.js';
+import { askDiscordQuestion } from '../src/discord/questions.js';
+
+function fixture(t: TestContext) {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-chat-'));
+  fs.writeFileSync(path.join(workspace, 'config.json'), '{"language":"ja","replyStyle":"natural"}');
+  fs.writeFileSync(path.join(workspace, 'personality.md'), 'わかばです。');
+  const client = Object.assign(new EventEmitter(), { user: { id: '99' } });
+  const guild = { id: '123', voiceStates: { cache: new Map() } };
+  const channel = { id: '456', type: ChannelType.GuildVoice, guild, joinable: true, speakable: true } as unknown as VoiceChannel;
+  for (const id of ['1', '2', '3', '99']) {
+    guild.voiceStates.cache.set(id, { channel, channelId: channel.id, member: { user: { username: 'user-' + id, bot: id === '99' } } });
+  }
+  const previous = process.env;
+  process.env = { ...previous, AGENT_MODEL: 'chat', BOT_ADMIN_IDS: '3', GROWTH_MODEL: 'private' };
+  const speech: Speech = {
+    ready: t.mock.fn(async () => {}),
+    transcribe: t.mock.fn(async (pcm: Buffer) => pcm.toString()),
+    synthesize: t.mock.fn(async (text: string) => Buffer.from(text)),
+    close: t.mock.fn(),
+  };
+  const played: string[] = [];
+  const transport = {
+    ready: t.mock.fn(async () => {}),
+    resumeListening: t.mock.fn(),
+    play: t.mock.fn(async (audio: Buffer) => { played.push(audio.toString()); }),
+    destroy: t.mock.fn(), stopUser: t.mock.fn(),
+  };
+  let hooks!: Parameters<typeof connectVoice>[1];
+  const connect = t.mock.fn<typeof connectVoice>((_, callbacks) => {
+    hooks = callbacks;
+    return transport;
+  });
+  const conversation = t.mock.fn<ConstructorParameters<typeof VoiceChat>[1]>(async message => {
+    message.voice.speak('返事' + message.content + '。');
+  });
+  const voice = new VoiceChat(client as unknown as Client, conversation, speech, connect);
+  t.after(() => {
+    voice.close();
+    process.env = previous;
+    fs.rmSync(workspace, { recursive: true, force: true });
+  });
+  const ctx = { voice, promptLoader: new PromptLoader(workspace) } as Commands;
+  async function command(sub: string, id = '1', server = guild, origin?: VoiceChannel, page?: number) {
+    let output = '';
+    const check = ({ flags }: { flags: number }) => assert.equal(flags, MessageFlags.Ephemeral);
+    await dispatch(ctx, {
+      commandName: 'voice', guild: server, user: { id }, memberPermissions: { has: () => true },
+      channel: origin, options: { getSubcommand: () => sub, getInteger: () => page ?? null },
+      deferReply: async (options: any) => check(options),
+      reply: async (options: any) => {
+        check(options);
+        if (sub === 'history') assert.deepEqual(options.allowedMentions, { parse: [] });
+        output = options.content;
+      },
+      editReply: async (text: string) => { output = text; },
+    } as unknown as ChatInputCommandInteraction);
+    return output;
+  }
+  const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text));
+  return { ctx, voice, client, guild, channel, command, speech, connect, transport,
+    get hooks() { return hooks; }, conversation, played, talk };
+}
+
+test('voice is optional, guild-only, checks channel permissions and only subscribes to participants', async t => {
+  const f = fixture(t);
+  const item = (await definitions(f.ctx)).find(x => x.name === 'voice')!;
+  assert.deepEqual(item.contexts, [InteractionContextType.Guild]);
+  assert.deepEqual(item.options?.map(s => s.name), ['join', 'leave', 'status', 'history', 'stop']);
+  assert.match(await f.command('join', '8'), /先に/);
+  assert.match(await f.command('join', '99'), /先に/);
+  assert.match(await f.voice.join({ ...f.channel, speakable: false } as VoiceChannel, '1'), /権限/);
+  assert.equal(f.connect.mock.callCount(), 0);
+  assert.match(await f.command('join'), /AI/);
+  assert.equal(f.hooks.allowed('1'), true);
+  assert.equal(f.hooks.allowed('2'), false);
+  assert.equal(f.hooks.allowed('99'), false);
+  assert.match(await f.command('status', '2'), /オフ/);
+  assert.match(await f.command('stop', '2'), /権限/);
+  assert.equal(f.transport.destroy.mock.callCount(), 0);
+  await f.command('stop', '3');
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
+  f.ctx.voice = undefined;
+  assert.equal((await definitions(f.ctx)).some(x => x.name === 'voice'), false);
+  assert.match(await f.command('join'), /無効/);
+});
+
+test('voice history is private and scoped to the requester and the selected voice channel even after leaving', async t => {
+  const f = fixture(t);
+  assert.match(await f.command('history'), /GROWTH/);
+  const calls: string[][] = [];
+  f.ctx.voiceHistory = (channel, user) => {
+    calls.push([channel, user]);
+    if (user !== '1') return [];
+    return [
+      { at: 1, reviewed: true, turns: [{ role: 'user', text: '前の質問' }] },
+      { at: 2, reviewed: false, turns: [{ role: 'user', text: '最近の質問' }, { role: 'assistant', text: '答え' }] },
+    ];
+  };
+  assert.match(await f.command('history', '2'), /まだありません/);
+  const other = { id: '789', type: ChannelType.GuildVoice } as VoiceChannel;
+  assert.match(await f.command('history', '1', f.guild, other), /振り返り待ち.*最近の質問.*答え.*振り返り済み.*前の質問/s);
+  f.guild.voiceStates.cache.delete('1');
+  assert.match(await f.command('history'), /チャットで実行/);
+  assert.match(await f.command('history', '1', f.guild, f.channel), /最近の質問/);
+  assert.deepEqual(calls, [['456', '2'], ['789', '1'], ['456', '1']]);
+  assert.equal(f.connect.mock.callCount(), 0);
+  assert.equal(f.conversation.mock.callCount(), 0);
+});
+
+test('long voice histories paginate without splitting emoji, interpreting mentions or escaping the transcript', async t => {
+  const f = fixture(t);
+  f.ctx.voiceHistory = () => [{ at: 0, reviewed: false, turns: [
+    { role: 'user', text: '``` @everyone' }, { role: 'assistant', text: '🌱'.repeat(2000) + '最後' },
+  ] }];
+  const pages = await Promise.all([1, 2, 3].map(page => f.command('history', '1', f.guild, f.channel, page)));
+  for (const text of pages) {
+    assert.ok(text.length <= 2000 && text.isWellFormed());
+    assert.equal(text.match(/```/g)?.length, 2);
+    assert.doesNotMatch(text, /@everyone/);
+  }
+  assert.equal(pages.join('').match(/🌱/gu)?.length, 2000);
+  assert.match(pages[2], /最後/);
+  assert.match(await f.command('history', '1', f.guild, f.channel, 4), /1〜3/);
+});
+
+test('remote synthesis is disclosed to every participant joining the call', async t => {
+  const f = fixture(t);
+  Object.assign(f.speech, { remoteTts: true });
+  assert.match(await f.command('join'), /外部の音声合成 API/);
+  assert.match(await f.command('join', '2'), /外部の音声合成 API/);
+  assert.deepEqual(f.played, []);
+  assert.equal(f.conversation.mock.callCount(), 0);
+});
+
+test('failure to synthesize the first reply is reported privately and later replies still play', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  const synthesize = f.speech.synthesize;
+  f.speech.synthesize = async () => { throw new Error('private diagnostic'); };
+  f.talk('最初');
+  await setImmediate();
+  const status = await f.command('status');
+  assert.match(status, /音声合成に失敗/);
+  assert.doesNotMatch(status, /private/);
+  assert.deepEqual(f.played, []);
+  f.speech.synthesize = synthesize;
+  f.talk('テスト');
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事テスト。']);
+  assert.doesNotMatch(await f.command('status'), /失敗/);
+});
+
+test('joining and rejoining are silent and the first utterance gets a reply immediately', async t => {
+  const f = fixture(t);
+  const synthesize = t.mock.fn(async (text: string) => Buffer.from(text));
+  f.speech.synthesize = synthesize;
+  await f.command('join');
+  await f.command('join');
+  await f.command('leave');
+  await f.command('join');
+  assert.equal(synthesize.mock.callCount(), 0);
+  assert.equal(f.transport.play.mock.callCount(), 0);
+  f.talk('最初');
+  await setImmediate();
+  assert.equal(synthesize.mock.callCount(), 1);
+  assert.deepEqual(f.played, ['返事最初。']);
+});
+
+test('voice checks current talkers after consent and reports individual progress without transcripts', async t => {
+  const f = fixture(t);
+  f.transport.resumeListening.mock.mockImplementation(() => {
+    assert.equal(f.hooks.allowed('1'), true);
+    if (f.hooks.allowed('2')) f.hooks.input?.('2', 'decoded');
+  });
+  await f.command('join');
+  assert.match(await f.command('status'), /まだ音声が届いていません/);
+  assert.match(await f.command('status', '2'), /自分|ご自身/);
+  await f.command('join', '2');
+  assert.equal(f.transport.resumeListening.mock.callCount(), 2);
+  assert.match(await f.command('status', '2'), /受信中/);
+  f.hooks.input?.('1', 'quiet');
+  assert.match(await f.command('status'), /短すぎ/);
+  f.guild.voiceStates.cache.get('1').mute = true;
+  assert.match(await f.command('status'), /ミュート/);
+  f.guild.voiceStates.cache.get('1').mute = false;
+  f.talk(' ');
+  await setImmediate();
+  assert.match(await f.command('status'), /聞き取れません/);
+  f.talk('個人的な内容');
+  await setImmediate();
+  const status = await f.command('status');
+  assert.match(status, /再生しました/);
+  assert.doesNotMatch(status, /個人的な内容/);
+  assert.match(await f.command('status', '2'), /受信中/);
+});
+
+test('voice submits only consenting speakers to chat with their trusted identity and a new id for each turn', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  await f.command('join', '2');
+  assert.equal(f.connect.mock.callCount(), 1);
+  f.talk('無断', '3');
+  f.talk('一');
+  f.talk('二', '2');
+  f.talk('三');
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事一。', '返事二。', '返事三。']);
+  const turns = f.conversation.mock.calls.map(c => c.arguments[0]);
+  assert.ok(turns.every(turn => turn.kind === 'voice' && turn.channelId === '456' && /^\d+$/.test(turn.id)));
+  assert.ok(f.conversation.mock.calls.every(c => c.arguments[1] === '123'));
+  assert.equal(new Set(turns.map(turn => turn.id)).size, 3);
+  assert.deepEqual(turns.map(t => [t.author, t.requesterId, t.content]), [
+    ['user-1', '1', '一'], ['user-2', '2', '二'], ['user-1', '1', '三'],
+  ]);
+  await f.command('leave');
+  assert.equal(f.hooks.allowed('1'), false);
+  assert.equal(f.hooks.allowed('2'), true);
+  await f.command('join');
+  f.talk('再開');
+  await setImmediate();
+  assert.equal(turns[0].voice.signal.aborted, true);
+  assert.equal(turns[1].voice.signal.aborted, false);
+  assert.equal(f.conversation.mock.calls.at(-1)!.arguments[0].voice.signal.aborted, false);
+  f.client.emit('voiceStateUpdate', {}, { guild: f.guild, id: '1', channelId: null });
+  await f.command('leave', '2');
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
+});
+
+test('leave cancels active synthesis and drops queued audio even if the speaker rejoins', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  await f.command('join', '2');
+  const pending = Promise.withResolvers<Buffer>();
+  const started = Promise.withResolvers<AbortSignal>();
+  f.speech.synthesize = async (_, signal) => { started.resolve(signal); return pending.promise; };
+  f.talk('一');
+  const signal = await started.promise;
+  const transcribing = Promise.withResolvers<string>();
+  f.speech.transcribe = () => transcribing.promise;
+  f.talk('認識中');
+  f.talk('破棄');
+  await f.command('leave');
+  assert.ok(signal.aborted);
+  await f.command('join');
+  transcribing.resolve('古い発話');
+  pending.resolve(Buffer.from('古い返事'));
+  await setImmediate();
+  assert.equal(f.conversation.mock.callCount(), 1);
+  assert.deepEqual(f.played, []);
+  assert.ok(f.conversation.mock.calls[0].arguments[0].voice.signal.aborted);
+});
+
+test('connection reservation, disconnects, failed preparation and shutdown do not strand the bot', async t => {
+  const f = fixture(t);
+  const opening = Promise.withResolvers<void>();
+  f.speech.ready = () => opening.promise;
+  const joining = f.voice.join(f.channel, '1');
+  assert.match(await f.voice.join(f.channel, '2'), /接続中/);
+  const other = { ...f.channel, id: 'other' } as VoiceChannel;
+  f.guild.voiceStates.cache.get('3').channelId = other.id;
+  assert.match(await f.voice.join(other, '3'), /別の通話/);
+  await f.command('leave');
+  opening.resolve();
+  assert.match(await joining, /中止/);
+  assert.equal(f.connect.mock.callCount(), 0);
+  f.speech.ready = async () => { throw new Error('private diagnostic'); };
+  assert.match(await f.command('join'), /voice:check/);
+  f.speech.ready = async () => {};
+  await f.command('join');
+  f.hooks.disconnected();
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
+  await f.command('join');
+  f.client.emit('voiceStateUpdate', {}, { guild: f.guild, id: '99', channelId: f.channel.id, mute: true });
+  assert.equal(f.transport.destroy.mock.callCount(), 2);
+  f.voice.close();
+  assert.equal(f.client.listenerCount('voiceStateUpdate'), 0);
+  assert.match(await f.command('join'), /終了/);
+});
+
+test('voice skips empty input, recovers after inference failure and bounds pending turns', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  f.talk(' ');
+  await setImmediate();
+  assert.equal(f.conversation.mock.callCount(), 0);
+  f.conversation.mock.mockImplementationOnce(async () => { throw new Error('private'); });
+  f.talk('失敗');
+  await setImmediate();
+  assert.match(await f.command('status'), /AI の応答に失敗/);
+  for (const word of ['一', '二', '三', '四', '五']) f.talk(word);
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事一。', '返事三。', '返事四。', '返事五。']);
+  assert.doesNotMatch(await f.command('status'), /失敗/);
+});
+
+test('voice automatically leaves an idle room and cleans up the worker', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  await f.command('join');
+  t.mock.timers.tick(600_000);
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
+  assert.equal((f.speech.close as any).mock.callCount(), 1);
+});
+
+test('voice handles a spoken follow-up while waiting for a tool question and reads all sentences', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  const sent = t.mock.fn(async () => ({ id: 'question', edit: async () => {} }));
+  const channel = Object.assign(Object.create(VoiceChannel.prototype), { send: sent });
+  const client = { channels: { fetch: async () => channel } } as unknown as Client;
+  let answer = '';
+  f.conversation.mock.mockImplementationOnce(async message => {
+    const result = await askDiscordQuestion(client, {
+      channelId: message.channelId, requesterId: message.requesterId, signal: message.voice.signal,
+      voice: { ...message.voice, sourceId: message.id },
+    }, { question: 'どの地域ですか？' }, { timeoutMs: 1000 });
+    answer = result.answer;
+    message.voice.speak('晴れです。夜は冷えます。');
+  });
+  f.talk('今日の天気は');
+  await setImmediate();
+  assert.equal(f.played.at(-1), 'どの地域ですか？');
+  f.talk('東京。');
+  await setImmediate();
+  assert.equal(answer, '東京');
+  assert.equal(f.conversation.mock.callCount(), 1);
+  assert.deepEqual(f.played.slice(-2), ['晴れです。', '夜は冷えます。']);
+});
+
+test('late replies cannot speak after a participant leaves and rejoins', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  await f.command('join', '2');
+  const deferred = Promise.withResolvers<void>();
+  f.conversation.mock.mockImplementationOnce(async ({ voice }) => {
+    await deferred.promise;
+    voice.speak('古い返事');
+  });
+  f.talk('先の依頼');
+  await setImmediate();
+  await f.command('leave');
+  await f.command('join');
+  deferred.resolve();
+  f.talk('新しい依頼');
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事新しい依頼。']);
+});

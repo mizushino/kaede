@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { validate as validCron } from 'node-cron';
-import { providers, validatePolicy } from '../core/config.js';
+import { apiVoice, providers, validatePolicy, voiceApiBaseUrl } from '../core/config.js';
 import { chatSettings, readConversation } from '../core/customization.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
@@ -23,6 +23,7 @@ export function featureSummary(policy: NodeJS.ProcessEnv) {
   return [
     on('ENABLE_FUNCTION_TOOLS', '1') && '関数',
     on('ENABLE_SCHEDULE_TOOLS', '1') && 'スケジュール',
+    on('VOICE_ENABLED') && (policy.VOICE_API_BASE_URL ? 'ボイスチャット（外部音声合成）' : 'ボイスチャット'),
     growth && 'GROWTH',
     growth && on('GROWTH_CURIOSITY_ENABLED', '1') && '好奇心',
     growth && on('GROWTH_CURIOSITY_ENABLED', '1') && on('GROWTH_TRAINING_ENABLED', '1') &&
@@ -204,6 +205,30 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     const git = !existingGit && (source || await yesNo(ask, 'ワークスペース専用の Git 履歴を作成'));
     policy.PERMISSION_AUTO_APPROVE ??= '';
     if (await yesNo(ask, '詳細設定を編集')) {
+      if (await toggle('VOICE_ENABLED', 'ボイスチャットを有効化（音声モデルの準備が必要）')) {
+        const url = await ask('音声合成 API のベース URL（返答本文を送信、末尾 /v1、未設定ならローカル）', {
+          initial: previous.VOICE_API_BASE_URL, clearable: true,
+          check: value => {
+            try { return !value || !!voiceApiBaseUrl(value); }
+            catch { return false; }
+          },
+        });
+        const baseUrl = url ? voiceApiBaseUrl(url) : undefined;
+        if (baseUrl !== previous.VOICE_API_BASE_URL) clearCredentials('VOICE_API_KEY');
+        if (baseUrl) {
+          policy.VOICE_API_BASE_URL = baseUrl;
+          if (baseUrl.startsWith('http:')) io.print('HTTP では返答本文と API キーが暗号化されずに送信されます。');
+          await secret('VOICE_API_KEY', '音声合成 API キー（任意）', true);
+          policy.VOICE_API_VOICE = await ask('音声合成 API の声（custom は VoiceDesign、voice1・voice2 は Base の登録音声）', {
+            choices: apiVoice.options,
+            initial: baseUrl === previous.VOICE_API_BASE_URL ? previous.VOICE_API_VOICE ?? 'custom' : 'custom',
+          });
+        } else {
+          delete policy.VOICE_API_BASE_URL;
+          delete policy.VOICE_API_VOICE;
+          delete secrets.VOICE_API_KEY;
+        }
+      }
       await field('PERMISSION_AUTO_APPROVE', '自動承認する種類（空で手動、* ですべて許可）');
       await field('AGENT_REASONING_EFFORT', '推論レベル（空で既定）');
       if (policy.GROWTH_ENABLED === '1') {

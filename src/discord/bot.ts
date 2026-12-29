@@ -13,13 +13,15 @@ import { ResponseFilter } from './response_filter.js';
 import { complete, definitions, dispatch } from './commands/index.js';
 import type { Commands } from './commands/types.js';
 import { pruneAttachments } from '../security/attachments.js';
-import { receive } from './messages.js';
+import { processConversation, receive, type MessageContext } from './messages.js';
+import type { VoiceChat } from './voice/chat.js';
 
 export class DiscordBot extends Bot {
   readonly discord: Client;
   private closeBridge?: () => void;
   private readonly attachmentSweep: NodeJS.Timeout;
   private growth?: ReturnType<typeof startGrowth>;
+  private voice?: VoiceChat;
   private readonly functions = new FunctionService(this.functionsDir);
   private promptLoader: PromptLoader;
   private responseFilter: ResponseFilter;
@@ -33,6 +35,7 @@ export class DiscordBot extends Bot {
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildMessageReactions,
+        ...(process.env.VOICE_ENABLED === '1' ? [GatewayIntentBits.GuildVoiceStates] : []),
       ],
     });
 
@@ -52,8 +55,19 @@ export class DiscordBot extends Bot {
     return this.discord.user?.id ?? '';
   }
 
-  private commands(): Commands {
+  private messageContext(): MessageContext {
     return {
+      filter: this.responseFilter, growth: this.growth?.channels, temp: this.temporaryDir, model: this.model,
+      duplicate: id => this.isDuplicate(id),
+      agent: (channel, guild, user) => this.getOrCreateAgent(channel, guild, user),
+    };
+  }
+
+  private commands(): Commands {
+    const channels = this.growth?.channels;
+    return {
+      voice: this.voice,
+      voiceHistory: channels && ((channel, user) => channels.forChannel(channel).voiceHistory(user)),
       responseFilter: this.responseFilter, promptLoader: this.promptLoader, functions: this.functions,
       scheduler: this.scheduler, counter: this.counter, providerType: this.providerType, model: this.model,
       sessionScope: i => !i.guildId || this.growth ? 'personal' : this.sessionScope,
@@ -127,11 +141,7 @@ export class DiscordBot extends Bot {
     });
 
     this.discord.on('messageCreate', message => {
-      void receive({
-        filter: this.responseFilter, growth: this.growth?.channels, temp: this.temporaryDir, model: this.model,
-        duplicate: id => this.isDuplicate(id),
-        agent: (channel, guild, user) => this.getOrCreateAgent(channel, guild, user),
-      }, message).catch(() => logger.warn('[BOT] Could not process incoming message'));
+      void receive(this.messageContext(), message).catch(() => logger.warn('[BOT] Could not process incoming message'));
     });
   }
 
@@ -143,6 +153,13 @@ export class DiscordBot extends Bot {
     }
 
     try {
+      if (process.env.VOICE_ENABLED === '1') {
+        const { VoiceChat } = await import('./voice/chat.js');
+        this.voice = new VoiceChat(this.discord, (message, guildId) =>
+          processConversation(this.messageContext(), message, guildId));
+      }
+      // Only the voice client needs this credential. Do not inherit it into provider tools.
+      delete process.env.VOICE_API_KEY;
       this.setupEventHandlers(growthEnabled() ? (await import('./growth.js')).startGrowth : undefined);
       await this.prepareScheduler();
       // Surfaces missing-SDK errors early and warms shared resources
@@ -162,6 +179,8 @@ export class DiscordBot extends Bot {
 
   async shutdown(): Promise<void> {
     clearInterval(this.attachmentSweep);
+    this.voice?.close();
+    this.voice = undefined;
     this.growth?.stop();
     this.closeBridge?.();
     const token = process.env.DISCORD_BOT_TOKEN;
