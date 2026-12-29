@@ -1,11 +1,8 @@
 import { startMeter, type Meter } from './meter.js';
-import { bounded, control, PermanentFailure, retry, timeout, operationSignal } from './control.js';
+import { bounded, control, PermanentFailure, retry, operationSignal } from './control.js';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { CopilotClientManager } from '../core/client.js';
+import { inferText } from '../providers/inference.js';
 
 const count = z.number().int().nonnegative();
 export const metricsSchema = z.object({ requests: count, down: count, corrections: count, failures: count });
@@ -100,18 +97,12 @@ async function infer(env: NodeJS.ProcessEnv, instructions: string, prompt: strin
     return parseResponse(body.choices[0].message.content);
   }
 
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'kaede-growth-'));
-  try {
-    const cliEnv: Record<string, string> = {};
-    for (const [key, value] of Object.entries(env)) {
-      if (value !== undefined && key !== 'DISCORD_BOT_TOKEN' && !key.startsWith('GROWTH_')) cliEnv[key] = value;
-    }
-    const text = await requestProvider(cliEnv, cwd, model, instructions, prompt, meter);
-    meter.response(text);
-    return parseResponse(text);
-  } finally {
-    await fs.rm(cwd, { recursive: true, force: true });
-  }
+  const text = await inferText(env, {
+    model, system: 'Respond with JSON only. Do not use tools.\n' + instructions,
+    input: prompt, signal: operationSignal(90_000), usage: meter.usage,
+  });
+  meter.response(text);
+  return parseResponse(text);
 }
 
 function parseResponse(text: string) {
@@ -119,105 +110,4 @@ function parseResponse(text: string) {
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(content);
   try { return JSON.parse(fenced?.[1] ?? content); }
   catch { throw new InvalidModelResponse('json'); }
-}
-
-// Use the same SDK/CLI login as normal conversation, but never resume a chat,
-// load Kaede's tools, or give the model a way to send its draft to Discord.
-async function requestProvider(
-  env: Record<string, string>, cwd: string, model: string | undefined, instructions: string, input: string, meter: Meter,
-): Promise<string> {
-  const system = 'Respond with JSON only. Do not use tools.\n' + instructions;
-  const prompt = system + '\n\nInput JSON:\n' + input;
-  const provider = providerName(env);
-  switch (provider) {
-    case 'copilot': {
-      const { copilotProviderConfig } = await import('../providers/copilot.js');
-      if (model) env.COPILOT_MODEL = model;
-      const manager = new CopilotClientManager(env, cwd);
-      try {
-        const client = await manager.getClient();
-        const session = await client.createSession({
-          model, workingDirectory: cwd, provider: copilotProviderConfig(env),
-          enableConfigDiscovery: false, availableTools: [], tools: [],
-          onPermissionRequest: () => ({ kind: 'reject', feedback: 'Growth does not allow tools' }),
-          systemMessage: { mode: 'replace', content: system },
-        });
-        const cancel = () => void session.abort().catch(() => {});
-        const signal = operationSignal(90_000);
-        signal.addEventListener('abort', cancel, { once: true });
-        try {
-          session.on?.('assistant.usage', e => meter.usage(e.data.inputTokens, e.data.outputTokens));
-          const result = await session.sendAndWait({ prompt: input }, timeout(90_000));
-          return result?.data.content ?? '';
-        } finally {
-          signal.removeEventListener('abort', cancel);
-          await session.disconnect().catch(() => {});
-          await client.deleteSession(session.sessionId).catch(() => {});
-        }
-      } finally {
-        await manager.shutdown();
-      }
-    }
-    case 'claude': {
-      const { claudeLaunchOptions } = await import('../providers/claude.js');
-      const { query } = await import('@anthropic-ai/claude-agent-sdk');
-      const abortController = new AbortController();
-      const abort = () => abortController.abort();
-      const signal = operationSignal(90_000);
-      signal.addEventListener('abort', abort, { once: true });
-      try {
-        const stream = query({ prompt: input, options: {
-          cwd, model, systemPrompt: system, abortController, maxTurns: 1,
-          ...claudeLaunchOptions(env, undefined, cwd), persistSession: false,
-          permissionMode: 'dontAsk', tools: [], mcpServers: {}, strictMcpConfig: true,
-        } });
-        for await (const message of stream) {
-          if (message.type === 'result') {
-            meter.usage(message.usage?.input_tokens, message.usage?.output_tokens);
-            if (message.subtype === 'success') return message.result;
-          }
-        }
-        throw new Error('Incomplete Claude response');
-      } finally {
-        signal.removeEventListener('abort', abort);
-      }
-    }
-    case 'codex': {
-      const { codexAuthOptions } = await import('../providers/codex.js');
-      const { Codex } = await import('@openai/codex-sdk');
-      const extra = JSON.parse(env.CODEX_CONFIG_JSON?.trim() || '{}') ?? {};
-      const client = new Codex({
-        env, ...codexAuthOptions(env, cwd),
-        config: {
-          model_provider: extra.model_provider, model_providers: extra.model_providers,
-          features: { shell_tool: false }, history: { persistence: 'none' },
-        },
-        configOverrides: ['mcp_servers={}'],
-      });
-      const thread = client.startThread({
-        workingDirectory: cwd, model, sandboxMode: 'read-only', skipGitRepoCheck: true,
-        approvalPolicy: 'never', networkAccessEnabled: false, webSearchMode: 'disabled',
-      });
-      const turn = await thread.run(prompt, { signal: operationSignal(90_000) });
-      meter.usage(turn.usage?.input_tokens, turn.usage?.output_tokens);
-      return turn.finalResponse;
-    }
-    case 'acp':
-    case 'antigravity': {
-      const { requestAcpText } = await import('../providers/acp.js');
-      if (provider === 'antigravity') {
-        const { resolveAntigravityCommand, buildAntigravityArgs } = await import('../providers/antigravity.js');
-        return requestAcpText({
-          command: resolveAntigravityCommand(env), args: buildAntigravityArgs(env), env, cwd,
-        }, prompt, model, operationSignal(90_000));
-      }
-      const { resolveCommand, buildArgs, collectAcpEnv } = await import('../providers/acp_generic.js');
-      const command = resolveCommand(env);
-      return requestAcpText({
-        command: /[\\/]/.test(command) ? path.resolve(command) : command,
-        args: buildArgs(env), env: { ...env, ...collectAcpEnv(env) }, cwd,
-      }, prompt, model, operationSignal(90_000));
-    }
-    default: throw new Error('Unsupported AGENT_PROVIDER for Growth');
-  }
 }

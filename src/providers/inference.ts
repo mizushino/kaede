@@ -1,0 +1,128 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { CopilotClientManager } from '../core/client.js';
+
+interface Inference {
+  model?: string;
+  system: string;
+  input: string;
+  signal: AbortSignal;
+  usage?(input?: number, output?: number): void;
+}
+
+// A disposable turn using the normal provider login, without the chat
+// workspace, conversation history, Discord tools or permission prompts.
+export async function inferText(env: NodeJS.ProcessEnv, options: Inference) {
+  options.signal.throwIfAborted();
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'kaede-inference-'));
+  try {
+    const cliEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries(env)) {
+      if (value !== undefined && key !== 'DISCORD_BOT_TOKEN' && key !== 'GH_TOKEN' &&
+          !key.startsWith('GROWTH_') && !key.startsWith('VOICE_')) cliEnv[key] = value;
+    }
+    return await requestProvider(cliEnv, cwd, options);
+  } finally {
+    await fs.rm(cwd, { recursive: true, force: true });
+  }
+}
+
+async function requestProvider(
+  env: Record<string, string>, cwd: string, { model, system, input, signal, usage }: Inference,
+): Promise<string> {
+  signal.throwIfAborted();
+  const prompt = system + '\n\nInput JSON:\n' + input;
+  const provider = env.AGENT_PROVIDER?.trim().toLowerCase() || 'copilot';
+  switch (provider) {
+    case 'copilot': {
+      const { copilotProviderConfig } = await import('./copilot.js');
+      if (model) env.COPILOT_MODEL = model;
+      const manager = new CopilotClientManager(env, cwd);
+      try {
+        const client = await manager.getClient();
+        const session = await client.createSession({
+          model, workingDirectory: cwd, provider: copilotProviderConfig(env),
+          enableConfigDiscovery: false, availableTools: [], tools: [],
+          onPermissionRequest: () => ({ kind: 'reject', feedback: 'Tools are disabled for this session' }),
+          systemMessage: { mode: 'replace', content: system },
+        });
+        const cancel = () => void session.abort().catch(() => {});
+        signal.addEventListener('abort', cancel, { once: true });
+        try {
+          signal.throwIfAborted();
+          session.on?.('assistant.usage', e => usage?.(e.data.inputTokens, e.data.outputTokens));
+          const result = await session.sendAndWait({ prompt: input }, 90_000);
+          return result?.data.content ?? '';
+        } finally {
+          signal.removeEventListener('abort', cancel);
+          await session.disconnect().catch(() => {});
+          await client.deleteSession(session.sessionId).catch(() => {});
+        }
+      } finally {
+        await manager.shutdown();
+      }
+    }
+    case 'claude': {
+      const { claudeLaunchOptions } = await import('./claude.js');
+      const { query } = await import('@anthropic-ai/claude-agent-sdk');
+      const abortController = new AbortController();
+      const abort = () => abortController.abort();
+      signal.addEventListener('abort', abort, { once: true });
+      try {
+        signal.throwIfAborted();
+        const stream = query({ prompt: input, options: {
+          cwd, model, systemPrompt: system, abortController, maxTurns: 1,
+          ...claudeLaunchOptions(env, undefined, cwd), persistSession: false,
+          permissionMode: 'dontAsk', tools: [], mcpServers: {}, strictMcpConfig: true,
+        } });
+        for await (const message of stream) {
+          if (message.type === 'result') {
+            usage?.(message.usage?.input_tokens, message.usage?.output_tokens);
+            if (message.subtype === 'success') return message.result;
+          }
+        }
+        throw new Error('Incomplete Claude response');
+      } finally {
+        signal.removeEventListener('abort', abort);
+      }
+    }
+    case 'codex': {
+      const { codexAuthOptions } = await import('./codex.js');
+      const { Codex } = await import('@openai/codex-sdk');
+      const extra = JSON.parse(env.CODEX_CONFIG_JSON?.trim() || '{}') ?? {};
+      const client = new Codex({
+        env, ...codexAuthOptions(env, cwd),
+        config: {
+          model_provider: extra.model_provider, model_providers: extra.model_providers,
+          features: { shell_tool: false }, history: { persistence: 'none' },
+        },
+        configOverrides: ['mcp_servers={}'],
+      });
+      const thread = client.startThread({
+        workingDirectory: cwd, model, sandboxMode: 'read-only', skipGitRepoCheck: true,
+        approvalPolicy: 'never', networkAccessEnabled: false, webSearchMode: 'disabled',
+      });
+      const turn = await thread.run(prompt, { signal });
+      usage?.(turn.usage?.input_tokens, turn.usage?.output_tokens);
+      return turn.finalResponse;
+    }
+    case 'acp':
+    case 'antigravity': {
+      const { requestAcpText } = await import('./acp.js');
+      if (provider === 'antigravity') {
+        const { resolveAntigravityCommand, buildAntigravityArgs } = await import('./antigravity.js');
+        return requestAcpText({
+          command: resolveAntigravityCommand(env), args: buildAntigravityArgs(env), env, cwd,
+        }, prompt, model, signal);
+      }
+      const { resolveCommand, buildArgs, collectAcpEnv } = await import('./acp_generic.js');
+      const command = resolveCommand(env);
+      return requestAcpText({
+        command: /[\\/]/.test(command) ? path.resolve(command) : command,
+        args: buildArgs(env), env: { ...env, ...collectAcpEnv(env) }, cwd,
+      }, prompt, model, signal);
+    }
+    default: throw new Error('Unsupported AGENT_PROVIDER');
+  }
+}
