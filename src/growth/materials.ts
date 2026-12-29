@@ -8,6 +8,7 @@ import { sensitive, unsafeLesson } from './review.js';
 // The workspace may describe these operations, but cannot add executable ones.
 export const operationKey = z.enum([
   'concise', 'bullets', 'compare', 'sources', 'rain', 'verify', 'recovery', 'sum', 'mean',
+  'reaction', 'edit', 'lurk',
 ]);
 const safe = (text: string) => !sensitive(text) && !unsafeLesson(text) &&
   !/[\p{C}<>@]|\d{9,}|\uFFFD/u.test(text);

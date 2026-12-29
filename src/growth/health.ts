@@ -1,5 +1,6 @@
 import { botPaths } from '../core/config.js';
 import { validateGrowthMaterials } from './materials.js';
+import { checkDiscordSkills } from './discord_skills.js';
 import { acceptanceRules } from './review.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -53,7 +54,11 @@ export async function diagnosis(env: NodeJS.ProcessEnv) {
     new Intl.DateTimeFormat('ja', { timeZone: config.timezone });
     return isPaused(env) ? '一時停止中' : !config.learning ? '無効' : config.cron ? '有効' : '手動のみ';
   });
-  await inspect('ワークスペースの学習設定と追加教材', async () => validateGrowthMaterials(env));
+  await inspect('ワークスペースの学習設定と追加教材', async () => {
+    validateGrowthMaterials(env);
+    const checked = await checkDiscordSkills(env);
+    if (checked.length) return 'Discord 模擬検証 ' + checked.join('、');
+  });
   const writable = async (dir: string) => {
     const stat = await statfs(dir);
     if (stat.bavail * stat.bsize < 100 * 1024 * 1024) throw new Error();

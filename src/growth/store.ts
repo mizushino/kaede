@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { addEvidence, counters, Deliveries, skillImpact, syncPendingRating, WorkspaceImpact } from './outcomes.js';
 import { InputTooLarge } from './model.js';
+import { DiscordSkillError } from './discord_skills.js';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
 import { execute, normalize, excerpt, previewSchema, recall, replay, sensitive, skillStates, usable, type Experience, type Planner, type Proposal, type Skill } from './skills.js';
@@ -39,6 +40,16 @@ function reflectionEvents(events: Experience[], automatic: boolean) {
     excerpt(e.question) && (!e.answer || excerpt(e.answer)) && (!e.correction || excerpt(e.correction)));
 }
 
+// A simulated request can validate the implementation but cannot overturn
+// a failed live call. Keep failure evidence available for recovery lessons.
+function failedDiscordStep(event: Experience, steps: Proposal['steps']) {
+  return steps.some(step => (step === 'reaction' || step === 'edit') &&
+    ['ts', 'js', 'mjs'].some(ext => {
+      const key = createHash('sha256').update(`functions/${step}.${ext}`).digest('hex');
+      return event.functions?.[key] === 'failed';
+    }));
+}
+
 function applyReview(p: Profile, batch: Experience[], proposal: Proposal | null) {
   if (!proposal) {
     const latest = new Map(p.events.map(e => [e.id, e]));
@@ -55,6 +66,11 @@ function applyReview(p: Profile, batch: Experience[], proposal: Proposal | null)
   if (!source || proposal.triggers.some(sensitive)) throw new Error('Invalid evidence');
   const current = p.events.find(e => e.id === source.id);
   if (!current || JSON.stringify(current) !== JSON.stringify(source)) return 'stale';
+  if (failedDiscordStep(current, proposal.steps)) {
+    current.reviewed = true;
+    report(p, '検証失敗', '対象の Discord 操作に失敗したため、成功例として採用しませんでした。');
+    return 'unchanged';
+  }
   const now = Date.now();
   const skill = { ...proposal, example: current.question, created: now, adopted: now, lastUsed: 0, confidence: 0.5 };
   const key = fingerprint(skill);
@@ -310,7 +326,9 @@ export class GrowthStore {
           const results = event.functions ??= {};
           if (results[fingerprint] === 'failed' || (!failed && results[fingerprint])) return;
           results[fingerprint] = failed ? 'failed' : 'passed';
-          this.save(user, latest, false);
+          const adopted = latest.skills.find(skill => skill.source === event.id);
+          const withdrawn = !!(failed && adopted && failedDiscordStep(event, adopted.steps) && reopen(latest, event));
+          this.save(user, latest, withdrawn);
         } catch { logger.warn('[Growth] Could not save function outcome'); }
       },
       failure: (kind: 'provider' | 'tool') => {
@@ -380,6 +398,14 @@ export class GrowthStore {
         try {
           proposal = previewSchema.nullable().parse(await this.planner(batch, usable(profile.skills)));
         } catch (error) {
+          if (error instanceof DiscordSkillError) {
+            // Leave the evidence pending for a retry after the function is fixed.
+            const current = this.read(user);
+            if (!current || current.session !== snapshot.session) return this.status(user);
+            report(current, '検証失敗', error.message);
+            this.save(user, current, false);
+            return error.message;
+          }
           // Split only on an explicit payload rejection. Never truncate one
           // conversation or silently mark a rejected request as reviewed.
           if (!(error instanceof InputTooLarge)) throw error;

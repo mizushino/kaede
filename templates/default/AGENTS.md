@@ -16,7 +16,7 @@
 
 ## 学習用の資料
 
-- `growth/keywords.json` に手順を使うきっかけ、`growth/procedures.json` に手順の説明を書きます。既存の項目名を使います。GROWTH は検証に合格した手順を自動採用します。
+- `growth/keywords.json` に手順を使うきっかけ、`growth/procedures.json` に手順の説明を書きます。既存の項目名を使います。キーワードは「傘」を除き 2 文字以上です。GROWTH は検証に合格した手順を自動採用します。
 - Discord の操作は `verify_func` で架空の入力と期待するリクエストを照合します。検証のために実際の投稿を変更しません。模擬検証と実際の操作結果は区別して報告します。
 - `growth/interests.json` の `interests` に話題 `topic` と優先度 `priority` を指定します。優先度は 1〜10 で、最大 32 件です。管理者の目標と実際の会話で生じた問題を優先します。
 - `questions` で `context`（訂正）、`recovery`（回答失敗）、`capability`（未対応）、`evidence`（根拠）、`style`（説明形式）、`tool`（反復作業）の重みを調整できます。各項目は `impact`（影響）、`effort`（実装の手間）、`upkeep`（維持の手間）を 1〜5 で指定します。

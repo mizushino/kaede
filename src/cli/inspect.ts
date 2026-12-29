@@ -6,6 +6,7 @@ import { validate as validCron } from 'node-cron';
 import { assertAvailableWorkspace, botPaths, listBots, providers, resolveBotEnv } from '../core/config.js';
 import { readConversation } from '../core/customization.js';
 import { validateGrowthMaterials } from '../growth/materials.js';
+import { checkDiscordSkills } from '../growth/discord_skills.js';
 import { loadGrowthConfig } from '../growth/runner.js';
 import { workspaceSummary } from '../growth/health.js';
 import { type ConsoleIO, OperatorError } from './dialog.js';
@@ -88,10 +89,14 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
     const repairable = kind !== 'unsafe' && (file === 'config.json' || file === 'personality.md');
     io.print('⚠️ 会話設定 ' + file + '　' + detail + (repairable ? '。npm run setup -- ' + id + ' で修復できます。' : ''));
   }
-  await check('GROWTH の教材と定期設定', () => {
+  const valid = await check('GROWTH の教材と定期設定', () => {
     validateGrowthMaterials({ WORKSPACE_DIR: paths.workspace });
     new Intl.DateTimeFormat('ja', { timeZone: growth.timezone });
     return !growth.cron || validCron(growth.cron);
+  });
+  if (valid && growth.learning) await check('Discord スキルの模擬検証', async () => {
+    const checked = await checkDiscordSkills(env);
+    return checked.join('、') || '対象なし';
   });
   if (growth.source) await check('自己改修用 Git 履歴', async () => {
     return (await workspaceSummary({ ...env, WORKSPACE_DIR: paths.workspace })).summary;

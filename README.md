@@ -411,6 +411,8 @@ GROWTH_ADMIN_IDS=
 
 [`growth/keywords.json`](templates/default/growth/keywords.json) で手順を使うきっかけ、[`procedures.json`](templates/default/growth/procedures.json) で手順の説明、[`interests.json`](templates/default/growth/interests.json) で関心のある話題と優先度を編集できます。管理者の目標や実際に起きた問題を優先し、それらがない週に興味と保守を交互に扱います。採用済みの手順は編集時に書き換わりません。
 
+Discord 用の手順を学習対象にするには、`growth/keywords.json` に `reaction`（リアクション）、`edit`（自分の投稿の編集）を登録します。`lurk` は閲覧だけを依頼されたときの会話方針です。GROWTH はリアクションと編集の新しい手順を採用する前に、現在の関数を架空の投稿で検証します。関数が壊れていれば採用を保留し、修正後の振り返りで再検証します。実際の操作の失敗が記録された事例は、その操作の成功例に使いません。
+
 `growth/interests.json` の任意項目で、改善方針と振り返りを設定できます。省略した項目に[初期値](templates/default/growth/interests.json)を使います。
 
 ```json
@@ -683,7 +685,7 @@ export function createTools(_ctx: unknown) {
 
 成功時は `{ verified: true, simulated: true }` を返します。ボットの Discord クライアントには送信しません。実際の投稿の存在や操作権限は確認できません。検証ではハンドラー自体が動くので、外部通信などの副作用があるコードは事前に確認してください。
 
-`write_func` で `reaction.ts` の `add_reaction` と `remove_reaction`、または `edit.ts` の `edit_message` か `edit_own_message` を保存する際は、自動で送信先・操作・内容を照合します。`.js` と `.mjs` にも対応します。検証失敗時は以前のファイルを保持します。
+`write_func` で `reaction.ts` の `add_reaction` と `remove_reaction`、または `edit.ts` の `edit_message` か `edit_own_message` を保存する際は、自動で送信先・操作・内容を照合します。`.js` と `.mjs` にも対応します。検証失敗時は以前のファイルを保持します。学習対象に登録した関数は `npm run doctor -- ボット名` や `/growth doctor` で再検証できます。
 
 ### 自作関数から Discord REST API を呼ぶ
 

@@ -3,14 +3,18 @@ import { curiosityEnabled, growthObjectives } from './runner.js';
 import { localPlan, reviewedPatterns } from './local_plan.js';
 import { operations, proposalSchema, type Planner, type Proposal } from './skills.js';
 import { loadVocabulary } from './materials.js';
+import { checkDiscordSkills } from './discord_skills.js';
 import { goalInstructions, selectedInterest } from './strategy.js';
 
 export function createPlanner(env: NodeJS.ProcessEnv): Planner {
   const curious = curiosityEnabled(env);
   return async (events, skills) => {
     const vocabulary = loadVocabulary(env);
-    const preview = (proposal: Proposal | null) => {
+    const preview = async (proposal: Proposal | null) => {
       if (!proposal) return null;
+      if (proposal.steps.some(step => step === 'reaction' || step === 'edit')) {
+        await checkDiscordSkills(env, proposal.steps);
+      }
       // Pin customized descriptions so later workspace edits cannot change
       // the wording of a procedure that passed verification.
       const descriptions = proposal.steps.map(key => vocabulary.procedures[key]);
@@ -52,7 +56,11 @@ export function createPlanner(env: NodeJS.ProcessEnv): Planner {
       'triggers is an array of 1-4 literal topics (2-40 characters), one must match the original question.',
       'steps is an ordered array of up to five keys from vocabulary.procedures.',
     ].filter(Boolean).join('\n'), {
-      events: observations, vocabulary, interest: selectedInterest(env),
+      events: observations, vocabulary: {
+        ...vocabulary,
+        procedures: Object.fromEntries(Object.entries(vocabulary.procedures).filter(([key]) =>
+          !['reaction', 'edit', 'lurk'].includes(key) || Object.hasOwn(vocabulary.keywords, key))),
+      }, interest: selectedInterest(env),
       skills: skills.length ? skills.map(({ goal, triggers, steps }) => ({ goal, triggers, steps })) : undefined,
     }));
     if (!proposal) return null;
