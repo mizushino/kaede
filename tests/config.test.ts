@@ -51,6 +51,18 @@ test('unsupported settings cannot be silently dropped', () => {
   }
 });
 
+test('voice API uses a dedicated origin and never stores credentials in policy', () => {
+  const policy = (url: string) => validatePolicy({ VOICE_API_BASE_URL: url });
+  assert.equal(policy('http://192.168.1.2:8001/v1/').VOICE_API_BASE_URL, 'http://192.168.1.2:8001/v1');
+  assert.equal(policy('https://voice.example/v1').VOICE_API_BASE_URL, 'https://voice.example/v1');
+  for (const value of ['file:///v1', 'https://key@host/v1', 'http://host/v1?key=1',
+    'https://host/path/v1', 'https://host/v1#x', 'http://host:99999/v1', 'http://host', '']) {
+    assert.throws(() => policy(value), /VOICE_API_BASE_URL/);
+  }
+  assert.throws(() => validatePolicy({ VOICE_API_KEY: 'dummy' }), /Unsupported policy key/);
+  assert.throws(() => validatePolicy({ VOICE_API_VOICE: 'unsupported' }));
+});
+
 test('startup refuses missing settings and interrupted writes without affecting other bots', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'config-'));
   const env = process.env;

@@ -1,0 +1,344 @@
+openapi: 3.1.0
+info:
+  title: 日本語音声 API
+  version: 1.0.0
+  description: |
+    Qwen3-TTS 1.7B VoiceDesign を使うセルフホスト用 API。
+    合成は voice=custom のみ。リクエストごとに instruction で声を指定する。
+    サーバー URL はホストのルート。パスに /v1 を含める。
+    すべての応答に X-Request-Id と Cache-Control: no-store を付ける。
+    音声認識は ENABLE_ASR=true の場合のみ提供する。
+servers:
+  - url: https://voice.example
+    description: 運用環境のホストに置換
+  - url: http://127.0.0.1:8000
+    description: ローカル開発用
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      operationId: health
+      summary: プロセスの生存確認
+      security: []
+      responses:
+        '200':
+          description: 応答可能。モデル準備中も成功する。
+          headers:
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ok }
+        default: { $ref: '#/components/responses/Error' }
+  /readyz:
+    get:
+      operationId: ready
+      summary: 有効な全モデルの初回推論と準備の完了確認
+      responses:
+        '200':
+          description: 推論可能
+          headers:
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ready }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Retryable' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/models:
+    get:
+      operationId: listModels
+      summary: 有効なモデルの一覧
+      responses:
+        '200':
+          description: 音声合成モデルを必ず含む。認識モデルは有効時のみ含む。
+          headers:
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { type: string, const: list }
+                  data:
+                    type: array
+                    minItems: 1
+                    maxItems: 2
+                    uniqueItems: true
+                    items: { $ref: '#/components/schemas/Model' }
+                    contains:
+                      type: object
+                      properties:
+                        id: { const: qwen3-tts-1.7b-voicedesign }
+                      required: [id]
+                    maxContains: 1
+              example:
+                object: list
+                data:
+                  - id: qwen3-tts-1.7b-voicedesign
+                    object: model
+                    created: 1798761600
+                    owned_by: local
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Retryable' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/audio/speech:
+    post:
+      operationId: createSpeech
+      summary: 日本語を合成して指定形式の音声を返す
+      description: |
+        UTF-8 の JSON 本文は最大 16384 バイト。キーの重複、単独サロゲートは拒否。
+        待機を含めて 170 秒以内に処理する。v1 では音声の完成後に返す。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpeechRequest' }
+            examples:
+              conversation:
+                value:
+                  model: qwen3-tts-1.7b-voicedesign
+                  voice: custom
+                  instruction: 柔らかく明るい声で、友達に話しかけるように自然なテンポで話してください。
+                  input: こんにちは。今日は何をしましょうか？
+                  response_format: pcm
+              announcement:
+                value:
+                  model: qwen3-tts-1.7b-voicedesign
+                  voice: custom
+                  instruction: 落ち着いた低めの声。自然な日本語で、ゆっくり丁寧に案内してください。
+                  input: まもなく受付を開始します。
+                  response_format: wav
+      responses:
+        '200':
+          description: response_format に合わせた 24 kHz モノラル音声。合成元は最大 20 秒。
+          headers:
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            audio/mpeg:
+              schema: { type: string, format: binary, description: MP3（既定） }
+            audio/wav:
+              schema: { type: string, format: binary, description: RIFF/WAVE PCM16LE（形式コード 1、44 バイトヘッダー） }
+            audio/pcm:
+              schema:
+                type: string
+                format: binary
+                description: ヘッダーなし PCM16LE。2〜960000 バイトの偶数長。
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedType' }
+        '429': { $ref: '#/components/responses/Retryable' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Retryable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/audio/transcriptions:
+    post:
+      operationId: createTranscription
+      summary: 任意機能。日本語の WAV を認識する
+      x-optional: true
+      description: |
+        無効時は認証後に 404 endpoint_not_found を返す。
+        本文全体は最大 1048576 バイト。フィールドの重複は拒否。
+        待機を含めて 40 秒以内に処理する。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/TranscriptionRequest' }
+            encoding:
+              file: { contentType: audio/wav }
+      responses:
+        '200':
+          description: 無音時も 200 で text は空文字列
+          headers:
+            X-Request-Id: { $ref: '#/components/headers/RequestId' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text]
+                properties:
+                  text: { type: string }
+              example: { text: こんにちは }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedType' }
+        '429': { $ref: '#/components/responses/Retryable' }
+        '500': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Retryable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: サービス専用の API キー
+  headers:
+    RequestId:
+      required: true
+      description: サーバーが発行する要求 ID
+      schema: { type: string, minLength: 1 }
+    NoStore:
+      required: true
+      schema: { type: string, const: no-store }
+    RetryAfter:
+      required: true
+      description: 再試行までの秒数
+      schema: { type: integer, minimum: 1 }
+  schemas:
+    Model:
+      type: object
+      required: [id, object, created, owned_by]
+      properties:
+        id: { type: string, enum: [qwen3-tts-1.7b-voicedesign, haas-ja-v1.5] }
+        object: { type: string, const: model }
+        created: { type: integer, format: int64, minimum: 0, description: 登録日時の Unix 秒 }
+        owned_by: { type: string, const: local }
+    SpeechRequest:
+      type: object
+      additionalProperties: false
+      required: [model, voice, instruction, input]
+      properties:
+        model: { type: string, const: qwen3-tts-1.7b-voicedesign }
+        voice:
+          type: string
+          const: custom
+          description: custom のみ。サーバー側に固定話者や既定の声を持たない。
+        input:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '\S'
+          not: { pattern: '\u0000' }
+          description: 実際に読み上げる本文
+        instruction:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: '\S'
+          not: { pattern: '\u0000' }
+          description: 日本語の声質・話し方の指示。この値だけを VoiceDesign の instruct に渡す。読み上げ対象には含めない。
+        response_format: { type: string, enum: [mp3, wav, pcm], default: mp3 }
+        language: { type: string, const: ja, default: ja }
+        seed: { type: integer, minimum: 0, maximum: 2147483647, default: 42 }
+        speed: { type: number, const: 1, default: 1 }
+        stream_format: { type: string, const: audio, default: audio }
+    TranscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [model, file]
+      properties:
+        model: { type: string, const: haas-ja-v1.5 }
+        file:
+          type: string
+          format: binary
+          description: 16 kHz、モノラル、PCM16LE の RIFF/WAVE。1〜320000 サンプル。
+        language: { type: string, const: ja, default: ja }
+        response_format: { type: string, const: json, default: json }
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type, param, code]
+          properties:
+            message: { type: string, minLength: 1 }
+            type:
+              type: string
+              enum: [invalid_request_error, authentication_error, rate_limit_error, server_error]
+            param: { type: [string, 'null'] }
+            code:
+              type: string
+              enum: [invalid_request, audio_too_long, invalid_api_key, model_not_found, endpoint_not_found, method_not_allowed, payload_too_large, unsupported_media_type, queue_full, inference_error, not_ready, timeout]
+  responses:
+    BadRequest:
+      description: 入力値が不正（invalid_request または audio_too_long）
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+          example:
+            error: { message: 読み上げる本文を指定してください。, type: invalid_request_error, param: input, code: invalid_request }
+    Unauthorized:
+      description: キーの欠落または不一致（invalid_api_key）
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+        WWW-Authenticate:
+          required: true
+          schema: { type: string, const: Bearer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    NotFound:
+      description: 指定モデルまたは経路が未対応（model_not_found または endpoint_not_found）
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    TooLarge:
+      description: リクエストの本文が上限を超えた（payload_too_large）
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    UnsupportedType:
+      description: リクエストのメディア形式が未対応（unsupported_media_type）
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    Retryable:
+      description: 受付制限（429 queue_full）または準備中（503 not_ready）
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    Timeout:
+      description: 待ち時間または処理期限を超過（timeout）
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    Error:
+      description: 内部エラー（500 inference_error）など。405 は method_not_allowed。
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }

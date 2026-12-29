@@ -6,13 +6,15 @@ import { workspacePath, storageRoot } from './workspace_paths.js';
 
 export const botId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/;
 export const providers = ['copilot', 'claude', 'codex', 'antigravity', 'acp'] as const;
+export const apiVoice = z.enum(['custom', 'voice1', 'voice2']);
+export type ApiVoice = z.infer<typeof apiVoice>;
 
 export function growthEnabled(env = process.env) {
   return /^(1|true|yes|on|enabled)$/i.test(env.GROWTH_ENABLED?.trim() ?? '');
 }
 
 const secrets = new Set([
-  'DISCORD_BOT_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'GROWTH_API_KEY',
+  'DISCORD_BOT_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'GROWTH_API_KEY', 'VOICE_API_KEY',
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'COPILOT_PROVIDER_API_KEY',
   'CODEX_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'CODEX_CONFIG_JSON',
 ]);
@@ -21,7 +23,7 @@ export function isSecretKey(key: string) {
 }
 
 const policyKeys = new Set(`AGENT_MODEL AGENT_PROVIDER AGENT_REASONING_EFFORT BOT_ADMIN_IDS
-ENABLE_FUNCTION_TOOLS ENABLE_SCHEDULE_TOOLS MAX_RETRIES PERMISSION_AUTO_APPROVE RESPONSE_KEYWORDS
+ENABLE_FUNCTION_TOOLS ENABLE_SCHEDULE_TOOLS VOICE_ENABLED VOICE_API_BASE_URL VOICE_API_VOICE MAX_RETRIES PERMISSION_AUTO_APPROVE RESPONSE_KEYWORDS
 RESPONSE_MODE SESSION_SCOPE USER_RESPONSE_TIMEOUT_MS AUTO_COMPACT_THRESHOLD
 ACP_APPROVAL_MODE ACP_ARGS ACP_AUTH_ERROR_MATCH ACP_COMMAND ACP_CONTEXT_WINDOW ACP_DISPLAY_NAME
 ACP_ICON ACP_NAME ACP_PROMPT_HEADING ACP_STATE_SUBDIR
@@ -39,6 +41,15 @@ GROWTH_OUTPUT_USD_PER_MILLION GROWTH_PROJECTS_ENABLED GROWTH_PUSH GROWTH_REFLECT
 GROWTH_REPOSITORY GROWTH_RESEARCH_URL GROWTH_ROLLBACK_DROP_PERCENT GROWTH_ROLLBACK_MIN_SAMPLES
 GROWTH_SOURCE_ENABLED GROWTH_SOURCE_OBJECTIVE GROWTH_STALE_DAYS GROWTH_TIMEZONE GROWTH_TRAINING_ENABLED`.split(/\s+/));
 
+/** The speech service exposes /readyz at the origin and inference under /v1. */
+export function voiceApiBaseUrl(value: string): string {
+  if (/^https?:\/\/[^\s\\/?#@]+\/v1\/?$/i.test(value) && URL.canParse(value)) {
+    const url = new URL(value);
+    if (url.pathname === '/v1' || url.pathname === '/v1/') return url.origin + '/v1';
+  }
+  throw new Error('Invalid VOICE_API_BASE_URL');
+}
+
 export function validatePolicy(input: unknown): Record<string, string> {
   const data = z.record(z.string(), z.string()).parse(input);
   for (const [key, value] of Object.entries(data)) {
@@ -46,6 +57,9 @@ export function validatePolicy(input: unknown): Record<string, string> {
     if (value.includes('\0')) throw new Error('Invalid policy value: ' + key);
   }
   if (data.AGENT_PROVIDER) z.enum(providers).parse(data.AGENT_PROVIDER);
+  if (data.VOICE_ENABLED !== undefined) z.enum(['0', '1']).parse(data.VOICE_ENABLED);
+  if (data.VOICE_API_BASE_URL !== undefined) data.VOICE_API_BASE_URL = voiceApiBaseUrl(data.VOICE_API_BASE_URL);
+  if (data.VOICE_API_VOICE !== undefined) apiVoice.parse(data.VOICE_API_VOICE);
   if (data.RESPONSE_MODE) z.enum(['mention', 'keyword', 'all', 'off']).parse(data.RESPONSE_MODE);
   if (data.SESSION_SCOPE) z.enum(['channel', 'server']).parse(data.SESSION_SCOPE);
   if (data.COPILOT_TURN_TIMEOUT_MS !== undefined) copilotTurnTimeout(data);

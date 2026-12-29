@@ -7,6 +7,8 @@
   "scripts": {
     "start": "node --import tsx src/index.ts",
     "test": "node --import tsx --test tests/*.test.ts",
+    "voice:setup": "bash voice/setup.sh",
+    "voice:check": "node --import tsx voice/check.ts",
     "growth": "node --import tsx src/growth-cli.ts",
     "mcp": "node --import tsx src/mcp/server.ts",
     "init": "node --import tsx src/cli/index.ts init",

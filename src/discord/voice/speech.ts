@@ -1,8 +1,12 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
+import { apiVoice, voiceApiBaseUrl } from '../../core/config.js';
+import { RemoteTTS } from './remote_tts.js';
 
 export interface Speech {
+  readonly remoteTts?: boolean;
   ready(signal: AbortSignal): Promise<void>;
   transcribe(pcm: Buffer, signal: AbortSignal): Promise<string>;
   synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
@@ -25,6 +29,30 @@ export function launchSpeech(root = process.cwd(), asrOnly = false) {
 
 export function createLocalSpeech(root: string, asrOnly: boolean) {
   return new LocalSpeech(() => launchSpeech(root, asrOnly));
+}
+
+// In remote mode only the spoken reply and its voice settings leave the
+// speech subsystem. User audio always goes to the local recognition worker.
+export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = process.cwd()): Speech {
+  if (!env.VOICE_API_BASE_URL) return createLocalSpeech(root, false);
+  const base = voiceApiBaseUrl(env.VOICE_API_BASE_URL);
+  const asr = createLocalSpeech(root, true);
+  const voice = apiVoice.parse(env.VOICE_API_VOICE ?? 'custom');
+  const tts = new RemoteTTS(base, env.VOICE_API_KEY, voice === 'custom'
+    ? { voice, instruction: readFileSync(path.join(root, 'voice/description.txt'), 'utf8').trim() }
+    : { voice });
+  return {
+    remoteTts: true,
+    async ready(signal) {
+      await Promise.all([asr.ready(signal), tts.ready(signal)]);
+    },
+    transcribe: (pcm, signal) => asr.transcribe(pcm, signal),
+    synthesize: (text, signal) => tts.synthesize(text, signal),
+    close() {
+      tts.close();
+      asr.close();
+    },
+  };
 }
 
 // One warm worker per bot. Serialize calls from different guilds so
