@@ -24,7 +24,7 @@ export class FunctionLoader {
           reserved.add(name);
           tools.push(defineTool(name, {
             description, parameters,
-            handler: args => this.service.run(file, name, args as Record<string, unknown>, this.current?.()?.functionResult),
+            handler: args => this.service.run(file, name, args as Record<string, unknown>, this.current?.()),
           }));
         }
       } catch {
@@ -42,7 +42,7 @@ export class FunctionLoader {
         description: tool.description,
         parameters: tool.inputSchema,
         handler: async args => {
-          try { return await this.service.invoke(tool.name, args, this.current?.()?.functionResult); }
+          try { return await this.service.invoke(tool.name, args, this.current?.()); }
           catch (error) { return { error: error instanceof Error ? error.message : 'Function operation failed' }; }
         },
       }));

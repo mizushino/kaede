@@ -5,7 +5,8 @@ import path from 'node:path';
 import { z } from 'zod';
 import { describeFunction, MAX_FUNCTION_BYTES, runIsolatedFunction } from '../security/function_runner.js';
 import { growthEnabled } from './config.js';
-import type { FunctionResult } from './messages.js';
+import type { ActiveRequest } from './queue_state.js';
+import { changeReaction } from './reactions.js';
 import { areFunctionManagementToolsEnabled } from './tool_features.js';
 import { storageRoot, workspacePath } from './workspace_paths.js';
 
@@ -101,7 +102,7 @@ export class FunctionService {
     return describeFunction(await this.read(filename), filename.endsWith('.ts'));
   }
 
-  async run(filename: string, tool: string, args: Record<string, unknown> = {}, record?: FunctionResult): Promise<unknown> {
+  async run(filename: string, tool: string, args: Record<string, unknown> = {}, request?: ActiveRequest): Promise<unknown> {
     const source = await this.read(filename);
     let fingerprint: string | undefined;
     if (growthEnabled()) {
@@ -110,15 +111,17 @@ export class FunctionService {
     }
     let failed = true;
     try {
-      const result = await runIsolatedFunction({ source, typescript: filename.endsWith('.ts'), tool, args });
+      // Only the selected source and arguments cross the process boundary.
+      const result = await runIsolatedFunction({ source, typescript: filename.endsWith('.ts'), tool, args },
+        undefined, (action, target) => changeReaction(request, action, target));
       failed = false;
       return result;
     } finally {
-      if (fingerprint) record?.(fingerprint, failed);
+      if (fingerprint) request?.functionResult?.(fingerprint, failed);
     }
   }
 
-  async invoke(operation: string, args: unknown, record?: FunctionResult): Promise<unknown> {
+  async invoke(operation: string, args: unknown, request?: ActiveRequest): Promise<unknown> {
     switch (operation) {
       case 'list_funcs': return { functions: await this.list() };
       case 'read_func': return { content: await this.read(fileName.parse(args).filename) };
@@ -130,8 +133,8 @@ export class FunctionService {
         await this.delete(fileName.parse(args).filename);
         return { success: true };
       case 'run_func': {
-        const request = invokeArgs.parse(args);
-        return this.run(request.filename, request.tool, request.args, record);
+        const { filename, tool, args: input } = invokeArgs.parse(args);
+        return this.run(filename, tool, input, request);
       }
       default: throw new Error('Unknown function operation');
     }

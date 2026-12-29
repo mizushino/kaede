@@ -19,6 +19,7 @@ interface LocalTool {
   name: string;
   description: string;
   parameters: unknown;
+  discord?: 'add_reaction' | 'remove_reaction';
   handler: (args: unknown) => unknown;
 }
 
@@ -28,24 +29,26 @@ async function execute() {
   const tools: LocalTool[] = mod.createTools(Object.freeze({}));
   if (!Array.isArray(tools) || tools.length > 64) throw new Error('Invalid function definition');
   if (tool === undefined) {
-    return tools.map(({ name, description, parameters, handler }) => {
+    const result = tools.map(({ name, description, parameters, handler }) => {
       if (typeof handler !== 'function') throw new Error('Missing tool handler');
       return {
         name, description,
         parameters: parameters instanceof z.ZodType ? z.toJSONSchema(parameters, { io: 'input' }) : parameters,
       };
     });
+    return { result };
   }
   const selected = tools.find(item => item.name === tool);
   if (!selected) throw new Error('Unknown function tool');
-  return selected.handler(args);
+  const result = await selected.handler(args);
+  // Keep the opt-in separate from ordinary handler output (e.g. third-party JSON).
+  return { result: result ?? null, discord: selected.discord };
 }
 
 // Reserve stdout for one bounded JSON reply. Do not forward function logs.
 console.log = console.info = console.debug = console.error;
 try {
-  const result = await execute();
-  process.stdout.write(JSON.stringify({ result: result ?? null }));
+  process.stdout.write(JSON.stringify(await execute()));
 } catch {
   process.exitCode = 1;
 }

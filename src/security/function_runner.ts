@@ -28,7 +28,8 @@ interface FunctionRequest {
 
 // Nested Landlock is necessary even when the bot is already confined. The
 // outer policy intentionally lets the bot access its credentials and state.
-export async function runIsolatedFunction(request: FunctionRequest, timeoutMs = 10_000): Promise<unknown> {
+export async function runIsolatedFunction(request: FunctionRequest, timeoutMs = 10_000,
+  onDiscord?: (action: unknown, args: unknown) => Promise<unknown>): Promise<unknown> {
   if (process.platform !== 'linux') throw new Error('Function execution requires Linux with Landlock');
   const input = JSON.stringify(request);
   if (Buffer.byteLength(input) > MAX_FUNCTION_BYTES * 2) throw new Error('Function request too large');
@@ -50,13 +51,16 @@ export async function runIsolatedFunction(request: FunctionRequest, timeoutMs = 
     child.stdin?.on('error', () => child.kill('SIGKILL'));
     child.stdin?.end(input);
   });
+  let reply: { result: unknown; discord?: unknown };
   try {
-    const reply = JSON.parse(stdout);
+    reply = JSON.parse(stdout);
     if (!Object.hasOwn(reply, 'result')) throw new Error();
-    return reply.result;
   } catch {
     throw new Error('Invalid function reply');
   }
+  if (!Object.hasOwn(reply, 'discord')) return reply.result;
+  if (!request.tool || !onDiscord) throw new Error('Discord operation unavailable');
+  return onDiscord(reply.discord, reply.result);
 }
 
 export async function describeFunction(source: string, typescript: boolean): Promise<FunctionDescriptor[]> {

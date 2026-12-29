@@ -171,10 +171,11 @@ test('function results are scoped to a recorded turn and never contain arguments
   t.after(async () => { process.env = previous; await rm(config, { recursive: true, force: true }); });
   const calls: unknown[][] = [];
   const result = (...values: [string, boolean]) => { calls.push(values); };
-  const loader = new FunctionLoader(functions.functionsDir, () => ({ functionResult: result } as import('../src/core/queue_state.js').ActiveRequest));
+  const request = { functionResult: result } as import('../src/core/queue_state.js').ActiveRequest;
+  const loader = new FunctionLoader(functions.functionsDir, () => request);
   const [tool] = await loader.loadTools({});
   await tool.handler!({ input: 'private-invocation' }, {} as never);
-  await assert.rejects(functions.invoke('run_func', { filename, tool: 'missing' }, result));
+  await assert.rejects(functions.invoke('run_func', { filename, tool: 'missing' }, request));
   assert.match(String(calls[0][0]), /^[a-f0-9]{64}$/);
   assert.deepEqual(calls, [[calls[0][0], false], [calls[0][0], true]]);
 });

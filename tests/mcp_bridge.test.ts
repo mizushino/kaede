@@ -65,6 +65,7 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
   await client.connect(new StdioClientTransport({ ...launch, cwd: workspace }));
   const names = (await client.listTools()).tools.map(tool => tool.name);
   assert.ok(names.includes('get_channels') && names.includes('add_schedule'));
+  assert.ok(!names.includes('add_reaction') && !names.includes('remove_reaction'));
   assert.ok(!names.includes('run_func'));
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const result = await client.callTool({ name, arguments: args });

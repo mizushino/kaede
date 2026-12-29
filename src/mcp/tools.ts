@@ -40,7 +40,7 @@ export function createTools(discord: Client, scheduler: Scheduler | undefined, f
       case 'list_schedules': return text({ schedules: schedules().list() });
       case 'remove_schedule':
         return text(schedules().remove(ScheduleIdSchema.parse(args).id) ? { success: true } : { error: 'Schedule not found' });
-      default: return text(await functions.invoke(name, args, request?.functionResult));
+      default: return text(await functions.invoke(name, args, request));
     }
   };
 }
