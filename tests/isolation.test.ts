@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createPermissionHandler } from '../src/core/permissions.js';
 import { storageRoot, workspacePath } from '../src/core/workspace_paths.js';
+import { checkInSandbox } from '../src/growth/verification.js';
 
 function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-policy-'));
@@ -70,6 +71,49 @@ test('Linux launch policy is inherited by subprocesses and protects files outsid
   assert.equal(fs.readFileSync(path.join(core, 'file'), 'utf8'), 'original');
 });
 
+test('growth tests can only read their snapshot and cannot write, spawn or open a socket', {
+  skip: process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch),
+}, async t => {
+  const { dir, workspace, core } = fixture(t);
+  // Module discovery must stop before reaching an inaccessible package above the test copy.
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
+  const env = process.env;
+  process.env = { ...env, GROWTH_TEST_SENTINEL: 'private' };
+  t.after(() => { process.env = env; });
+  fs.mkdirSync(path.join(workspace, 'tests'));
+  fs.writeFileSync(path.join(workspace, 'input.txt'), 'fixture');
+  const probe = 'tests/probe.test.ts';
+  fs.writeFileSync(path.join(workspace, probe), `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import { execFileSync } from 'node:child_process';
+    import { createConnection } from 'node:net';
+    const denied = (error: NodeJS.ErrnoException) =>
+      ['ERR_ACCESS_DENIED', 'EPERM', 'EACCES'].includes(error.code ?? '');
+    assert.equal(process.env.GROWTH_TEST_SENTINEL, undefined);
+    assert.equal(fs.readFileSync('input.txt', 'utf8'), 'fixture');
+    assert.throws(() => fs.readFileSync(${JSON.stringify(path.join(core, 'file'))}), denied);
+    assert.throws(() => fs.writeFileSync('input.txt', 'changed'), denied);
+    assert.throws(() => execFileSync('/usr/bin/true'), denied);
+    await assert.rejects(new Promise<void>((resolve, reject) => {
+      const socket = createConnection({ host: '127.0.0.1', port: 0 });
+      socket.once('error', reject);
+      socket.once('connect', () => { socket.destroy(); resolve(); });
+    }), denied);
+  `);
+  assert.equal(await checkInSandbox(workspace, probe), true);
+  assert.equal(fs.readFileSync(path.join(workspace, 'input.txt'), 'utf8'), 'fixture');
+  assert.ok(!fs.existsSync(path.join(workspace, 'package.json')));
+  fs.writeFileSync(path.join(workspace, 'package.json'), '{"type":"module"}');
+  fs.writeFileSync(path.join(workspace, probe), "throw new Error('expected test failure');");
+  assert.equal(await checkInSandbox(workspace), false);
+  assert.equal(fs.readFileSync(path.join(workspace, 'package.json'), 'utf8'), '{"type":"module"}');
+  fs.writeFileSync(path.join(workspace, probe), 'process.exit(1);');
+  await assert.rejects(checkInSandbox(workspace, probe), /verification unavailable/);
+  await assert.rejects(checkInSandbox(workspace, '../core/file'), /verification unavailable/);
+  await assert.rejects(checkInSandbox(workspace, probe, 1), /verification unavailable/);
+});
+
 test('restricted CLI trains through the local provider and shares the daily experiment limit with a new process', {
   skip: process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch),
 }, t => {
@@ -94,5 +138,11 @@ test('restricted CLI trains through the local provider and shares the daily expe
   assert.match(cli('train'), /採用見送り/);
   assert.match(cli('train'), /本日は実施済み/);
   assert.match(cli('progress'), /会話の確認テスト/);
-  assert.match(cli('doctor'), /本日残り 実験 0件/);
+  const settings = path.join(state, 'policy.json');
+  const policy = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  fs.writeFileSync(settings, JSON.stringify({ ...policy, GROWTH_SOURCE_ENABLED: '1' }));
+  const report = cli('doctor');
+  assert.match(report, /本日残り 実験 0件/);
+  assert.match(report, /✅ 自己改修の隔離テスト環境/);
+  assert.doesNotMatch(report, /Docker/);
 });

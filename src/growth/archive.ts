@@ -4,7 +4,7 @@ import { control, retry } from './control.js';
 import { digest, recordAction, previouslyFailed, remember } from './strategy.js';
 import { archiveDir, type audit } from './maintenance.js';
 import { validatePath, writeFile, buildTree, type Snapshot } from './snapshot.js';
-import { checkInContainer } from './verification.js';
+import { checkInSandbox } from './verification.js';
 import type { Options } from './proposal.js';
 
 export async function archiveProposal(dir: string, main: string, current: Snapshot,
@@ -38,7 +38,7 @@ export async function archiveProposal(dir: string, main: string, current: Snapsh
     if (previouslyFailed(base, fingerprint)) throw new Error('Archive previously reverted');
     recordAction(fingerprint, 'archive');
     if (Object.keys(sources).length !== modes.size) throw new Error('Incomplete test snapshot');
-    const check = options.check ?? checkInContainer;
+    const check = options.check ?? checkInSandbox;
     const work = await fs.mkdtemp(path.join(dir, '.git', 'growth-maintenance-'));
     try {
       const candidate = path.join(work, 'candidate');

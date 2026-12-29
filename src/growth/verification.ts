@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { BudgetExceeded, control, retry, timeout } from './control.js';
+import { control, retry, timeout } from './control.js';
 import { loadGrowthPreferences, validateGrowthEdit } from './materials.js';
 import { reviewProposal } from './review.js';
 import { archiveDir } from './maintenance.js';
@@ -12,6 +13,10 @@ import { validatePath, secrets, writeFile, type Snapshot } from './snapshot.js';
 import type { Edit, Options } from './proposal.js';
 
 const run = promisify(execFile);
+const guard = fileURLToPath(new URL('../../scripts/restrict-writes.py', import.meta.url));
+class VerificationUnavailable extends Error {
+  constructor() { super('Isolated verification unavailable'); }
+}
 const code = /\.[cm]?[jt]s$/i;
 export type Candidate = { edit: Edit; content: string; fingerprint: string; size: number; ms: number };
 
@@ -21,21 +26,45 @@ function trialId(fingerprint: string, test?: string) {
   return test ? digest(JSON.stringify([fingerprint, test])) : fingerprint;
 }
 
-export async function checkInContainer(dir: string, regression?: string): Promise<boolean> {
-  if (dir.includes(':')) throw new Error('Invalid mount path');
-  const command = regression ? ['node', '--test', regression] : ['node', '--test'];
-  try {
-    await run('docker', ['run', '--rm', '--pull=never', '--network=none', '--read-only', '--cap-drop=ALL',
-      '--security-opt=no-new-privileges', '--user=65534:65534', '--memory=1g', '--cpus=2', '--pids-limit=128',
-      '--tmpfs=/tmp:rw,size=128m', '--env=HOME=/tmp', '--workdir=/app', '--volume', dir + ':/app:ro',
-      'node:24-bookworm', 'timeout', String(Math.ceil(timeout(120_000)/1000)), ...command], { timeout: timeout(140_000), signal: control()?.guard?.signal });
-    return true;
-  } catch (err) {
-    if (err instanceof BudgetExceeded) throw err;
-    // Only a test exit code qualifies as a failing regression test.
-    if ((err as { code?: number }).code === 1) return false;
-    throw new Error('Docker verification unavailable');
+// Run only in a disposable snapshot. Keep Node's child-process permission off
+// even when running the whole suite, and never forward test output to the bot.
+export async function checkInSandbox(dir: string, regression?: string, limitMs = 120_000): Promise<boolean> {
+  if (process.platform !== 'linux' || (regression !== undefined && !/^tests\/[\w-][\w.-]*\.[cm]?[jt]s$/.test(regression))) {
+    throw new VerificationUnavailable();
   }
+  const deadline = timeout(limitMs);
+  const signal = control()?.guard?.signal;
+  // Stop Node's module lookup at the snapshot boundary. Without this it
+  // attempts to read the host application's package.json above the workspace.
+  const manifest = path.join(dir, 'package.json');
+  const created = await fs.writeFile(manifest, '{}', { flag: 'wx' }).then(() => true, error => {
+    if (error.code === 'EEXIST') return false;
+    throw new VerificationUnavailable();
+  });
+  let report: string;
+  try {
+    const { stdout } = await run('/usr/bin/python3', [
+      '-I', '-S', '-B', guard, JSON.stringify({ growthTest: true }), process.execPath,
+      '--permission', '--allow-fs-read=.', '--no-addons', '--disable-sigusr1',
+      '--openssl-config=/dev/null', '--disable-wasm-trap-handler', '--max-old-space-size=256',
+      '--v8-pool-size=2', '--test', '--test-isolation=none', '--test-reporter=tap',
+      ...(regression ? [regression] : []),
+    ], { cwd: dir, env: {}, timeout: deadline, signal, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 });
+    report = stdout;
+  } catch (err) {
+    control()?.remaining();
+    // Guard and Node startup errors can also exit with code 1. Only accept
+    // a failure reported by the test runner as evidence of a regression.
+    const failure = err as { code?: number; stdout?: string };
+    if (failure.code === 1 && /^# fail [1-9]\d*$/m.test(failure.stdout ?? '')) return false;
+    throw new VerificationUnavailable();
+  } finally {
+    if (created) await fs.unlink(manifest);
+  }
+  if (!/^# fail 0$/m.test(report) || (regression && !/^# tests [1-9]\d*$/m.test(report))) {
+    throw new VerificationUnavailable();
+  }
+  return true;
 }
 
 async function prepare(dir: string, snapshot: Snapshot, edit: Edit) {
@@ -64,7 +93,7 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
   const task = options.task ?? 'owner';
   // This ranks passing candidates only. Eligibility and owner checks are independent.
   const evaluation = env.GROWTH_EVALUATION?.trim() || loadGrowthPreferences(env)?.evaluation;
-  const check = options.check ?? checkInContainer;
+  const check = options.check ?? checkInSandbox;
   const prepared: Candidate[] = [];
   const seen = new Set<string>();
   let failure: unknown = new Error('No new candidate');
@@ -172,7 +201,7 @@ export async function compete(dir: string, snapshot: Snapshot, edits: Edit[], op
       if (valid) results.push(c);
     }
   } catch (err) {
-    if (!(err instanceof BudgetExceeded) && (err as Error).message === 'Docker verification unavailable') {
+    if (err instanceof VerificationUnavailable) {
       remember(base, '', task, 'unavailable');
     }
     throw err;

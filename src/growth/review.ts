@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { control } from './control.js';
 import { workspace, git } from './workspace.js';
 
-// A conservative screen before a proposal or its tests can enter a container.
+// A conservative screen before running a proposal or its tests in isolation.
 // Passing this screen alone never grants permission to deploy.
 const sensitiveOperation = /\b(?:eval|require|fetch|WebSocket|XMLHttpRequest|Worker|Deno|Bun|process|globalThis|constructor|__proto__|child_process|worker_threads|execSync|spawnSync|execFile|execFileSync|import\s*\()\b|\b(?:node:)?(?:fs|net|tls|dgram|https?|dns|vm|cluster|module|inspector)(?:\/promises)?['"]|https?:\/\/|\\(?:u|x)[\da-f{]/i;
 const protectedFiles = /(?:^|\/)(?:\.git[^/]*|\.vscode|\.idea|\.claude|\.codex|\.cursor|\.mcp\.json|\.npmrc|\.yarnrc.*|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|tsconfig.*\.json|Dockerfile.*|Makefile|(?:security|safety|permissions|owner|policy|rules)(?:\..*)?)$/i;

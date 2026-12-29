@@ -2,20 +2,17 @@ import { botPaths } from '../core/config.js';
 import { validateGrowthMaterials } from './materials.js';
 import { checkDiscordSkills } from './discord_skills.js';
 import { acceptanceRules } from './review.js';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { checkInSandbox } from './verification.js';
 import { mkdir, statfs, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { validate } from 'node-cron';
-import { Control, control, operationSignal, pricing } from './control.js';
+import { Control, control, pricing } from './control.js';
 import { isPaused } from './stop.js';
 import { loadGrowthConfig } from './runner.js';
 import { archiveDir } from './maintenance.js';
-import { snapshot } from './snapshot.js';
+import { snapshot, writeFile } from './snapshot.js';
 import { git, workspace } from './workspace.js';
 import { storageRoot } from '../core/workspace_paths.js';
-
-const execute = promisify(execFile);
 
 // Match the proposal base and filtering. Only counts may reach Discord or the CLI.
 export async function workspaceSummary(env: NodeJS.ProcessEnv, detailed = true) {
@@ -90,8 +87,22 @@ export async function diagnosis(env: NodeJS.ProcessEnv) {
       await writable(path.join(dir, '.git'));
       return summary;
     });
-    await inspect('Dockerと検証用イメージ', async () => {
-      await execute('docker', ['image', 'inspect', 'node:24-bookworm', '--format', '{{.Id}}'], { timeout: 5000, signal: operationSignal(5000) });
+    await inspect('自己改修の隔離テスト環境', async () => {
+      // Exercise the real launcher with a fixed fixture, never a live workspace file.
+      const dir = await mkdtemp(path.join(storageRoot(botPaths(env).config, true), '.growth-test-'));
+      try {
+        const file = 'tests/probe.test.ts';
+        await writeFile(dir, file, [
+          "import assert from 'node:assert/strict';",
+          "const canWrite: boolean = process.permission.has('fs.write');",
+          "assert.equal(canWrite, false);",
+          "assert.equal(process.permission.has('child'), false);",
+        ].join('\n'));
+        if (!await checkInSandbox(dir, file, 5000)) throw new Error();
+        return 'Node.js ' + process.versions.node + ' / Landlock / seccomp';
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     });
   }
   return rows.join('\n');

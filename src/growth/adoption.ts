@@ -4,7 +4,7 @@ import { control, retry } from './control.js';
 import { acceptance, adopt } from './review.js';
 import { remember } from './strategy.js';
 import { validatePath, writeFile, type Snapshot } from './snapshot.js';
-import { checkInContainer, type Candidate } from './verification.js';
+import { checkInSandbox, type Candidate } from './verification.js';
 import type { Options } from './proposal.js';
 
 // Choose only among candidates that already passed the shared regression suite.
@@ -25,7 +25,7 @@ export async function selectCandidate(env: NodeJS.ProcessEnv, dir: string, curre
       if (rule.kind === 'function') {
         const work = await fs.mkdtemp(path.join(dir, '.git', 'growth-owner-'));
         try {
-          const check = options.check ?? checkInContainer;
+          const check = options.check ?? checkInSandbox;
           const harness = 'tests/acceptance.test.ts';
           const before = path.join(work, 'before');
           const after = path.join(work, 'after');
@@ -42,7 +42,7 @@ export async function selectCandidate(env: NodeJS.ProcessEnv, dir: string, curre
         }
       }
       winner = candidate;
-      // Read back the actual checkout. Never execute deployed code on the host.
+      // Read back the actual checkout. Run tests only on an isolated copy.
       smoke = async () => {
         await validatePath(dir, selected);
         const live = await fs.readFile(path.join(dir,selected), 'utf8');
@@ -54,7 +54,7 @@ export async function selectCandidate(env: NodeJS.ProcessEnv, dir: string, curre
           const test = 'tests/acceptance.test.ts';
           await writeFile(app, selected, live);
           await writeFile(app, test, rule.harness);
-          const check = options.check ?? checkInContainer;
+          const check = options.check ?? checkInSandbox;
           return await retry(() => check(app, test));
         } finally { await fs.rm(work,{ recursive: true, force: true }); }
       };

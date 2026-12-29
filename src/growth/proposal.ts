@@ -59,7 +59,7 @@ function requestEdits(env: NodeJS.ProcessEnv, sources: Record<string, string>, m
     documents ? 'Limit changes to documentation or procedure descriptions: {file, find, replace, action:"docs"}.' :
       'Use {file, find, replace, test?, action}. Classify action with one of ' +
         Object.keys(actions).filter(a => a !== 'archive').join(', '),
-    !documents && 'JS/TS requires a node --test regression in tests/ that fails before and passes after, Node 24 without dependencies. All proposals face the same combined tests.',
+    !documents && 'JS/TS requires a node --test regression in tests/ that fails before and passes after, Node 24+ without dependencies. All proposals face the same combined tests.',
     numeric && "For numeric functions, use only these test lines with actual names, paths and numbers: import assert from 'node:assert/strict';\nimport { sum } from '../functions/counter.ts';\nassert.equal(sum(2, 3), 5);",
   ].filter(Boolean).join('\n'), {
     sources: files, metrics: Object.values(metrics).some(Boolean) ? metrics : undefined,

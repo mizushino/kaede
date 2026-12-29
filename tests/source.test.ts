@@ -15,9 +15,10 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { initWorkspace, activeRevision } from '../src/growth/workspace.js';
 import { evolveSource, runWorkspaceCycle } from '../src/growth/source.js';
-import { compete } from '../src/growth/verification.js';
+import { checkInSandbox, compete } from '../src/growth/verification.js';
 import { usedFunction } from '../src/growth/maintenance.js';
 
+const linux = { skip: process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch) };
 const metrics = { requests: 6, corrections: 2, down: 1, failures: 1 };
 const file = 'functions/counter.ts';
 const edit = {
@@ -49,24 +50,17 @@ async function fixture(t: TestContext) {
   return { env, root, dir, head: () => git(dir, 'rev-parse', 'growth/child') };
 }
 
-test('child reproduces a real bug, commits only the tested pair and reverts without changing parent', async t => {
+test('child reproduces a real bug, commits only the tested pair and reverts without changing parent', linux, async t => {
   const { env, root, dir, head } = await fixture(t);
   const original = git(dir, 'rev-parse', 'main');
   const parent = git(root, 'rev-parse', 'HEAD');
   assert.notEqual(parent, original);
   const checks: boolean[] = [];
-  // Only this hardcoded fixture is executed locally. Real model output always uses Docker.
   const check = async (cwd: string, regression?: string) => {
     assert.equal(await fs.stat(path.join(cwd, '.env')).catch(() => null), null);
-    const files = regression ? [regression] : (await fs.readdir(path.join(cwd, 'tests')).catch(() => [])).map(f => 'tests/' + f);
-    try {
-      for (const f of files) execFileSync(process.execPath, ['--experimental-strip-types', f], { cwd, stdio: 'pipe' });
-      checks.push(true);
-      return true;
-    } catch {
-      checks.push(false);
-      return false;
-    }
+    const passed = await checkInSandbox(cwd, regression);
+    checks.push(passed);
+    return passed;
   };
   await evolveSource(env, metrics, { plan: async sources => {
     assert.deepEqual(Object.keys(sources), [file]);
@@ -502,7 +496,7 @@ test('no proposal can land when paused during model planning', async t => {
   assert.equal(head(), prior);
 });
 
-test('automatic adoption requires independent checks and preserves dirty work', async t => {
+test('automatic adoption requires independent checks and preserves dirty work', linux, async t => {
   const { env, dir, head } = await fixture(t);
   const policy = {
     ...env, GROWTH_AUTO_APPLY: '1',
@@ -512,13 +506,9 @@ test('automatic adoption requires independent checks and preserves dirty work', 
   };
   git(dir, 'restore', '--staged', '--worktree', file);
   let ownerChecks = 0;
-  const check = async (cwd: string, test?: string) => {
-    if (!test) return true;
-    if (test.includes('acceptance')) ownerChecks++;
-    try {
-      execFileSync(process.execPath, [test], { cwd, stdio: 'pipe' });
-      return true;
-    } catch { return false; }
+  const check = (cwd: string, test?: string) => {
+    if (test?.includes('acceptance')) ownerChecks++;
+    return checkInSandbox(cwd, test);
   };
   const result = await withControl(policy, () => evolveSource(policy, metrics, { plan: async () => edit, check }));
   assert.equal(ownerChecks, 3);
@@ -550,7 +540,7 @@ test('an owner check failure or dirty worktree keeps adoption on the review bran
   }
 });
 
-test('an overfitted smaller patch cannot displace a second solution passing independent cases', async t => {
+test('an overfitted smaller patch cannot displace a second solution passing independent cases', linux, async t => {
   const { env, dir, head } = await fixture(t);
   git(dir, 'restore', '--staged', '--worktree', file);
   const policy = {
@@ -559,13 +549,8 @@ test('an overfitted smaller patch cannot displace a second solution passing inde
       { args: [2, 4], expected: 6 }, { args: [0, 3], expected: 3 }, { args: [10, -1], expected: 9 },
     ] } }),
   };
-  const check = async (cwd: string, test?: string) => {
-    if (!test) return true;
-    try { execFileSync(process.execPath, [test], { cwd, stdio: 'pipe' }); return true; }
-    catch { return false; }
-  };
   const result = await withControl(policy, () => evolveSource(policy, metrics, {
-    plan: async () => [{ ...edit, replace: 'return 5' }, edit], check,
+    plan: async () => [{ ...edit, replace: 'return 5' }, edit],
   }));
   assert.match(result, /案2を選択/);
   assert.equal(activeRevision(env), head());
@@ -666,7 +651,7 @@ test('a project researches committed references, proposes a change and waits for
   assert.match((await read()).conclusion,/不足/);
 });
 
-test('a proposed tool must pass a separate createTools contract, even when its own example passes',async t=>{
+test('a proposed tool must pass a separate createTools contract, even when its own example passes', linux, async t=>{
   const {env,dir,head}=await fixture(t);
   const before=head();
   const plan=async()=>({
@@ -675,10 +660,9 @@ test('a proposed tool must pass a separate createTools contract, even when its o
     test:"import { createTools } from '../functions/label.ts'; await createTools()[0].handler({});",
   });
   let contracts=0;
-  const check=async (cwd:string,test?:string)=>{
-    if(!test) return true;
-    if(test.startsWith('tests/tool-')) contracts++;
-    try {execFileSync(process.execPath,[test],{cwd,stdio:'pipe'});return true;} catch {return false;}
+  const check = (cwd: string, test?: string) => {
+    if (test?.startsWith('tests/tool-')) contracts++;
+    return checkInSandbox(cwd, test);
   };
   await assert.rejects(withControl(env,()=>evolveSource(env,metrics,{plan,check,
     project:{brief:'tool',tool:true,finish:()=>assert.fail()}})),/Candidate failed/);

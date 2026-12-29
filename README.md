@@ -224,7 +224,7 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 | `/growth progress` | `npm run growth -- progress` | 4 週間の計画、未解決の課題、自己改修レビュー、実験、集計日記を確認 |
 | `/growth monthly [month]` | `npm run growth -- monthly` | 会話、評価、トークン、推定費用の月間集計を表示 |
 | `/growth dashboard [month]` | `npm run --silent growth -- dashboard > growth.html` | 日別の集計をオフライン用 HTML で取得 |
-| `/growth doctor` | `npm run growth -- doctor` | 設定、空き容量、DB、実験・コミットの残り枠、必要に応じて Git と Docker を診断 |
+| `/growth doctor` | `npm run growth -- doctor` | 設定、空き容量、DB、実験・コミットの残り枠を診断。自己改修が有効なら Git と隔離テスト環境も確認 |
 | `/growth pause` | `npm run growth -- pause` | 振り返りや実験を停止し、進行中の推論結果を破棄 |
 | `/growth resume` | `npm run growth -- resume` | 再開し、次回の処理で未処理分を再試行 |
 
@@ -617,9 +617,11 @@ git -C workspace/sakura merge --ff-only growth/sakura
 ### 3. 検証と比較の条件を決める
 
 - シンボリックリンク、別リポジトリ、Git 管理領域、認証ファイル、GitHub Actions のワークフローなどは対象外です。AI に渡すテキストは 1 ファイル 96,000 バイト、合計 384,000 バイトまでです。
-- Git の差分と JSON の構文を検査します。JS・TS は追加した回帰テストで変更前に問題が再現し、変更後に解決することと、前後のテスト一式の成功を確認します。検証には Docker とローカルの `node:24-bookworm` イメージが必要です。コンテナはネットワークを無効にし、検査用ファイルだけを読み取り専用で渡します。依存関係の追加インストールは行いません。
+- Git の差分と JSON の構文を検査します。JS・TS は追加した回帰テストで変更前に問題が再現し、変更後に解決することと、前後のテスト一式の成功を確認します。
+- Docker は不要です。テストにはボットと同じ Node.js（24 以上）、Linux の [Landlock](https://docs.kernel.org/userspace-api/landlock.html) と [seccomp](https://man7.org/linux/man-pages/man3/seccomp_rule_add.3.html)（`libseccomp.so.2`）を使います。`/growth doctor` で「自己改修の隔離テスト環境」にチェックが付くことを確認できます。
+- 検査用のコピーを読み取り専用にし、ボットの環境変数を引き継がない別プロセスで実行します。[Node.js の権限制限](https://nodejs.org/api/permissions.html)と OS の制限を併用し、外部通信や子プロセスの起動を禁止します。テスト一式は同じプロセスで実行し、依存関係の追加インストールは行いません。隔離できなければその検証を中止します。
 - `GROWTH_CANDIDATES=3`（上限 5）で同じ課題に対する候補数を指定します。各案を別々のコピーで検証し、共通の回帰テストとテスト一式を通った案から選びます。
-- `GROWTH_EVALUATION=smallest` は置換前後の合計バイト数、`speed` はコンテナ起動を含む検証時間を優先します。テストのない文書は差分サイズで比較します。
+- `GROWTH_EVALUATION=smallest` は置換前後の合計バイト数、`speed` は隔離プロセスの起動を含む検証時間を優先します。テストのない文書は差分サイズで比較します。
 - `npm run growth -- history` で失敗理由、教訓、検証時間を確認できます。失敗した案でもテストを修正すれば再検証できます。悪化して取り消した変更はテストを変えても再採用しません。自動復元を優先した回は新しい改善材料を次回に持ち越します。実験履歴には操作の分類と変更案のハッシュなどを残し、会話やコード本文、エラーログは保存しません。
 
 ### 自動採用と復元
