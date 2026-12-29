@@ -5,6 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { addEvidence, counters, Deliveries, skillImpact, syncPendingRating, WorkspaceImpact } from './outcomes.js';
 import { InputTooLarge } from './model.js';
 import { DiscordSkillError } from './discord_skills.js';
+import { explicitPlan } from './local_plan.js';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
 import { execute, normalize, excerpt, isVoiceExperience, previewSchema, recall, replay, sensitive, skillStates, usable, voiceContext, type Experience, type Planner, type Proposal, type Skill } from './skills.js';
@@ -163,6 +164,42 @@ function reopen(p: Profile, event: Experience) {
   return true;
 }
 
+function poorlyRated(skill: Skill, events: Experience[], initial = 0.5) {
+  const ratings = events.filter(event => event.used?.length === 1 && event.used[0] === skill.source &&
+    event.feedback && event.at >= (skill.confirmed ?? 0));
+  const bad = ratings.filter(event => event.feedback === 'down').length;
+  skill.confidence = ratings.length ? (ratings.length - bad + 1) / (ratings.length + 2) : initial;
+  return bad >= 2 && skill.confidence < 0.5;
+}
+
+const privateOnly = /ここ(?:で|の話)?(?:だけ|限定|のみ)|この(?:チャンネル|スレッド|通話|部屋|サーバー)|(?:私|僕|俺|自分)(?:に|の時|のとき|向け)?(?:だけ|限定|のみ|専用)|内緒|口外|他(?:の|では|の人に).{0,12}(?:言わない|使わない|共有しない)|this (?:channel|thread|server) only|only (?:for|to) me|just for me/i;
+const identifying = /<[@#]|@(?:everyone|here)|\d{9,}|\d{2,4}[-ー ]\d{2,4}[-ー ]\d{4}|電話番号|自宅住所|メールアドレス|本名|暗証番号|合言葉/;
+
+// Local plans can keep a literal answer or correction as the lesson.
+// Do not forward these excerpts, source messages or Discord IDs.
+function transferable(p: Profile) {
+  if (!p.skills.length) return [];
+  const sources = new Map(p.events.map(e => [e.id, e]));
+  // Resolve superseded versions before filtering out local-only lessons.
+  return usable(p.skills).flatMap(skill => {
+    const { source, goal, lesson, triggers, steps, descriptions } = skill;
+    const event = sources.get(source);
+    // A recovered mirror has no evidence with which to rule out a quotation.
+    if (!event || !previewSchema.safeParse({ source, goal, lesson, triggers, steps, descriptions }).success ||
+        !Number.isFinite(skill.created) || lesson.startsWith('過去の好評例') ||
+        privateOnly.test(normalize([skill.example, event.correction, lesson].join(' '))) ||
+        identifying.test(normalize([lesson, ...triggers, ...(descriptions ?? [])].join(' '))) ||
+        [event.answer, event.correction, ...event.voiceContext?.map(turn => turn.text) ?? []]
+          .some(text => text?.slice(0, 160).trim() === lesson)) return [];
+    // Old explicit requests were stored with the full user message as the lesson.
+    const verbatim = lesson === skill.example.slice(0, 160).trim();
+    const preference = verbatim ? explicitPlan({ id: source, question: skill.example, at: skill.created })?.lesson : lesson;
+    if (!preference) return [];
+    const key = createHash('sha256').update(source + '/' + skill.created).digest('hex');
+    return [{ ...skill, lesson: preference, source: 'shared/' + key, example: '' }];
+  });
+}
+
 function rollback(p: Profile, reason: '低評価で復元' | '手動復元') {
   const removed = p.skills.pop();
   if (!removed) return;
@@ -182,9 +219,30 @@ export class GrowthStore {
     configDir: string, botId: string, readonly channelId: string,
     private readonly planner: Planner,
     private readonly revision?: () => string | undefined,
+    private readonly shared?: Map<string, Skill[]>,
   ) {
     if (![botId, channelId].every(id => /^\d+$/.test(id))) throw new Error('Invalid growth scope');
     this.dir = path.join(configDir, 'memory', botId, channelId);
+    if (shared && fs.existsSync(this.dir)) {
+      for (const file of fs.readdirSync(storageRoot(this.dir, true))) {
+        if (!/^\d+\.json$/.test(file)) continue;
+        const user = file.slice(0, -5);
+        try {
+          const profile = this.read(user);
+          if (profile) this.indexSkills(user, profile);
+        } catch { logger.warn('[Growth] Skipping unavailable procedures'); }
+      }
+    }
+  }
+
+  // One in-memory index per bot. Never copy evidence or another person's
+  // procedures into the recipient's profile. Rebuild from live profiles only.
+  private indexSkills(user: string, p: Profile) {
+    if (!this.shared) return;
+    const key = this.channelId + '/' + user;
+    this.shared.delete(key);
+    const skills = transferable(p);
+    if (skills.length) this.shared.set(key, skills);
   }
 
   private file(user: string): string {
@@ -205,6 +263,7 @@ export class GrowthStore {
   private save(user: string, p: Profile, mirror = true) {
     const file = this.file(user);
     atomic(file, p);
+    this.indexSkills(user, p);
     if (!mirror) return;
     // Mirror only validated procedures, never a second conversation log.
     const backup = file + '.memory';
@@ -279,6 +338,7 @@ export class GrowthStore {
 
   forget(user: string) {
     this.provisional.delete(user);
+    this.shared?.delete(this.channelId + '/' + user);
     fs.rmSync(this.file(user) + '.memory', { force: true });
     fs.rmSync(this.file(user), { force: true });
   }
@@ -314,6 +374,30 @@ export class GrowthStore {
     }));
   }
 
+  private matching(p: Profile, user: string, question: string) {
+    const shared: Skill[] = [];
+    const owner = this.channelId + '/' + user;
+    const text = normalize(question);
+    for (const [key, skills] of this.shared ?? []) {
+      if (key === owner) continue;
+      for (const skill of skills) {
+        if (skill.triggers.some(trigger => text.includes(normalize(trigger)))) shared.push({ ...skill });
+      }
+    }
+    if (!shared.length) return recall(p.skills, question);
+    // A recipient's feedback must not change the teacher's profile.
+    const rated = p.events.filter(e => e.feedback || e.correction);
+    for (const skill of shared) {
+      if (rated.some(e => e.correction && e.at >= (skill.confirmed ?? 0) && e.used?.includes(skill.source)) ||
+          poorlyRated(skill, rated, skill.confidence) ||
+          p.rejected?.includes(fingerprint(skill))) skill.disputed = true;
+    }
+    // Reuse recall's replacement, safety, expiry, ranking and three-hint cap.
+    // On equal timestamps the requester's own procedure wins.
+    const all = [...shared, ...p.skills].sort((a, b) => (a.adopted ?? a.created) - (b.adopted ?? b.created));
+    return recall(all, question);
+  }
+
   record(user: string, id: string, content: string, replyTo?: string, kind?: 'voice') {
     const question = excerpt(content);
     if (!question) return;
@@ -330,7 +414,7 @@ export class GrowthStore {
       for (const s of p.skills) if (prior.used?.includes(s.source)) s.disputed = true;
       reopen(p, prior);
     }
-    const matched = recall(p.skills, question);
+    const matched = this.matching(p, user, question);
     const withheld = p.compare && matched.length === 1 && createHash('sha256').update(p.session + '/' + id).digest()[0] < 51
       ? matched[0].source : undefined;
     const skills = withheld ? [] : matched;
@@ -410,10 +494,7 @@ export class GrowthStore {
     // A reaction to several simultaneous hints is ambiguous. Never demote
     // an individual lesson based on another procedure's outcome.
     for (const skill of p.skills.filter(s => e.used?.length === 1 && e.used[0] === s.source)) {
-      const ratings = p.events.filter(event => event.used?.length === 1 && event.used[0] === skill.source && event.feedback && event.at >= (skill.confirmed ?? 0));
-      const bad = ratings.filter(event => event.feedback === 'down').length;
-      skill.confidence = (ratings.length - bad + 1) / (ratings.length + 2);
-      if (bad >= 2 && skill.confidence < 0.5) {
+      if (poorlyRated(skill, p.events)) {
         if (skill === newest) rollback(p, '低評価で復元');
         else skill.disputed = true;
       }
@@ -547,9 +628,10 @@ export class GrowthStore {
   }
 }
 
-/** Keep each channel's memories and in-flight reflections separate, even in server session mode. */
+/** Sessions, source evidence and in-flight reviews stay in the original channel. */
 export class GrowthChannels {
   private readonly stores = new Map<string, GrowthStore>();
+  private readonly shared = new Map<string, Skill[]>();
   private readonly root: string;
 
   constructor(
@@ -560,12 +642,15 @@ export class GrowthChannels {
     if (!/^\d+$/.test(botId)) throw new Error('Invalid bot ID');
     this.root = path.join(configDir, 'memory', botId);
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    for (const entry of fs.readdirSync(this.root, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^\d+$/.test(entry.name)) this.forChannel(entry.name);
+    }
   }
 
   forChannel(channelId: string): GrowthStore {
     let store = this.stores.get(channelId);
     if (!store) {
-      store = new GrowthStore(this.configDir, this.botId, channelId, this.planner, this.revision);
+      store = new GrowthStore(this.configDir, this.botId, channelId, this.planner, this.revision, this.shared);
       this.stores.set(channelId, store);
     }
     return store;
