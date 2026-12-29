@@ -47,8 +47,8 @@ export function beginDelivery(request?: ActiveRequest) {
   };
 }
 
-// Only consecutive follow-ups from the same person can supersede a reply.
-// Commands and scheduled jobs always have a separate lifecycle.
+// Only consecutive text messages from the same person can share a draft.
+// Each utterance, command and scheduled job gets its own turn.
 export function sameConversation(request: Pick<ActiveRequest, 'channelId' | 'requesterId' | 'model' | 'effort' | 'kind'>, item: QueuedMessage) {
   const { message } = item;
   return (!request.kind || request.kind === 'draft') && (!message.kind || message.kind === 'draft') &&
@@ -78,6 +78,8 @@ export function deferReplyIfPending(request: ActiveRequest, reply: Reply) {
   if (content && /overview/i.test(content) && /checkpoint[_\s]title/i.test(content)) {
     throw new Error('Internal summaries cannot be sent');
   }
+  // Queue speech immediately, even if the speaker has continued.
+  if (request.kind === 'voice') return;
   const { queue, model, effort, requesterId } = request;
   let end = 0;
   while (end < queue.length && sameConversation(request, queue[end])) end++;

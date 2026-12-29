@@ -75,10 +75,15 @@ test('all five providers keep the standard chat prompt compact and route by inco
       assert.match(instructions, /Avoid unnecessary language mixing/);
       assert.match(instructions, /Proofread before sending/);
       assert.match(instructions, /Once delivered, do not reply again to the same request/);
+      assert.match(instructions, /text reply.*queued/);
+      assert.doesNotMatch(instructions, /later messages/);
       const voice = agent['buildPrompt']([{ ...item, message: { ...message, kind: 'voice' } }]);
+      assert.match(voice, /as soon as .*ready/);
+      assert.match(voice, /Do not wait for or check for later messages/);
       assert.match(voice, /Replies and clarifying questions are voice only/);
       assert.match(voice, /Never post a copy in chat/);
       assert.doesNotMatch(instructions, /voice only/);
+      assert.doesNotMatch(voice, /Reconsider unsent drafts/);
       assert.match(instructions, /growth reports to dedicated commands/);
       const next = agent['buildPrompt']([{ ...item, message: { ...message, channelId: messenger.channelId } }]);
       assert.equal(payload(next)[0].channelId, messenger.channelId);

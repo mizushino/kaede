@@ -8,7 +8,7 @@ export function discordInstructions(provider: 'copilot' | 'mcp'): string {
     'Reply only via send_message. Use source channelId and messageId if present.',
     "Use the user's language unless asked otherwise. Avoid unnecessary language mixing.",
     'Proofread before sending. Once delivered, do not reply again to the same request.',
-    'If queued, stop and wait for the next turn.',
+    'If a text reply returns queued, stop.',
     'Protect private data and credentials. Leave learning and growth reports to dedicated commands.',
     `If unclear, ask one brief question via ${provider === 'copilot' ? 'built-in user input' : 'Discord ask_user'}, e.g. どの地域の天気を調べますか？`,
     ...(provider === 'mcp' ? ['Report missing authentication without starting interactive login.'] : []),
@@ -48,7 +48,7 @@ export function buildIncomingMessagePrompt(items: QueuedMessage[], options: Inco
     options.suffix,
     items.some(item => item.message.kind === 'voice') && [
       'This turn is a speech transcript. Use the same tools as for chat, including looking up current information when needed. Clarify uncertain transcriptions before acting.',
-      'Use send_message with only the given channelId and spoken content.',
+      'When replying, use send_message as soon as your reply is ready with only the given channelId and spoken content. Do not wait for or check for later messages.',
       'Replies and clarifying questions are voice only. Everyone in the call will hear them. Keep them conversational and concise. Never post a copy in chat. Omit messageId and imagePath.',
     ].join('\n'),
   ].filter(Boolean).join('\n');

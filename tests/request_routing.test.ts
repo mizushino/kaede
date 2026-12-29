@@ -233,6 +233,57 @@ test('spoken and typed turns share history and model but reply only in the origi
   ]);
 });
 
+test('a ready voice reply goes straight to playback before processing later speech or text', async t => {
+  const events: string[] = [];
+  const channel = Object.create(VoiceChannel.prototype);
+  channel.send = async ({ content }: { content: string }) => {
+    events.push('send ' + content);
+    return { id: String(events.length), author: bot };
+  };
+  const client = { channels: { fetch: async () => channel } } as unknown as Client;
+  const discord = new DiscordTools(client);
+  const messenger = new DiscordMessenger(client, input.channelId);
+  const started = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const { agent, counter, errors } = fixture(t, async (request, data) => {
+    const content = data.map(item => item.content).join(',');
+    events.push('turn ' + content);
+    if (content === 'A') {
+      started.resolve();
+      await ready.promise;
+    }
+    const args = { channelId: request.channelId, content };
+    if (content === 'B') {
+      messenger.activeRequest = request;
+      const send = copilotTools({ messenger, request: () => request, model: request.model })
+        .find(tool => tool.name === 'send_message')!;
+      await send.handler!(args as never, {} as never);
+    } else {
+      await discord.sendMessage(args, 'server');
+    }
+  });
+  const voice = {
+    signal: new AbortController().signal, failed: t.mock.fn(),
+    speak(text: string) { events.push('speak ' + text); },
+  };
+  const first = agent.processMessage({ ...input, kind: 'voice', voice, content: 'A' }, []);
+  await started.promise;
+  const second = agent.processMessage({ ...input, id: '12', kind: 'voice', voice, content: 'B' }, []);
+  const third = agent.processMessage({ ...input, id: '13', kind: 'voice', voice, content: 'C' }, []);
+  const typed = agent.processMessage({ ...input, id: '14', content: 'D' }, []);
+  ready.resolve();
+  await Promise.all([first, second, third, typed]);
+  assert.deepEqual(events, [
+    'turn A', 'speak A',
+    'turn B', 'speak B',
+    'turn C', 'speak C',
+    'turn D', 'send D',
+  ]);
+  assert.deepEqual(counter.getLogs().map(log => log.sent), [0, 0, 0, 1]);
+  assert.equal(voice.failed.mock.callCount(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('voice replies never fetch chat, block the next turn, or retry after queueing, and record only successful playback', async t => {
   const fetch = t.mock.fn();
   const client = { channels: { fetch } } as unknown as Client;
