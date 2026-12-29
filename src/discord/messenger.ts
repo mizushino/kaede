@@ -1,6 +1,7 @@
 import { askDiscordQuestion } from './questions.js';
 import { Client, ActivityType, Routes, TextChannel, ThreadChannel } from 'discord.js';
 import { sendDiscordMessage } from './delivery.js';
+import { getDiscordHistory } from './history.js';
 import { Messenger } from '../core/messenger.js';
 import type { MessageInfo, ChannelInfo } from '../core/messenger.js';
 import type { Reaction, ReactionAction } from '../core/reactions.js';
@@ -26,18 +27,8 @@ export class DiscordMessenger extends Messenger {
   }
 
   async getMessages(channelId: string, limit: number): Promise<MessageInfo[]> {
-    const channel = await this.client.channels.fetch(channelId);
-    if (!channel || !(channel instanceof TextChannel || channel instanceof ThreadChannel)) {
-      throw new Error('Channel not found or not a text channel');
-    }
-
-    const messages = await channel.messages.fetch({ limit });
-    return Array.from(messages.values()).map(msg => ({
-      id: msg.id,
-      author: msg.author.username,
-      content: msg.content,
-      timestamp: msg.createdAt.toISOString(),
-    }));
+    const history = await getDiscordHistory(this.client, channelId, limit);
+    return history.map(({ info }) => info);
   }
 
   async getChannels(serverId: string): Promise<ChannelInfo[]> {

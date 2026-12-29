@@ -179,7 +179,7 @@ GROWTH が有効な場合、サーバー内の会話にはチャンネル・ス�
 
 通常の投稿では、本文と一緒にチャンネル ID（`channelId`）、投稿 ID（`messageId`）、Discord のユーザー名（`username`）とユーザー ID（`userId`）を AI プロバイダーに渡します。Discord の返信には元の投稿 ID（`replyToMessageId`）も付きます。カスタムコマンドでは実行者のユーザー名と ID を渡します。定期実行や未送信の下書きにはユーザー ID を付けません。
 
-`send_message` の入力の `messageId` は返信先です。送信成功時には、ボット自身の `username` と `userId`、送信先の `channelId`、実際に送った先頭の投稿の `messageId` と全件の `messageIds`（送信順）を JSON で返します。自分の返信を編集するときはこの送信結果を使います。
+`send_message` の入力の `messageId` は返信先です。送信成功時には、ボット自身の `username` と `userId`、送信先の `channelId`、実際に送った先頭の投稿の `messageId` と全件の `messageIds`（送信順）を JSON で返します。自分の返信を編集するときはこの送信結果を使います。過去の投稿を `get_messages` で探す場合は `isSelf` が `true` の投稿から本文を照合します。
 
 どのプロバイダーでも、長文は 2,000 文字以内に分割し、先頭だけに返信先、末尾だけに画像を付けます。送信数は Discord の受領確認ごとに加算します。一部だけ届いた場合やツール実行後の中断時には、自動再実行を止めて操作の重複を防ぎます。
 

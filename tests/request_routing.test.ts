@@ -299,6 +299,46 @@ test('Discord native and MCP replies share UTF-16 safe splitting, references and
   assert.equal(sent[4].files?.length, 1);
 });
 
+test('Copilot and MCP history distinguish the current bot from people, other bots and webhooks', async () => {
+  const channel = Object.create(TextChannel.prototype);
+  const attachment = { name: 'test.png', url: 'https://example.org/test.png', size: 42 };
+  const reply = {
+    id: '1000000000000000001', author: bot, type: MessageType.Reply, reference: { messageId: '11' },
+    createdAt: new Date(0), content: '回答', attachments: [attachment],
+  };
+  const messages = [
+    reply,
+    { ...reply, id: '12', author: { ...bot, id: '4' } },
+    { ...reply, id: '13', webhookId: '9' },
+    { ...reply, id: '11', author: { id: '3', username: 'person', bot: false }, type: MessageType.Default },
+  ];
+  channel.messages = { fetch: async () => messages };
+  const client = { user: bot, channels: { fetch: async () => channel } } as unknown as Client;
+  const messenger = new DiscordMessenger(client, '2');
+  const read = copilotTools({ messenger, request: () => undefined, model: 'test' }).find(tool => tool.name === 'get_messages')!;
+  const args = { channelId: '2', limit: 4 };
+  const native = await read.handler!(args as never, {} as never) as { textResultForLlm: string };
+  const mcp = await new DiscordTools(client).getMessages(args);
+  const nativeHistory = JSON.parse(native.textResultForLlm);
+  const mcpHistory = JSON.parse(mcp.content[0].text);
+  for (const history of [nativeHistory, mcpHistory]) {
+    assert.equal(history.length, 4);
+    for (const [index, message] of messages.entries()) {
+      const entry = history[index];
+      assert.equal(entry.channelId, '2');
+      assert.equal(entry.messageId, message.id);
+      assert.equal(entry.id, message.id);
+      assert.equal(entry.username, message.author.username);
+      assert.equal(entry.userId, message.author.id);
+      assert.equal(entry.isSelf, index === 0);
+      assert.equal(entry.replyToMessageId, index === 3 ? undefined : '11');
+    }
+  }
+  assert.equal(nativeHistory[0].author, bot.username);
+  assert.deepEqual(mcpHistory[0].author, bot);
+  assert.deepEqual(mcpHistory[0].attachments, [attachment]);
+});
+
 test('a corrected reply that gets deferred clears the earlier failed send and is delivered once', async t => {
   const channel = Object.create(TextChannel.prototype);
   const sent: string[] = [], failures: string[] = [];

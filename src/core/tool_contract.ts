@@ -15,6 +15,8 @@ export type ToolContract = {
 
 export const sendMessageDescription =
   'Send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
+export const getMessagesDescription =
+  'Get recent Discord messages with messageId, username and userId. To edit a past reply, match its content and verify isSelf is true.';
 
 const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   {
@@ -71,7 +73,7 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
   },
   {
     name: 'get_messages',
-    description: 'Get recent messages from a Discord channel.',
+    description: getMessagesDescription,
     inputSchema: {
       type: 'object',
       properties: {

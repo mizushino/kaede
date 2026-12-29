@@ -16,9 +16,11 @@ export interface SendMessageResult extends MessageIdentity {
   messageIds: string[];
 }
 
-export interface MessageInfo {
+export interface MessageInfo extends MessageIdentity {
   id: string;
   author: string;
+  isSelf: boolean;
+  replyToMessageId?: string;
   content: string;
   timestamp: string;
 }

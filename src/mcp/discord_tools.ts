@@ -1,7 +1,8 @@
-import { type Client, TextChannel, ThreadChannel } from 'discord.js';
+import type { Client } from 'discord.js';
 import { z } from 'zod';
 import { activeRequest, deferReplyIfPending } from '../core/queue_state.js';
 import { sendDiscordMessage } from '../discord/delivery.js';
+import { getDiscordHistory } from '../discord/history.js';
 
 const SendMessageSchema = z.object({
   channelId: z.string(),
@@ -45,23 +46,12 @@ export class DiscordTools {
   }
 
   async getMessages(args: unknown) {
-    const parsed = GetMessagesSchema.parse(args);
-    const channel = await this.discord.channels.fetch(parsed.channelId);
-    if (!(channel instanceof TextChannel || channel instanceof ThreadChannel)) {
-      throw new Error('Channel not found or not a text channel');
-    }
-
-    const messages = await channel.messages.fetch({ limit: parsed.limit });
-    const data = Array.from(messages.values()).map(message => ({
-      id: message.id,
-      author: {
-        id: message.author.id,
-        username: message.author.username,
-        bot: message.author.bot,
-      },
-      content: message.content,
-      timestamp: message.createdAt.toISOString(),
-      attachments: message.attachments.map(attachment => ({
+    const { channelId, limit } = GetMessagesSchema.parse(args);
+    const history = await getDiscordHistory(this.discord, channelId, limit);
+    const data = history.map(({ info, bot, attachments }) => ({
+      ...info,
+      author: { id: info.userId, username: info.username, bot },
+      attachments: attachments.map(attachment => ({
         name: attachment.name,
         url: attachment.url,
         size: attachment.size,

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Messenger } from './messenger.js';
 import type { Scheduler } from './scheduler.js';
 import { deferReplyIfPending, type ActiveRequest } from './queue_state.js';
-import { sendMessageDescription } from './tool_contract.js';
+import { getMessagesDescription, sendMessageDescription } from './tool_contract.js';
 import { areScheduleManagementToolsEnabled } from './tool_features.js';
 
 export interface ToolContext {
@@ -60,7 +60,7 @@ export function createTools(ctx: ToolContext) {
     }),
 
     defineTool('get_messages', {
-      description: 'Get recent messages from a channel',
+      description: getMessagesDescription,
       parameters: z.object({
         channelId: z.string().describe('Channel ID'),
         limit: z.number().min(1).max(100).default(10).describe('Number of messages to fetch'),
