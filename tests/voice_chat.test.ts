@@ -106,11 +106,18 @@ function fixture(t: TestContext, warmup?: Warmup) {
     get voice() { return voice; }, get hooks() { return hooks; }, conversation, played, talk };
 }
 
+function seedLegacyOptOut(f: ReturnType<typeof fixture>, user: string) {
+  const file = path.join(f.workspace, 'voice-opt-outs.json');
+  fs.writeFileSync(file, JSON.stringify({ [f.guild.id]: [user] }));
+  f.restart();
+  return file;
+}
+
 test('voice is optional, guild-only, checks permissions and listens to the humans present in the call', async t => {
   const f = fixture(t);
   const item = (await definitions(f.ctx)).find(x => x.name === 'voice')!;
   assert.deepEqual(item.contexts, [InteractionContextType.Guild]);
-  assert.deepEqual(item.options?.map(s => s.name), ['join', 'leave', 'status', 'set', 'volume', 'history', 'stop']);
+  assert.deepEqual(item.options?.map(s => s.name), ['join', 'leave', 'status', 'set', 'volume', 'history']);
   const set = item.options?.find(s => s.name === 'set');
   assert.equal(set?.type, ApplicationCommandOptionType.Subcommand);
   const option = set.options?.[0];
@@ -130,10 +137,16 @@ test('voice is optional, guild-only, checks permissions and listens to the human
   assert.equal(f.hooks.allowed('99'), false);
   assert.deepEqual([...f.hooks.participants()].sort(), ['1', '2', '3']);
   assert.match(await f.command('status', '2'), /オン/);
-  assert.match(await f.command('stop', '2'), /権限/);
+  assert.match(await f.command('stop', '3'), /コマンド一覧/);
+  for (const id of ['1', '2']) assert.match(await f.command('leave', id), /権限/);
+  assert.deepEqual([...f.hooks.participants()].sort(), ['1', '2', '3']);
   assert.equal(f.transport.destroy.mock.callCount(), 0);
-  await f.command('stop', '3');
+  f.move('3', null);
+  assert.match(await f.command('leave', '3'), /終了|退出/);
   assert.equal(f.transport.destroy.mock.callCount(), 1);
+  assert.deepEqual([...f.hooks.participants()], []);
+  assert.match(await f.command('status', '2'), /通話していません/);
+  assert.equal(fs.existsSync(path.join(f.workspace, 'voice-opt-outs.json')), false);
   f.ctx.voice = undefined;
   assert.equal((await definitions(f.ctx)).some(x => x.name === 'voice'), false);
   assert.match(await f.command('join'), /無効/);
@@ -170,7 +183,8 @@ test('voice join discloses recognition privately and needs no permission to post
   const content = await f.command('join');
   assert.match(content, /AI/);
   assert.match(content, /文字/);
-  assert.match(content, /\/voice leave/);
+  assert.match(content, /管理者.*\/voice leave.*Bot.*退出/);
+  assert.match(content, /ミュート/);
   assert.match(content, /このサーバーのほかのチャンネル/);
   assert.match(content, /GROWTH/);
   assert.equal(f.hooks.allowed('2'), true);
@@ -200,7 +214,7 @@ test('a late human joins after notice, while bots, other channels and mute updat
   assert.equal(f.send.mock.callCount(), 1);
   const { content, allowedMentions } = f.send.mock.calls[0].arguments[0];
   assert.deepEqual(allowedMentions, { parse: [] });
-  assert.match(content, /\/voice leave/);
+  assert.match(content, /管理者.*\/voice leave.*Bot.*退出/);
   assert.equal(f.hooks.allowed('4'), false);
   f.talk('案内前', '4');
   f.talk('Bot', '5');
@@ -231,6 +245,7 @@ test('a late human joins after notice, while bots, other channels and mute updat
 
 test('late notice completion cannot bring back a departed or opted-out participant', async t => {
   const f = fixture(t);
+  seedLegacyOptOut(f, '5');
   await f.command('join');
   const notice = Promise.withResolvers<void>();
   f.send.mock.mockImplementation(() => notice.promise);
@@ -240,7 +255,6 @@ test('late notice completion cannot bring back a departed or opted-out participa
   await setImmediate();
   assert.equal(f.send.mock.callCount(), 1);
   f.move('4', null);
-  await f.command('leave', '5');
   notice.resolve();
   await setImmediate();
   assert.deepEqual([...f.hooks.participants()].sort(), ['1', '2', '3', '6']);
@@ -266,10 +280,10 @@ test('a failed late notice leaves the newcomer out while the original participan
   assert.equal(f.transport.destroy.mock.callCount(), 0);
 });
 
-test('an opt-out survives mute changes, re-entry and a restart until that user explicitly rejoins', async t => {
+test('a legacy opt-out survives mute changes, re-entry and a restart until that user explicitly rejoins', async t => {
   const f = fixture(t);
+  const file = seedLegacyOptOut(f, '2');
   await f.command('join');
-  await f.command('leave', '2');
   f.move('2', f.channel, { mute: true });
   f.move('2');
   f.move('2', null);
@@ -288,19 +302,23 @@ test('an opt-out survives mute changes, re-entry and a restart until that user e
   assert.equal(f.conversation.mock.callCount(), 0);
   await f.command('join', '2');
   assert.equal(f.hooks.allowed('2'), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
   f.talk('再開', '2');
   await setImmediate();
   assert.deepEqual(f.played, ['返事再開。']);
-  await f.command('stop', '3');
+  await f.command('leave', '3');
   await f.command('join');
   assert.equal(f.hooks.allowed('2'), true);
 });
 
-test('leaving before a call disables automatic enrollment only in that guild', async t => {
+test('a guild manager can end just that call when no bot admins are set, preserving legacy preferences', async t => {
   const f = fixture(t);
-  await f.command('leave', '2');
+  const file = seedLegacyOptOut(f, '2');
+  const saved = fs.readFileSync(file, 'utf8');
+  delete process.env.BOT_ADMIN_IDS;
   await f.command('join');
   assert.equal(f.hooks.allowed('2'), false);
+  const first = f.hooks;
   const other = { id: '789', voiceStates: { cache: new Map() } };
   const channel = { ...f.channel, id: '987', guild: other };
   for (const id of ['1', '2']) {
@@ -309,13 +327,22 @@ test('leaving before a call disables automatic enrollment only in that guild', a
   await f.command('join', '1', other);
   assert.equal(f.hooks.allowed('2'), true);
   assert.match(await f.command('status', '2'), /オフ/);
+  assert.match(await f.command('leave', '3'), /権限/);
+  assert.equal(first.allowed('1'), true);
+  await f.command('leave', '1');
+  assert.equal(first.allowed('1'), false);
+  assert.equal(f.hooks.allowed('2'), true);
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), saved);
 });
 
-test('a failed opt-out save still stops the user and unreadable preferences block automatic capture on restart', async t => {
+test('a failed legacy opt-out removal keeps the user excluded and unreadable preferences block automatic capture on restart', async t => {
   const f = fixture(t);
+  const file = seedLegacyOptOut(f, '2');
   await f.command('join');
-  fs.mkdirSync(path.join(f.workspace, 'voice-opt-outs.json'));
-  assert.match(await f.command('leave', '2'), /保存できません/);
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  assert.match(await f.command('join', '2'), /停止設定/);
   f.move('2', null);
   f.move('2');
   await setImmediate();
@@ -456,8 +483,9 @@ test('joining and rejoining are silent and the first utterance gets a reply imme
   const synthesize = t.mock.method(f.speech, 'synthesize');
   await f.command('join');
   await f.command('join');
-  await f.command('leave');
+  await f.command('leave', '3');
   await f.command('join');
+  assert.equal(f.connect.mock.callCount(), 2);
   assert.equal(synthesize.mock.callCount(), 0);
   assert.equal(f.transport.play.mock.callCount(), 0);
   f.talk('最初');
@@ -482,14 +510,14 @@ test('voice warms the actual channel only on call start and explicit re-enrollme
   const warmup = t.mock.fn<Warmup>(() => pending.promise);
   const warn = t.mock.method(logger, 'warn', () => {});
   const f = fixture(t, warmup);
+  seedLegacyOptOut(f, '2');
   await f.command('join', '1', f.guild, { id: '789' } as VoiceChannel);
   await f.command('join');
-  await f.command('join', '2');
+  await f.command('join', '3');
   f.move('4');
   await setImmediate();
   assert.equal(f.hooks.allowed('4'), true);
   assert.equal(warmup.mock.callCount(), 1);
-  await f.command('leave', '2');
   await f.command('join', '2');
   assert.deepEqual(warmup.mock.calls.map(c => c.arguments.slice(0, 3)), [
     ['456', '123', '1'], ['456', '123', '2'],
@@ -501,10 +529,11 @@ test('voice warms the actual channel only on call start and explicit re-enrollme
   assert.deepEqual(f.played, ['返事最初。']);
   const [first, second] = warmup.mock.calls.map(c => c.arguments[3]);
   assert.equal(first, f.conversation.mock.calls[0].arguments[0].voice.signal);
-  await f.command('leave');
+  f.move('1', null);
   assert.ok(first.aborted);
   assert.ok(!second.aborted);
-  await f.command('join');
+  f.move('1');
+  await f.voice.join(f.channel, '1');
   assert.equal(warmup.mock.callCount(), 3);
   const rejoined = warmup.mock.calls[2].arguments[3];
   assert.ok(!rejoined.aborted);
@@ -521,8 +550,8 @@ test('voice warmup errors stay private and do not interrupt joining or speaking'
     if (user === '1') throw new Error('private diagnostic');
     return Promise.reject(new Error('private diagnostic'));
   });
+  seedLegacyOptOut(f, '2');
   for (const user of ['1', '2']) {
-    if (user === '2') await f.command('leave', user);
     assert.match(await f.command('join', user), /返事は音声のみ/);
     assert.doesNotMatch(await f.command('status', user), /失敗|private/);
     f.talk('テスト', user);
@@ -654,7 +683,7 @@ test('voice3 uses the same Irodori preset for the greeting and later replies on 
     await setImmediate();
     assert.deepEqual(bodies.splice(0), [expected('[calm] こんにちは！ふふ、聞こえてるよ。'), expected('[calm] 今日は何をする？')]);
     assert.equal(f.played.length, (i + 1) * 2);
-    await f.command('stop', '3');
+    await f.command('leave', '3');
   }
 });
 
@@ -710,7 +739,7 @@ test('voice checks current talkers on connection and keeps transcripts out of st
 test('voice submits enrolled speakers with their trusted identity and a new id for each turn', async t => {
   const f = fixture(t);
   await f.command('join');
-  await f.command('leave', '3');
+  f.move('3', null);
   assert.equal(f.connect.mock.callCount(), 1);
   f.talk('除外', '3');
   f.talk('Bot', '99');
@@ -726,17 +755,18 @@ test('voice submits enrolled speakers with their trusted identity and a new id f
   assert.deepEqual(turns.map(t => [t.author, t.requesterId, t.content]), [
     ['user-1', '1', '一'], ['user-2', '2', '二'], ['user-1', '1', '三'],
   ]);
-  await f.command('leave');
+  f.move('1', null);
   assert.equal(f.hooks.allowed('1'), false);
   assert.equal(f.hooks.allowed('2'), true);
-  await f.command('join');
+  f.move('1');
+  await setImmediate();
   f.talk('再開');
   await setImmediate();
   assert.equal(turns[0].voice.signal.aborted, true);
   assert.equal(turns[1].voice.signal.aborted, false);
   assert.equal(f.conversation.mock.calls.at(-1)!.arguments[0].voice.signal.aborted, false);
   f.move('1', null);
-  await f.command('leave', '2');
+  f.move('2', null);
   assert.equal(f.transport.destroy.mock.callCount(), 1);
 });
 
@@ -754,7 +784,7 @@ test('only participants start ASR, queued streams finish once and only unavailab
   f.speech.startRecognition = start;
   const offline = t.mock.method(f.speech, 'transcribe');
   await f.command('join');
-  await f.command('leave', '2');
+  f.move('2', null);
   assert.equal(f.hooks.startRecognition!('2'), undefined);
   assert.equal(f.hooks.startRecognition!('99'), undefined);
   assert.equal(start.mock.callCount(), 0);
@@ -768,7 +798,7 @@ test('only participants start ASR, queued streams finish once and only unavailab
   assert.deepEqual(streams.map(s => s.finish.mock.callCount()), [1, 1, 1]);
   assert.deepEqual(offline.mock.calls.map(c => c.arguments[0].toString()), ['音声全体']);
   assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['確定', '音声全体']);
-  await f.command('stop', '3');
+  await f.command('leave', '3');
   const summary = log.mock.calls.map(c => c.arguments.join(' ')).filter(line => line.startsWith('[Voice] ASR'));
   assert.equal(summary.length, 1);
   assert.match(summary[0], /^\[Voice\] ASR ストリーミング 2 件、一括 1 件。発話確定後の待ち時間は平均 \d+ ms、最大 \d+ ms。$/);
@@ -784,17 +814,18 @@ test('queue overflow cancels the discarded stream and rejoining cannot revive an
   const dropped = start.mock.calls[1].result!;
   assert.equal(dropped.cancel.mock.callCount(), 1);
   assert.equal(dropped.finish.mock.callCount(), 0);
-  await f.command('leave');
+  f.move('1', null);
   assert.ok(start.mock.calls[0].arguments[0].aborted);
   assert.equal(f.hooks.startRecognition!('1'), undefined);
-  await f.command('join');
+  f.move('1');
+  await setImmediate();
   pending.resolve('遅れた結果');
   f.talk('新しい発話', '2');
   await setImmediate();
   assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['新しい発話']);
 });
 
-test('leave cancels active synthesis and drops queued audio even if the speaker rejoins', async t => {
+test('admin leave cancels active synthesis and drops other speakers’ queued audio even after a new join', async t => {
   const f = fixture(t);
   await f.command('join');
   const pending = Promise.withResolvers<Buffer>();
@@ -804,11 +835,16 @@ test('leave cancels active synthesis and drops queued audio even if the speaker 
   const signal = await started.promise;
   const transcribing = Promise.withResolvers<string>();
   f.speech.transcribe = () => transcribing.promise;
-  f.talk('認識中');
-  f.talk('破棄');
-  await f.command('leave');
+  f.talk('認識中', '2');
+  const queued = recognition(t, '破棄');
+  f.hooks.utterance('3', Buffer.from('破棄'), queued);
+  await f.command('leave', '3');
   assert.ok(signal.aborted);
+  assert.equal(queued.cancel.mock.callCount(), 1);
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
+  assert.equal(fs.existsSync(path.join(f.workspace, 'voice-opt-outs.json')), false);
   await f.command('join');
+  assert.deepEqual([...f.hooks.participants()].sort(), ['1', '2', '3']);
   transcribing.resolve('古い発話');
   pending.resolve(Buffer.from('古い返事'));
   await setImmediate();
@@ -827,7 +863,7 @@ test('connection reservation, disconnects, failed preparation and shutdown do no
   const other = { ...f.channel, id: 'other' } as VoiceChannel;
   f.move('3', other);
   assert.match(await f.voice.join(other, '3'), /別の通話/);
-  await f.command('leave');
+  await f.command('leave', '3');
   opening.resolve();
   assert.match(await joining, /中止/);
   assert.equal(f.connect.mock.callCount(), 0);
@@ -1084,8 +1120,9 @@ test('a departed participant cannot stop another speaker or revive queued speech
   synth.mock.mockImplementationOnce(() => pending.promise);
   const current = other.speak('別の人への返事。');
   const queued = voice.speak('古い続き。', 'continuation');
-  await f.command('leave');
-  await f.command('join');
+  f.move('1', null);
+  f.move('1');
+  await setImmediate();
   assert.equal(await Promise.race([queued, setImmediate('pending')]), false);
   assert.equal(voice.stopSpeaking!(), false);
   assert.equal(synth.mock.calls[0].arguments[1].aborted, false);
@@ -1158,8 +1195,9 @@ test('late replies cannot speak after a participant leaves and rejoins', async t
   });
   f.talk('先の依頼');
   await setImmediate();
-  await f.command('leave');
-  await f.command('join');
+  f.move('1', null);
+  f.move('1');
+  await setImmediate();
   deferred.resolve();
   f.talk('新しい依頼');
   await setImmediate();
