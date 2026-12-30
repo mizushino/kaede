@@ -52,7 +52,7 @@ function fixture(t: TestContext, volume?: () => number, startRecognition?: (id: 
   return { voice, connection, initial, start, online, incoming, outgoing, blocked, disconnected, error, sendPacket, input };
 }
 
-test('voice requests all and only consenting audio sources, including mappings learned before ready', t => {
+test('voice requests only enabled audio sources, including mappings learned before ready', t => {
   const { voice, connection, online, blocked, sendPacket, input } = fixture(t);
   const map = connection.receiver.ssrcMap;
   blocked.add('speaker');
@@ -72,6 +72,53 @@ test('voice requests all and only consenting audio sources, including mappings l
   assert.deepEqual(sendPacket.mock.calls[2].arguments, [{ op: 15, d: { any: 0, 30: 100 } }]);
   map.delete('other');
   assert.deepEqual(sendPacket.mock.calls[3].arguments, [{ op: 15, d: { any: 0 } }]);
+});
+
+test('a newly eligible speaker uses the latest SSRC across reconnects and source removal', async t => {
+  const { voice, connection, initial, online, blocked, sendPacket, start, input, incoming } = fixture(t);
+  const map = connection.receiver.ssrcMap;
+  blocked.add('other');
+  online();
+  map.update({ userId: 'speaker', audioSSRC: 10 });
+  map.update({ userId: 'other', audioSSRC: 20 });
+  map.update({ userId: 'other', audioSSRC: 21 });
+  assert.equal(start('other'), undefined);
+  assert.equal(sendPacket.mock.callCount(), 1);
+  assert.deepEqual(input.mock.calls.map(c => c.arguments), [['speaker', 'source']]);
+
+  blocked.delete('other');
+  voice.resumeListening();
+  const both = { op: 15, d: { any: 0, 10: 100, 21: 100 } };
+  assert.deepEqual(sendPacket.mock.calls[1].arguments, [both]);
+  assert.deepEqual(input.mock.calls.at(-1)!.arguments, ['other', 'source']);
+  connection.state = initial;
+  online();
+  assert.deepEqual(sendPacket.mock.calls[2].arguments, [both]);
+  const speakers = [start('speaker')!, start('other')!];
+  for (const packet of [...Array(12).fill(tone), ...Array(40).fill(silence)]) {
+    for (const stream of speakers) stream.push(packet);
+  }
+  await setImmediate();
+  assert.deepEqual(incoming.map(([id]) => id).sort(), ['other', 'speaker']);
+  map.delete(21);
+  voice.resumeListening();
+  assert.deepEqual(sendPacket.mock.calls[3].arguments, [{ op: 15, d: { any: 0, 10: 100 } }]);
+  assert.equal(sendPacket.mock.callCount(), 4);
+});
+
+test('an old SSRC deletion leaves its successor active and reuse by a bot removes it from the filter', t => {
+  const { connection, online, sendPacket, start } = fixture(t);
+  const map = connection.receiver.ssrcMap;
+  online();
+  map.update({ userId: 'speaker', audioSSRC: 10 });
+  map.update({ userId: 'speaker', audioSSRC: 11 });
+  map.delete(10);
+  assert.equal(sendPacket.mock.callCount(), 2);
+  assert.deepEqual(sendPacket.mock.calls[1].arguments, [{ op: 15, d: { any: 0, 11: 100 } }]);
+  map.update({ userId: 'bot', audioSSRC: 11 });
+  assert.equal(sendPacket.mock.callCount(), 3);
+  assert.deepEqual(sendPacket.mock.calls[2].arguments, [{ op: 15, d: { any: 0 } }]);
+  assert.equal(start('bot'), undefined);
 });
 
 test('voice picks up an ongoing utterance when the speaker becomes eligible', async t => {

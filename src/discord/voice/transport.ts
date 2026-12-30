@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import {
   AudioPlayerStatus, createAudioPlayer, createAudioResource, entersState, joinVoiceChannel,
-  NetworkingStatusCode, RTP_OPUS_PAYLOAD_TYPE, StreamType, VoiceConnectionStatus, type AudioReceiveStream,
+  NetworkingStatusCode, RTP_OPUS_PAYLOAD_TYPE, StreamType, VoiceConnectionStatus, type AudioReceiveStream, type VoiceUserData,
 } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
 import OpusScript from 'opusscript';
@@ -208,9 +208,12 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
   connection.subscribe(player);
   const closed = new AbortController();
   let recovery: NodeJS.Timeout | undefined;
+  // SSRCMap.get(userId) returns the first match, which can be a retired SSRC.
+  // Track the latest announcement even before eligibility, separately from
+  // the sources that we actually ask Discord to send.
   const sources = new Map<string, number>();
+  let requested = new Map<string, number>();
   const reception = new WeakMap<AudioReceiveStream, Reception>();
-  let lastRequest = '';
   let unwatch: (() => void) | undefined;
   function watchInput() {
     unwatch?.();
@@ -235,20 +238,24 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
   function syncSources() {
     if (closed.signal.aborted || connection.state.status !== VoiceConnectionStatus.Ready) return;
     const network = connection.state.networking.state;
+    if (network.code !== NetworkingStatusCode.Ready) return;
+    const next = new Map<string, number>();
     const wanted: Record<string, number> = { any: 0 };
+    let changed = false;
     for (const id of hooks.participants()) {
       if (!hooks.allowed(id)) continue;
-      const ssrc = sources.get(id) ?? receiver.ssrcMap.get(id)?.audioSSRC;
+      const ssrc = sources.get(id);
       if (ssrc === undefined) continue;
-      if (!sources.has(id)) hooks.input?.(id, 'source');
-      sources.set(id, ssrc);
+      if (requested.get(id) !== ssrc) {
+        hooks.input?.(id, 'source');
+        changed = true;
+      }
+      next.set(id, ssrc);
       wanted[ssrc] = 100;
     }
-    if (network.code !== NetworkingStatusCode.Ready) return;
-    const request = JSON.stringify(wanted);
-    if (lastRequest === request || (!lastRequest && !sources.size)) return;
+    if (!changed && next.size === requested.size) return;
     network.ws.sendPacket({ op: 15, d: wanted });
-    lastRequest = request;
+    requested = next;
   }
   function stopListening() {
     for (const stream of receiver.subscriptions.values()) stream.destroy();
@@ -277,13 +284,13 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
     syncSources();
     resumeTalkers();
   }
-  function source(_old: unknown, { userId, audioSSRC }: { userId: string; audioSSRC: number }) {
-    if (!hooks.allowed(userId) || sources.get(userId) === audioSSRC) return;
+  function source(old: VoiceUserData | undefined, { userId, audioSSRC }: VoiceUserData) {
+    if (sources.get(userId) === audioSSRC) return;
+    if (old && sources.get(old.userId) === audioSSRC) sources.delete(old.userId);
     sources.set(userId, audioSSRC);
-    hooks.input?.(userId, 'source');
     syncSources();
   }
-  function removed({ userId, audioSSRC }: { userId: string; audioSSRC: number }) {
+  function removed({ userId, audioSSRC }: VoiceUserData) {
     if (sources.get(userId) !== audioSSRC) return;
     sources.delete(userId);
     syncSources();
@@ -315,13 +322,12 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
     if (after.status === VoiceConnectionStatus.Ready) {
       clearTimeout(recovery);
       if (before.status !== VoiceConnectionStatus.Ready) {
-        lastRequest = '';
+        requested.clear();
         watchInput();
       }
       resumeListening();
     } else if (before.status === VoiceConnectionStatus.Ready) {
       unwatch?.();
-      sources.clear();
       stopListening();
       // Discord's voice library automatically renegotiates transient losses.
       recovery = setTimeout(disconnected, 10_000);
@@ -337,7 +343,6 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
     ready, destroy, resumeListening,
     stopUser(userId) {
       receiver.subscriptions.get(userId)?.destroy();
-      sources.delete(userId);
       syncSources();
     },
     async play(pcm, signal, onStart) {
