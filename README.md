@@ -101,7 +101,9 @@ Discord で `/` を入力し、Kaede のコマンドを選びます。表の `<�
 
 **声で話しかけると音声だけで、テキストで話しかけるとテキストだけで返事をします。** 音声の返事は通話の参加者全員に聞こえます。音声の合成や再生に失敗した場合も、返事やエラーをチャットには投稿しません。処理状況は `/voice status` で確認できます。
 
-音声認識は常にボットのホストで行います。音声合成は、ボットごとにローカルまたは[音声 API](docs/voice-api/README.md)を選べます。サーバー側の仕様は [OpenAPI 定義](docs/voice-api/openapi.yaml)を参照してください。
+**TTS サーバーがなくても、Irodori-TTS v5 をボットのホストの CPU で使えます。** 音声合成 API の URL が未設定なら、最初の `/voice join` でローカルの音声認識と音声合成を起動し、最後の通話が終わると両方を停止します。GPU や HTTP の待ち受けポートは不要です。
+
+別のサーバーで合成する場合は、ボットごとに [Irodori-TTS v5 の外部 API](docs/voice-api/README.md) を指定できます。音声認識は常にボットのホストで行います。
 
 | コマンド | 動作 |
 | --- | --- |
@@ -144,29 +146,31 @@ AI は発話の内容に応じて、読み上げの割り込み、順番待ち�
 
 **管理者の準備**
 
-1. Linux で通常のセットアップに加え、Python 3.12 と venv、Bash、curl、sha256sum、tar、gzip、make、GCC と G++ を用意します。通話の開始には対象チャンネルの「チャンネルを見る」「接続」「発言」権限が必要です。途中参加時の案内や承認依頼には「メッセージを送信」を許可し、履歴の参照やリアクションにも必要な権限を付けてください。
-2. ローカル合成も使うホストでは `npm run voice:setup` で音声認識と合成を準備します。新規導入時は共有の `.voice/` に約 2.4 GiB 必要です。旧モデルから移行する場合も再実行してください。合成をすべて別サーバーで行う場合は `npm run voice:setup -- --asr-only` で認識だけを準備できます。
+1. Linux で通常のセットアップに加え、Python 3.12 と venv、Bash、curl、sha256sum、tar、gzip を用意します。ローカル合成は x86_64 または arm64、glibc 2.34 以上に対応します。通話の開始には対象チャンネルの「チャンネルを見る」「接続」「発言」権限が必要です。途中参加時の案内や承認依頼には「メッセージを送信」を許可し、履歴の参照やリアクションにも必要な権限を付けてください。
+2. ローカル合成には `npm run voice:setup` を実行します。認識・合成用のファイルを共有の `.voice/` に取得し、定型文を使って動作を確認します。新規導入時の目安は約 2.5 GiB です。外部 API だけを使うホストでは `npm run voice:setup -- --asr-only` で認識だけを準備できます。
 3. `npm run setup -- wakaba` の「詳細設定を編集」で「ボイスチャットを有効化」を選びます。`VOICE_ENABLED` は `"1"` で有効、`"0"` または未設定で無効です。
-4. ローカル合成なら API のベース URL は未設定にします。外部合成なら `https://voice.example/v1` のように末尾が `/v1` の URL を指定し、次の非表示の入力欄に音声 API 専用キーを入力します。先頭の `Bearer ` はボットが付けます。HTTP ではキーと返答本文が暗号化されないため HTTPS を推奨します。
+4. ローカル合成なら API のベース URL は空欄にします。すでに URL が入っている場合は `:clear` で消します。外部合成なら `https://voice.example/v1` のように末尾が `/v1` の URL を指定し、次の非表示の入力欄に音声 API 専用キーを入力します。先頭の `Bearer ` はボットが付けます。HTTP ではキーと返答本文が暗号化されないため HTTPS を推奨します。
 5. 外部合成では接続先の API が対応する声を選びます。`custom`（初期値）は声の説明文を使い、`voice1`、`voice2`、`voice3` はサーバーの登録音声を使います。ここで選んだ声はボットの既定値として `policy.json` の `VOICE_API_VOICE` に保存します。
 6. 保存後は `npm run doctor -- wakaba` でオフライン診断、`npm run voice:check -- wakaba` で実際の設定による定型文の合成・Opus 変換・認識を確認します。接続できてからボットを再起動します。
 
-URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede/wakaba/.env` の `VOICE_API_KEY` に保存されます。管理用バックアップにもキーが含まれます。接続先を変更すると以前のキーは削除されます。ローカルに戻す場合はローカル合成モデルを準備し、セットアップの URL 入力で `:clear` を指定します。API 接続に失敗したときの自動切り替えはありません。
+URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede/wakaba/.env` の `VOICE_API_KEY` に保存されます。管理用バックアップにもキーが含まれます。接続先を変更すると以前のキーは削除されます。API 接続に失敗したときの自動切り替えはありません。
+
+**旧版からの移行**　ローカル合成を使っていたホストでは `npm run voice:setup` を再実行してからボットを再起動してください。旧モデルの保存先 `.voice/tts/` は参照せず、自動削除もしません。外部 API を使っていた場合は、接続先が [新しい API 仕様](docs/voice-api/openapi.yaml) に対応し、`GET /v1/models` に `irodori-tts` があることを確認してください。
 
 **Irodori-TTS v5 で感情や間を付ける**
 
-外部音声合成 API を利用する場合は、通話での返事と聞き返しにだけ、AI が[発話タグ](https://github.com/Aratako/Irodori-TTS/blob/main/docs/inference.md#tags)を付けます。次の例のように、セリフに短い英語の自由タグと必要な範囲タグを挿入し、絵文字を除いて合成 API の `input` に渡します。
+ローカル合成でも外部 API でも、通話での返事と聞き返しにだけ AI が[発話タグ](https://github.com/Aratako/Irodori-TTS/blob/main/docs/inference.md#tags)を付けます。次の例のように、セリフに短い英語の自由タグと必要な範囲タグを挿入し、絵文字を除いて音声合成に渡します。
 
 ```text
 [shy] 今日は<emphasis>本当に</emphasis>ありがとう。[pause] <whisper>ここだけの話だけど、すごく嬉しかったんだ。</whisper>
 ```
 
-範囲タグは `whisper`、`emphasis`、`soft`、`fast`、`slow`、`stress`、`forceful` の 7 種類です。先頭の自由タグがないときは `[calm]` を補います。長文を分割するときは各部分に先頭タグを付け、区切りをまたぐ範囲タグを閉じて開き直します。通常のチャットやローカル合成にはこの指示を付けません。GROWTH の音声履歴にはタグを除いたセリフを保存します。
+範囲タグは `whisper`、`emphasis`、`soft`、`fast`、`slow`、`stress`、`forceful` の 7 種類です。先頭の自由タグがないときは `[calm]` を補います。長文を分割するときは各部分に先頭タグを付け、区切りをまたぐ範囲タグを閉じて開き直します。通常のチャットにはこの指示を付けません。GROWTH の音声履歴にはタグを除いたセリフを保存します。
 
 **音声と会話データの扱い**
 
-- [Haas-ja-v1.5 の公式 ONNX INT8 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) で日本語を認識します。ローカル合成には [Qwen3-TTS 1.7B VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) の [GGUF 変換版](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF) の Q4_K_M と Q8_0 音声コーデックを [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) で使います。
-- 合成言語は日本語です。ローカル合成と `custom` では [voice/description.txt](voice/description.txt) の声質と話し方をボット間で共有します。外部合成では返答本文を `POST /v1/audio/speech` に送ります。`custom` では声の説明を `instruction` に入れ、登録音声では `instruction` を省略します。
+- [Haas-ja-v1.5 の公式 ONNX INT8 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) で日本語を認識します。ローカル合成では [Irodori-TTS v5-Small の 4 ステップ蒸留版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) の [Q8_0 形式](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF) を [irodori-cpu v0.2.1](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1) で実行します。合成と認識は別プロセスで動き、読み上げを中断しても聞き取りは続きます。
+- 合成言語は日本語です。ローカル合成と外部 API の `custom` は [voice/description.txt](voice/description.txt) の声の説明文をボット間で共有します。外部合成では返答本文を `POST /v1/audio/speech` に送ります。`custom` では `voice: "none"` と `voice_caption` で声を指定します。登録音声では説明文を送信しません。
 - ボットは音声ファイルを保存しません。利用者の音声は合成 API には送りません。発話の文字起こしは Discord に自動投稿せず、通常のチャットと同じ AI・履歴・学習処理に渡します。GROWTH が有効なら発話と返信も学習対象です。プロバイダー側の保存や利用料金は契約に従います。
 - GROWTH は認識した発話と再生に成功した返事を、発話者ごとの学習記録に保存します。途中の返事や、聞き返しに対する本人の回答も会話順に残します。操作の承認や、URL・トークンなどを検出した内容は対象外です。AI による振り返りを有効にすると、保存内容が設定先の AI に送られます。
 - `CONFIG_DIR/voice-opt-outs.json` に、自動認識を停止した人の Discord ユーザー ID をサーバー別に保存します。設定を読み込めないときは自動で再開しないよう通話の開始を見送ります。
@@ -175,7 +179,7 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 - 音声でもチャットと同じツール、スキル、権限設定を使います。発話の認識結果に基づき操作が行われるため、自動承認の設定を確認してください。
 - 会話中の聞き返し（`ask_user`）も音声だけで行います。話しかけた本人が声で答えてください。安全のために必要な操作の承認や実行確認には、従来どおりチャットのリアクションで回答してください。
 - 読み上げでは URL、コードブロック、メンションなどを省き、長い返事を短く区切ります。音声の返事にファイルは添付できません。ファイルやコードが必要な場合はテキストで依頼してください。
-- 外部合成では、タグを含めて 1 回のリクエストが 100 文字以内になるように区切ります。
+- ローカル合成でも外部 API でも、タグを含めて 1 回の合成が 100 文字以内になるように区切ります。
 
 **返事が聞こえないとき** は、`/voice status` で自分の音声認識がオンになっていることを確認してから話しかけ、1 秒ほど間を空けてください。呼びかけの言葉は不要です。自分の音声認識がオフの場合は、自分で `/voice join` を実行してください。ボットの再起動後は、誰か1人がもう一度ボットを呼んでください。
 
