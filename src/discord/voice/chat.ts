@@ -38,6 +38,7 @@ interface Room {
   channel: VoiceChannel;
   speakers: Map<string, Speaker>;
   optedOut: Set<string>;
+  announcing: boolean;
   transport?: VoiceTransport;
   connected: boolean;
   idle: NodeJS.Timeout;
@@ -59,7 +60,7 @@ function present(channel: VoiceChannel, userId: string) {
 const volumePercent = z.int().min(1).max(100);
 const interrupted = '返事の読み上げを中断しました。';
 
-const listening = '**この通話では音声認識が有効です。** Bot と自分で停止した人を除く全員が対象です。'
+const listening = '**この通話では音声認識が有効です。** 途中参加者も含め、Bot と自分で停止した人を除く全員が対象です。'
   + '\n自分だけ停止するには `/voice leave`。再開は `/voice join`、状態の確認は `/voice status` です。'
   + '\n読み上げ中も発話を文字にして AI に送り、通話のチャットと同じ履歴・ツールを使います。必要なときに返事をします。返事は音声のみです。操作の承認はチャットで行います。'
   + '\n停止後も履歴は残ります。GROWTH が有効なら発話と返事を保存して学習に使い、設定により学習用 AI にも送ります。自分の履歴は `/voice history` で確認できます。';
@@ -94,7 +95,7 @@ export class VoiceChat {
     client.on('guildUnavailable', this.removed);
   }
 
-  private readonly changed = (_before: VoiceState, after: VoiceState) => {
+  private readonly changed = (before: VoiceState, after: VoiceState) => {
     const room = this.rooms.get(after.guild.id);
     if (!room) return;
     const left = after.channelId !== room.channel.id;
@@ -102,6 +103,9 @@ export class VoiceChat {
       if (left || after.mute || after.deaf) this.end(room);
     } else if (left) {
       this.removeSpeaker(room, after.id);
+    } else if (room.connected && before.channelId !== room.channel.id &&
+      !room.speakers.has(after.id) && !room.optedOut.has(after.id) && present(room.channel, after.id)) {
+      void this.announceArrival(room);
     }
   };
 
@@ -119,6 +123,24 @@ export class VoiceChat {
       }
     }
     room.transport!.resumeListening();
+  }
+
+  // One notice covers simultaneous arrivals. Check membership and opt-outs
+  // after Discord acknowledges the post, before requesting anyone's audio.
+  private async announceArrival(room: Room) {
+    if (room.announcing) return;
+    room.announcing = true;
+    try {
+      await room.channel.send({ content: this.notice(), allowedMentions: { parse: [] } });
+      if (!room.connected) return;
+      this.addPresent(room);
+      room.idle.refresh();
+    } catch {
+      logger.warn('[Voice] 通話チャットに案内を投稿できず、新しい参加者の自動認識を見送りました。');
+    } finally {
+      room.announcing = false;
+      if (!room.speakers.size) this.end(room);
+    }
   }
 
   currentVoice(guildId: string) {
@@ -188,7 +210,7 @@ export class VoiceChat {
 
     // Reserve before the first await. A concurrent join must never move the bot.
     const room: Room = {
-      channel, speakers: new Map([[userId, speaker]]), optedOut: new Set(),
+      channel, speakers: new Map([[userId, speaker]]), optedOut: new Set(), announcing: false,
       connected: false, queue: [], busy: false, reported: new Set(),
       asr: { streamed: 0, offline: 0, waitMs: 0, maxMs: 0 },
       waiting: [], pending: 0,
@@ -248,6 +270,7 @@ export class VoiceChat {
     if (!room || room.channel.id !== channel.id) return 'このチャンネルでは通話していません。';
     if (!room.connected) return '接続中です。';
     const speaker = room.speakers.get(userId);
+    if (!speaker && !room.optedOut.has(userId) && room.announcing) return '通話チャットに案内を投稿してから音声認識を開始します。';
     if (!speaker) return 'あなたの音声認識はオフです。ご自身で /voice join を実行してください。';
     const muted = channel.guild.voiceStates.cache.get(userId)?.mute;
     return 'あなたの音声認識はオンです。' + (muted ? 'マイクがミュートされています。' : speaker.status) + (room.problem ?? '');
@@ -273,7 +296,7 @@ export class VoiceChat {
     });
     this.cancelSpeech(room, item => item.speaker === speaker);
     room.transport?.stopUser(userId);
-    if (!room.speakers.size) this.end(room);
+    if (!room.speakers.size && !room.announcing) this.end(room);
   }
 
   stop(guildId: string) {

@@ -276,7 +276,7 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
     catch { stream.destroy(); hooks.error(); }
   }
   // A continuous talker only emits 'start' once, even if that packet arrived
-  // before consent or during the handshake.
+  // before the call notice or during the handshake.
   function resumeTalkers() {
     for (const userId of receiver.speaking.users.keys()) start(userId);
   }

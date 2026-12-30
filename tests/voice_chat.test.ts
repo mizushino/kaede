@@ -173,6 +173,92 @@ test('voice join discloses recognition privately and needs no permission to post
   assert.equal(f.send.mock.callCount(), 0);
 });
 
+test('a late human joins after notice, while bots, other channels and mute updates do not trigger notices', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  const other = { ...f.channel, id: '789' } as VoiceChannel;
+  f.move('4', other);
+  f.move('5', f.channel, { bot: true });
+  await setImmediate();
+  assert.equal(f.hooks.allowed('4'), false);
+  assert.equal(f.hooks.allowed('5'), false);
+  assert.equal(f.send.mock.callCount(), 0);
+
+  const notice = Promise.withResolvers<void>();
+  f.send.mock.mockImplementationOnce(() => notice.promise);
+  f.move('4');
+  f.move('4', f.channel, { mute: true });
+  f.move('4');
+  await setImmediate();
+  assert.equal(f.send.mock.callCount(), 1);
+  const { content, allowedMentions } = f.send.mock.calls[0].arguments[0];
+  assert.deepEqual(allowedMentions, { parse: [] });
+  assert.match(content, /\/voice leave/);
+  assert.equal(f.hooks.allowed('4'), false);
+  f.talk('案内前', '4');
+  f.talk('Bot', '5');
+  notice.resolve();
+  await setImmediate();
+  assert.equal(f.conversation.mock.callCount(), 0);
+  assert.equal(f.hooks.allowed('4'), true);
+  f.talk('こんにちは', '4');
+  await setImmediate();
+  const { requesterId, voice } = f.conversation.mock.calls[0].arguments[0];
+  assert.equal(requesterId, '4');
+  f.move('4', f.channel, { mute: true });
+  f.move('4');
+  await setImmediate();
+  assert.equal(f.send.mock.callCount(), 1);
+  assert.equal(voice.signal.aborted, false);
+  f.move('4', other);
+  assert.equal(voice.signal.aborted, true);
+  assert.equal(f.hooks.allowed('4'), false);
+  f.move('4');
+  await setImmediate();
+  assert.equal(f.send.mock.callCount(), 2);
+  assert.equal(f.hooks.allowed('4'), true);
+  f.talk('戻りました', '4');
+  await setImmediate();
+  assert.equal(f.conversation.mock.calls[1].arguments[0].voice.signal.aborted, false);
+});
+
+test('late notice completion cannot bring back a departed or opted-out participant', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  const notice = Promise.withResolvers<void>();
+  f.send.mock.mockImplementation(() => notice.promise);
+  f.move('4');
+  f.move('5');
+  f.move('6');
+  await setImmediate();
+  assert.equal(f.send.mock.callCount(), 1);
+  f.move('4', null);
+  await f.command('leave', '5');
+  notice.resolve();
+  await setImmediate();
+  assert.deepEqual([...f.hooks.participants()].sort(), ['1', '2', '3', '6']);
+  f.talk('退出済み', '4');
+  f.talk('認識オフ', '5');
+  await setImmediate();
+  assert.equal(f.conversation.mock.callCount(), 0);
+});
+
+test('a failed late notice leaves the newcomer out while the original participants can keep talking', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  f.send.mock.mockImplementationOnce(async () => { throw new Error('private diagnostic'); });
+  f.move('4');
+  await setImmediate();
+  assert.equal(f.send.mock.callCount(), 1);
+  assert.equal(f.hooks.allowed('4'), false);
+  assert.equal(f.hooks.allowed('2'), true);
+  f.talk('対象外', '4');
+  f.talk('聞こえますか', '2');
+  await setImmediate();
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].requesterId), ['2']);
+  assert.equal(f.transport.destroy.mock.callCount(), 0);
+});
+
 test('voice volume controls local playback during a call and validates the percentage and admin rights', async t => {
   const f = fixture(t);
   const item = (await definitions(f.ctx)).find(x => x.name === 'voice')!;
@@ -242,12 +328,16 @@ test('long voice histories paginate without splitting emoji, interpreting mentio
   assert.match(await f.command('history', '1', f.guild, f.channel, 4), /1〜3/);
 });
 
-test('remote synthesis is disclosed in private join responses', async t => {
+test('remote synthesis is disclosed in private join responses and in notices for later arrivals', async t => {
   const f = fixture(t);
   Object.assign(f.speech, { remoteVoice: 'custom' });
   assert.match(await f.command('join'), /外部の音声合成 API/);
   assert.match(await f.command('join', '2'), /外部の音声合成 API/);
   assert.equal(f.send.mock.callCount(), 0);
+  f.move('4');
+  await setImmediate();
+  assert.equal(f.send.mock.callCount(), 1);
+  assert.match(f.send.mock.calls[0].arguments[0].content, /外部の音声合成 API/);
   assert.deepEqual(f.played, []);
   assert.equal(f.conversation.mock.callCount(), 0);
 });
@@ -305,6 +395,9 @@ test('voice warms the actual channel only on call start and explicit re-enrollme
   await f.command('join', '1', f.guild, { id: '789' } as VoiceChannel);
   await f.command('join');
   await f.command('join', '2');
+  f.move('4');
+  await setImmediate();
+  assert.equal(f.hooks.allowed('4'), true);
   assert.equal(warmup.mock.callCount(), 1);
   await f.command('leave', '2');
   await f.command('join', '2');
@@ -491,7 +584,7 @@ test('short utterances reach the AI, which may stay silent and then answer the n
   assert.match(await f.command('status'), /再生しました/);
 });
 
-test('voice checks current talkers on connection and keeps transcripts out of status', async t => {
+test('voice checks current talkers on connection and keeps transcripts out of status and late notices', async t => {
   const f = fixture(t);
   f.transport.resumeListening.mock.mockImplementation(() => {
     assert.equal(f.hooks.allowed('1'), true);
@@ -516,6 +609,10 @@ test('voice checks current talkers on connection and keeps transcripts out of st
   assert.doesNotMatch(status, /個人的な内容/);
   assert.match(await f.command('status', '2'), /受信中/);
   assert.equal(f.send.mock.callCount(), 0);
+  f.move('4');
+  await setImmediate();
+  assert.equal(f.send.mock.callCount(), 1);
+  assert.doesNotMatch(f.send.mock.calls[0].arguments[0].content, /個人的な内容/);
 });
 
 test('voice submits enrolled speakers with their trusted identity and a new id for each turn', async t => {
