@@ -1,23 +1,9 @@
-"""Local speech worker. Each request has one line of UTF-8 JSON in each direction."""
+"""Local recognition worker. Each request has one line of UTF-8 JSON in each direction."""
 import base64
 import json
 import os
 import sys
 from pathlib import Path
-
-
-def stereo_pcm(samples):
-    """Qwen's 24 kHz mono floats to Discord's 48 kHz interleaved stereo s16le."""
-    import numpy as np
-
-    mono = np.asarray(samples, dtype=np.float32)
-    if mono.ndim != 1 or not 0 < mono.size <= 30 * 24000 or not np.isfinite(mono).all():
-        raise ValueError("Invalid synthesized audio")
-    up = np.empty(mono.size * 2, dtype=np.float32)
-    up[::2] = mono
-    up[1:-1:2] = (mono[:-1] + mono[1:]) * 0.5
-    up[-1] = mono[-1]
-    return (np.clip(up, -1, 1) * 32767).astype("<i2").repeat(2).tobytes()
 
 
 def decode_pcm(data, *, allow_empty=False):
@@ -31,7 +17,7 @@ def decode_pcm(data, *, allow_empty=False):
     return pcm
 
 
-def respond(request, asr, tts):
+def respond(request, asr):
     op = request["op"]
     if op == "ready":
         return "ready"
@@ -55,8 +41,6 @@ def respond(request, asr, tts):
     data = request["data"]
     if op == "asr":
         return asr.transcribe(decode_pcm(data)).strip()[:1000]
-    if op == "tts" and tts is not None and isinstance(data, str) and 0 < len(data) <= 100:
-        return base64.b64encode(stereo_pcm(tts.synthesize(data))).decode("ascii")
     raise ValueError("Invalid request")
 
 
@@ -70,15 +54,11 @@ def main():
 
     root = here.parent / ".voice"
     asr = ASR(root)
-    tts = None
-    if "--asr-only" not in sys.argv[1:]:
-        from tts import TTS
-        tts = TTS(root)
     for line in sys.stdin.buffer:
         try:
-            result = respond(json.loads(line), asr, tts)
+            result = respond(json.loads(line), asr)
         except Exception:
-            # Do not echo user speech, generated text or library diagnostics.
+            # Do not echo user speech or library diagnostics.
             result = None
         print(json.dumps(result, ensure_ascii=False), file=out, flush=True)
         del line, result

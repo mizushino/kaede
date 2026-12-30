@@ -74,7 +74,7 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     await reply(voice.leave(guild.id, id));
   } else if (sub === 'status') {
     const current = voice.currentVoice(guild.id);
-    const source = current ? `\`${current}\`` : 'ローカル合成';
+    const source = current ? `\`${current}\`` : 'ローカル合成（Irodori-TTS v5 / CPU）';
     const summary = `このサーバーの読み上げは ${source}、音量は ${voice.currentVolume(guild.id)}% です。\n` + sharingNotice(ctx.sessionScope(i));
     await reply(channel?.type === ChannelType.GuildVoice ? summary + '\n' + voice.status(channel, id) : summary);
   } else if (sub === 'stop' || sub === 'set' || sub === 'volume') {

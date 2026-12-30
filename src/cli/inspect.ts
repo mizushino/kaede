@@ -77,14 +77,14 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
   if (env.VOICE_ENABLED === '1') {
     const remote = !!env.VOICE_API_BASE_URL;
     const label = remote ? '音声認識モデルと Opus（npm run voice:setup -- --asr-only）'
-      : 'ボイスチャットの音声モデルと Opus（セットアップは npm run voice:setup）';
+      : '音声認識、Irodori-TTS v5（CPU）と Opus（npm run voice:setup）';
     await check(label, async () => {
-      const { createLocalSpeech } = await import('../discord/voice/speech.js');
+      const { createLocalASR, createSpeech } = await import('../discord/voice/speech.js');
       const { default: OpusScript } = await import('opusscript');
       await import('@discordjs/voice');
       const codec = new OpusScript(48_000, 2);
       codec.delete();
-      const speech = createLocalSpeech(root, remote);
+      const speech = remote ? createLocalASR(root) : createSpeech(env, root);
       try {
         await speech.ready(AbortSignal.timeout(45_000));
         return true;

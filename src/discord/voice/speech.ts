@@ -1,8 +1,8 @@
-import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { apiVoice, voiceApiBaseUrl, type ApiVoice } from '../../core/config.js';
+import { IrodoriTTS } from './irodori_tts.js';
+import { launchWorker, SpeechWorker } from './worker.js';
 import { RemoteTTS } from './remote_tts.js';
 
 // A stream belongs to one utterance. Only finish can release text to the caller.
@@ -22,30 +22,37 @@ export interface Speech {
   close(): void;
 }
 
-// Drop the bot's environment and reapply Landlock with no writable roots.
-// Only the voice code, models and virtualenv are needed for local inference.
-export function launchSpeech(root = process.cwd(), asrOnly = false) {
-  const read = ['voice', '.voice'].map(dir => path.resolve(root, dir));
-  return spawn('/usr/bin/python3', [
-    '-I', '-S', path.resolve(root, 'scripts/restrict-writes.py'), JSON.stringify({ roots: [], read }),
-    path.join(read[1], 'venv/bin/python'), '-I', '-B', path.join(read[0], 'worker.py'),
-    ...(asrOnly ? ['--asr-only'] : []),
-  ], {
-    cwd: root, stdio: ['pipe', 'pipe', 'ignore'],
-    env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', OPENBLAS_NUM_THREADS: '1' },
-  });
+export function createLocalASR(root = process.cwd()) {
+  const code = path.resolve(root, 'voice');
+  const models = path.resolve(root, '.voice');
+  return new LocalASR(() => launchWorker(root, [code, models], [
+    path.join(models, 'venv/bin/python'), '-I', '-B', path.join(code, 'worker.py'),
+  ]));
 }
 
-export function createLocalSpeech(root: string, asrOnly: boolean) {
-  return new LocalSpeech(() => launchSpeech(root, asrOnly));
-}
-
-// In remote mode only the spoken reply and its voice settings leave the
-// speech subsystem. User audio always goes to the local recognition worker.
+// User audio always goes to the local recognition worker. Only the generated
+// reply and voice settings go to the synthesis worker or configured API.
 export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = process.cwd()): Speech {
-  if (!env.VOICE_API_BASE_URL) return createLocalSpeech(root, false);
-  const base = voiceApiBaseUrl(env.VOICE_API_BASE_URL);
-  const asr = createLocalSpeech(root, true);
+  const asr = createLocalASR(root);
+  const tts = env.VOICE_API_BASE_URL
+    ? remoteSynthesis(voiceApiBaseUrl(env.VOICE_API_BASE_URL), env, root)
+    : new IrodoriTTS(root);
+  return {
+    ...('remoteVoice' in tts && { remoteVoice: tts.remoteVoice, forVoice: tts.forVoice }),
+    async ready(signal) {
+      await Promise.all([asr.ready(signal), tts.ready(signal)]);
+    },
+    startRecognition: signal => asr.startRecognition(signal),
+    transcribe: (pcm, signal) => asr.transcribe(pcm, signal),
+    synthesize: (text, signal) => tts.synthesize(text, signal),
+    close() {
+      tts.close();
+      asr.close();
+    },
+  };
+}
+
+function remoteSynthesis(base: string, env: NodeJS.ProcessEnv, root: string) {
   // The bot removes the key from its environment immediately after startup.
   const apiKey = env.VOICE_API_KEY;
   const clients = new Map<ApiVoice, RemoteTTS>();
@@ -63,78 +70,28 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
   const tts = forVoice(remoteVoice);
   return {
     remoteVoice, forVoice,
-    async ready(signal) {
-      await Promise.all([asr.ready(signal), tts.ready(signal)]);
-    },
-    startRecognition: signal => asr.startRecognition(signal),
-    transcribe: (pcm, signal) => asr.transcribe(pcm, signal),
-    synthesize: (text, signal) => tts.synthesize(text, signal),
+    ready: (signal: AbortSignal) => tts.ready(signal),
+    synthesize: (text: string, signal: AbortSignal) => tts.synthesize(text, signal),
     close() {
       for (const client of clients.values()) client.close();
-      asr.close();
     },
   };
 }
 
-// One warm worker per bot. Serialize calls from different guilds so
-// a response always belongs to the outstanding request. Stream cancellation
-// is per utterance. Aborting a one-shot request discards the whole pipe.
-export class LocalSpeech implements Speech {
-  private worker?: ReturnType<LocalSpeech['open']>;
-  private tail = Promise.resolve();
+export class LocalASR extends SpeechWorker {
   private streaming = false;
   private nextId = 0;
 
-  constructor(private readonly launch = launchSpeech) {}
-
-  private open() {
-    const child = this.launch();
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    const worker = { child, lines, replies: lines[Symbol.asyncIterator]() };
-    const closed = () => {
-      lines.close();
-      if (this.worker === worker) this.worker = undefined;
-    };
-    child.once('error', closed);
-    child.once('close', closed);
-    child.stdin.on('error', () => child.kill('SIGKILL'));
-    lines.on('error', () => child.kill('SIGKILL'));
-    return worker;
-  }
-
-  private request(op: string, signal: AbortSignal, data?: string, stream?: { id: string; valid(): boolean }) {
-    const next = this.tail.then(async () => {
-      signal.throwIfAborted();
-      // A restarted worker cannot recognize just the tail of a previous stream.
-      if (stream && !stream.valid()) throw new Error('Recognition stream closed');
-      const worker = this.worker ??= this.open();
-      const timeout = AbortSignal.timeout(op === 'tts' ? 180_000 : 45_000);
-      // Drain the reply to an in-flight stream operation on speaker departure.
-      // Killing the shared worker here would discard every other speaker too.
-      const deadline = stream ? timeout : AbortSignal.any([signal, timeout]);
-      const abort = () => this.close();
-      deadline.addEventListener('abort', abort, { once: true });
-      let result: unknown;
-      try {
-        worker.child.stdin.write(JSON.stringify({ op, data, id: stream?.id }) + '\n');
-        const { value, done } = await worker.replies.next();
-        deadline.throwIfAborted();
-        if (done) throw new Error('Speech worker stopped');
-        result = JSON.parse(value);
-      } catch (error) {
-        this.close();
-        throw error;
-      } finally {
-        deadline.removeEventListener('abort', abort);
-      }
-      if (typeof result !== 'string') {
-        if (!stream) this.close();
-        throw new Error('Speech inference failed');
-      }
-      return result;
-    });
-    this.tail = next.then(() => {}, () => {});
-    return next;
+  private async request(op: string, signal: AbortSignal, data?: string, stream?: { id: string; valid(): boolean }) {
+    const result = await this.run(signal, 45_000, async pipe => {
+      pipe.send({ op, data, id: stream?.id });
+      const reply = await pipe.receive();
+      // A failed stream is isolated by the Python worker. Keep its peers alive.
+      if (typeof reply !== 'string' && !stream) throw new Error('Speech inference failed');
+      return reply;
+    }, stream);
+    if (typeof result !== 'string') throw new Error('Speech inference failed');
+    return result;
   }
 
   async ready(signal: AbortSignal) {
@@ -186,18 +143,5 @@ export class LocalSpeech implements Speech {
 
   transcribe(pcm: Buffer, signal: AbortSignal) {
     return this.request('asr', signal, pcm.toString('base64'));
-  }
-
-  async synthesize(text: string, signal: AbortSignal) {
-    const pcm = Buffer.from(await this.request('tts', signal, text), 'base64');
-    if (!pcm.length || pcm.length % 4 || pcm.length > 30 * 48000 * 4) throw new Error('Invalid speech output');
-    return pcm;
-  }
-
-  close() {
-    const worker = this.worker;
-    this.worker = undefined;
-    worker?.lines.close();
-    worker?.child.kill('SIGKILL');
   }
 }

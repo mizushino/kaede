@@ -12,6 +12,6 @@ bash voice/setup-asr.sh
 if [[ ${1:-} == --asr-only ]]; then
   npm run voice:check -- --asr-only
 else
-  bash voice/setup-tts.sh
+  bash voice/setup-irodori.sh
   npm run voice:check
 fi

@@ -193,7 +193,12 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
     'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n', '11', '12',
     'y', 'y', '', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '3', '2', '15', '3', 'y',
   ];
-  await saveWizard(input(detailed), root, p.id, false);
+  const io = input(detailed);
+  const output = t.mock.method(io, 'print');
+  await saveWizard(io, root, p.id, false);
+  const summary = output.mock.calls.map(call => call.arguments[0]).join('\n');
+  assert.match(summary, /ボイスチャット.*Irodori-TTS v5.*CPU/);
+  assert.match(summary, /npm run voice:setup$/m);
   const installed = execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }).trim().split('\n');
   assert.deepEqual(installed.sort(), tree(p.template).files.sort());
   assert.ok(installed.includes('growth/interests.json'));
@@ -537,10 +542,15 @@ test('speech settings bind the hidden key to the remote endpoint and keep doctor
   const { root, p } = fixture(t);
   const current = () => resolveBotEnv(p.id, {}, root);
   const advanced = { '詳細設定': 'y' };
-  await saveWizard(input([
+  const io = input([
     ...basic.slice(0, 14), 'n', 'y', 'y', 'https://voice.invalid/wrong',
     'https://voice.invalid/v1/', apiKey, 'voice1', '', '', 'y',
-  ]), root, p.id, false);
+  ]);
+  const output = t.mock.method(io, 'print');
+  await saveWizard(io, root, p.id, false);
+  const summary = output.mock.calls.map(call => call.arguments[0]).join('\n');
+  assert.match(summary, /ボイスチャット（外部音声合成）/);
+  assert.match(summary, /npm run voice:setup -- --asr-only/);
   assert.equal(current().VOICE_API_BASE_URL, 'https://voice.invalid/v1');
   assert.equal(current().VOICE_API_KEY, apiKey);
   assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /private-test-key/);

@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { test, type TestContext } from 'node:test';
-import { LocalSpeech } from '../src/discord/voice/speech.js';
-
-test('VoiceDesign sends a Japanese description without a named speaker', {
-  skip: process.platform !== 'linux',
-}, () => {
-  execFileSync('/usr/bin/python3', ['-I', '-S', '-B', 'tests/fixtures/voice_design.py']);
-});
+import { LocalASR } from '../src/discord/voice/speech.js';
 
 // Test the production pipe and cancellation logic without downloading model weights.
 function fixture(t: TestContext, streaming = true) {
@@ -16,9 +10,6 @@ function fixture(t: TestContext, streaming = true) {
     const streams = new Map();
     lines.on('line', line => {
       const { op, data, id } = JSON.parse(line);
-      if (data === 'crash') process.exit(1);
-      if (data === 'wait') return;
-      if (data === 'fail') return console.log('null');
       if (op === 'ready') return console.log('"ready"');
       if (op === 'asr_stream_ready') return console.log(${streaming} ? '"ready"' : '"unavailable"');
       if (op === 'asr_cancel') {
@@ -36,11 +27,17 @@ function fixture(t: TestContext, streaming = true) {
         streams.set(id, (streams.get(id) ?? '') + text);
         return console.log('"ok"');
       }
-      if (op === 'asr') return console.log(JSON.stringify(Buffer.from(data, 'base64').toString()));
-      console.log(JSON.stringify(Buffer.from(data).toString('base64')));
+      if (op === 'asr') {
+        const text = Buffer.from(data, 'base64').toString();
+        if (text === 'crash') process.exit(1);
+        if (text === 'wait') return;
+        if (text === 'fail') return console.log('null');
+        return console.log(JSON.stringify(text));
+      }
+      process.exit(1);
     });
   `], { stdio: ['pipe', 'pipe', 'ignore'] }));
-  const speech = new LocalSpeech(launch);
+  const speech = new LocalASR(launch);
   t.after(() => speech.close());
   return { launch, speech, signal: AbortSignal.timeout(5000) };
 }
@@ -91,12 +88,12 @@ test('speech worker serializes large concurrent requests, can stop and reinitial
   const { speech, signal, launch } = fixture(t);
   await speech.ready(signal);
   const payload = 'あいうえ'.repeat(20_000);
-  const [result, pcm] = await Promise.all([
+  const [result, other] = await Promise.all([
     speech.transcribe(Buffer.from('大きな発話'.repeat(20_000)), signal),
-    speech.synthesize(payload, signal),
+    speech.transcribe(Buffer.from(payload), signal),
   ]);
   assert.equal(result, '大きな発話'.repeat(20_000));
-  assert.equal(pcm.toString(), payload);
+  assert.equal(other, payload);
   assert.equal(launch.mock.callCount(), 1);
   speech.close();
   await speech.ready(signal);
@@ -107,15 +104,14 @@ test('aborted, malformed and crashed worker requests cannot poison the next conv
   const { speech, signal, launch } = fixture(t);
   await speech.ready(signal);
   const controller = new AbortController();
-  const pending = speech.synthesize('wait', controller.signal);
+  const pending = speech.transcribe(Buffer.from('wait'), controller.signal);
   const next = speech.transcribe(Buffer.from('次の発話'), signal);
   await Promise.resolve();
   controller.abort();
   await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(await next, '次の発話');
   assert.equal(launch.mock.callCount(), 2);
-  await assert.rejects(speech.synthesize('fail', signal), /inference failed/);
-  await assert.rejects(speech.synthesize('crash', signal), /stopped/);
-  await assert.rejects(speech.synthesize('123', signal), /Invalid speech output/);
+  await assert.rejects(speech.transcribe(Buffer.from('fail'), signal), /inference failed/);
+  await assert.rejects(speech.transcribe(Buffer.from('crash'), signal), /stopped/);
   await speech.ready(signal);
 });

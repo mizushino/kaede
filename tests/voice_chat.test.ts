@@ -16,7 +16,7 @@ import { definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
 import { VoiceChat } from '../src/discord/voice/chat.js';
 import type { connectVoice } from '../src/discord/voice/transport.js';
-import { createSpeech, LocalSpeech, type Speech } from '../src/discord/voice/speech.js';
+import { createSpeech, LocalASR, type Speech } from '../src/discord/voice/speech.js';
 import { askDiscordQuestion } from '../src/discord/questions.js';
 
 type Warmup = NonNullable<ConstructorParameters<typeof VoiceChat>[4]>;
@@ -522,7 +522,7 @@ function useRemoteSpeech(t: TestContext, f: ReturnType<typeof fixture>, root?: s
     bodies.push(JSON.parse(options.body as string));
     return new Response(Uint8Array.of(1, 0), { headers: { 'Content-Type': 'audio/pcm' } });
   });
-  t.mock.method(LocalSpeech.prototype, 'ready', async () => {});
+  t.mock.method(LocalASR.prototype, 'ready', async () => {});
   const remote = createSpeech({ VOICE_API_BASE_URL: 'https://voice.invalid/v1', VOICE_API_VOICE: 'voice3' }, root);
   Object.assign(f.speech, remote, { transcribe: f.speech.transcribe });
   f.conversation.mock.mockImplementation(async message => { await message.voice.speak(message.content); });

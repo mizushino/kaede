@@ -14,7 +14,7 @@ from worker import respond
 
 
 def call(op, key="a", pcm=b"\x01\x00"):
-    return respond({"op": op, "id": key, "data": base64.b64encode(pcm).decode()}, asr, None)
+    return respond({"op": op, "id": key, "data": base64.b64encode(pcm).decode()}, asr)
 
 
 model = runner.OnnxTranscriber.return_value
