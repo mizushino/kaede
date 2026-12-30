@@ -61,7 +61,7 @@ const volumePercent = z.int().min(1).max(100);
 const interrupted = '返事の読み上げを中断しました。';
 
 const listening = '**この通話では音声認識が有効です。** 途中参加者も含め、Bot と自分で停止した人を除く全員が対象です。'
-  + '\n自分だけ停止するには `/voice leave`。再開は `/voice join`、状態の確認は `/voice status` です。'
+  + '\n自分だけ停止するには `/voice leave`。次の通話でも停止したままです。再開は `/voice join`、状態の確認は `/voice status` です。'
   + '\n読み上げ中も発話を文字にして AI に送り、通話のチャットと同じ履歴・ツールを使います。必要なときに返事をします。返事は音声のみです。操作の承認はチャットで行います。'
   + '\n停止後も履歴は残ります。GROWTH が有効なら発話と返事を保存して学習に使い、設定により学習用 AI にも送ります。自分の履歴は `/voice history` で確認できます。';
 
@@ -81,6 +81,7 @@ export class VoiceChat {
   private readonly rooms = new Map<string, Room>();
   private readonly voices = new GuildOverrides('voices.json', apiVoice);
   private readonly volumes = new GuildOverrides('volumes.json', volumePercent);
+  private readonly optOuts = new GuildOverrides<string[] | null>('voice-opt-outs.json', z.array(z.string().regex(/^\d{1,20}$/)));
   private closed = false;
 
   constructor(
@@ -188,17 +189,30 @@ export class VoiceChat {
     }
   }
 
+  private resumeUser(room: Room, userId: string) {
+    if (!room.optedOut.has(userId)) return true;
+    const remaining = [...room.optedOut].filter(id => id !== userId);
+    try {
+      this.optOuts.set(room.channel.guild.id, remaining.length ? remaining : undefined);
+      room.optedOut.delete(userId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async join(channel: VoiceChannel, userId: string, sharingNotice = '') {
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
     const guildId = channel.guild.id;
     const notice = this.notice(sharingNotice);
+    const settingsError = '音声認識の停止設定を確認・更新できません。管理者は voice-opt-outs.json と保存先の権限を確認してください。';
     const existing = this.rooms.get(guildId);
     const speaker = newSpeaker();
     if (existing) {
       if (existing.channel.id !== channel.id) return 'このサーバーの別の通話に参加中です。';
       if (!existing.connected) return '接続中です。少し待ってからもう一度お試しください。';
-      existing.optedOut.delete(userId);
+      if (!this.resumeUser(existing, userId)) return settingsError;
       const added = !existing.speakers.has(userId);
       if (added) existing.speakers.set(userId, speaker);
       existing.transport!.resumeListening();
@@ -207,10 +221,13 @@ export class VoiceChat {
       return notice;
     }
     if (!channel.joinable || !channel.speakable) return 'チャンネルの空きと、Bot の閲覧・接続・発言権限を確認してください。';
+    // A corrupt preference file must not silently opt everyone back in.
+    const optedOut = this.optOuts.get(guildId, null);
+    if (optedOut === null) return settingsError;
 
     // Reserve before the first await. A concurrent join must never move the bot.
     const room: Room = {
-      channel, speakers: new Map([[userId, speaker]]), optedOut: new Set(), announcing: false,
+      channel, speakers: new Map([[userId, speaker]]), optedOut: new Set(optedOut), announcing: false,
       connected: false, queue: [], busy: false, reported: new Set(),
       asr: { streamed: 0, offline: 0, waitMs: 0, maxMs: 0 },
       waiting: [], pending: 0,
@@ -248,6 +265,10 @@ export class VoiceChat {
       await room.transport.ready(signal);
       signal.throwIfAborted();
       if (!present(channel, userId)) throw new Error('Caller left');
+      if (!this.resumeUser(room, userId)) {
+        this.end(room);
+        return settingsError;
+      }
       room.connected = true;
       logger.log('[Voice] 接続完了。音声の受信を開始します。');
       this.addPresent(room);
@@ -278,12 +299,19 @@ export class VoiceChat {
 
   leave(guildId: string, userId: string) {
     const room = this.rooms.get(guildId);
-    if (!room) return 'あなたの音声認識はオフです。';
-    room.optedOut.add(userId);
-    this.removeSpeaker(room, userId);
-    return 'あなたの音声認識を終了しました。再開は /voice join です。';
+    const optedOut = room?.optedOut ?? new Set(this.optOuts.get(guildId));
+    optedOut.add(userId);
+    if (room) this.removeSpeaker(room, userId);
+    try {
+      this.optOuts.set(guildId, [...optedOut]);
+    } catch {
+      return '停止設定を保存できませんでした。次の通話で音声認識が再開する場合があります。管理者に保存先の確認を依頼してください。';
+    }
+    return 'あなたの音声認識を終了しました。このサーバーでは次回からもオフです。再開は /voice join です。';
   }
 
+  // Moving or disconnecting only revokes the current participant's stream.
+  // Only an explicit /voice leave changes their saved preference.
   private removeSpeaker(room: Room, userId: string) {
     const speaker = room.speakers.get(userId);
     if (!speaker) return;

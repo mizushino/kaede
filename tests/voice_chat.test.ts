@@ -64,13 +64,19 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const conversation = t.mock.fn<ConstructorParameters<typeof VoiceChat>[1]>(async message => {
     message.voice.speak('返事' + message.content + '。');
   });
-  const voice = new VoiceChat(client as unknown as Client, conversation, speech, connect, warmup);
+  const createVoice = () => new VoiceChat(client as unknown as Client, conversation, speech, connect, warmup);
+  let voice = createVoice();
   t.after(() => {
     voice.close();
     process.env = previous;
     fs.rmSync(workspace, { recursive: true, force: true });
   });
   const ctx = { voice, promptLoader: new PromptLoader(workspace), sessionScope: () => 'server' } as unknown as Commands;
+  function restart() {
+    voice.close();
+    voice = createVoice();
+    ctx.voice = voice;
+  }
   async function command(sub: string, id = '1', server = guild, origin?: VoiceChannel, value?: number | string) {
     let output = '';
     const check = ({ flags }: { flags: number }) => assert.equal(flags, MessageFlags.Ephemeral);
@@ -95,8 +101,8 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const setVoice = (value: string, id = '3', server = guild) => command('set', id, server, undefined, value);
   const setVolume = (value: number, id = '3', server = guild) => command('volume', id, server, undefined, value);
   const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text));
-  return { ctx, voice, client, guild, channel, send, move, command, setVoice, setVolume, workspace, speech, connect, transport,
-    get hooks() { return hooks; }, conversation, played, talk };
+  return { ctx, client, guild, channel, send, move, restart, command, setVoice, setVolume, workspace, speech, connect, transport,
+    get voice() { return voice; }, get hooks() { return hooks; }, conversation, played, talk };
 }
 
 test('voice is optional, guild-only, checks permissions and listens to the humans present in the call', async t => {
@@ -257,6 +263,66 @@ test('a failed late notice leaves the newcomer out while the original participan
   await setImmediate();
   assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].requesterId), ['2']);
   assert.equal(f.transport.destroy.mock.callCount(), 0);
+});
+
+test('an opt-out survives mute changes, re-entry and a restart until that user explicitly rejoins', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  await f.command('leave', '2');
+  f.move('2', f.channel, { mute: true });
+  f.move('2');
+  f.move('2', null);
+  f.move('2');
+  await f.command('join', '3');
+  await setImmediate();
+  assert.equal(f.hooks.allowed('2'), false);
+  assert.match(await f.command('status', '2'), /オフ/);
+  assert.equal(f.send.mock.callCount(), 0);
+  f.restart();
+  await f.command('join');
+  assert.equal(f.hooks.allowed('1'), true);
+  assert.equal(f.hooks.allowed('2'), false);
+  f.talk('認識オフ', '2');
+  await setImmediate();
+  assert.equal(f.conversation.mock.callCount(), 0);
+  await f.command('join', '2');
+  assert.equal(f.hooks.allowed('2'), true);
+  f.talk('再開', '2');
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事再開。']);
+  await f.command('stop', '3');
+  await f.command('join');
+  assert.equal(f.hooks.allowed('2'), true);
+});
+
+test('leaving before a call disables automatic enrollment only in that guild', async t => {
+  const f = fixture(t);
+  await f.command('leave', '2');
+  await f.command('join');
+  assert.equal(f.hooks.allowed('2'), false);
+  const other = { id: '789', voiceStates: { cache: new Map() } };
+  const channel = { ...f.channel, id: '987', guild: other };
+  for (const id of ['1', '2']) {
+    other.voiceStates.cache.set(id, { ...f.guild.voiceStates.cache.get(id), guild: other, channel, channelId: channel.id });
+  }
+  await f.command('join', '1', other);
+  assert.equal(f.hooks.allowed('2'), true);
+  assert.match(await f.command('status', '2'), /オフ/);
+});
+
+test('a failed opt-out save still stops the user and unreadable preferences block automatic capture on restart', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  fs.mkdirSync(path.join(f.workspace, 'voice-opt-outs.json'));
+  assert.match(await f.command('leave', '2'), /保存できません/);
+  f.move('2', null);
+  f.move('2');
+  await setImmediate();
+  assert.equal(f.hooks.allowed('2'), false);
+  assert.equal(f.hooks.allowed('1'), true);
+  f.restart();
+  assert.match(await f.command('join'), /停止設定/);
+  assert.equal(f.connect.mock.callCount(), 1);
 });
 
 test('voice volume controls local playback during a call and validates the percentage and admin rights', async t => {
@@ -494,10 +560,7 @@ test('voice set is admin-only, works outside calls and persists per guild withou
   assert.match(await f.setVoice('voice1', '2', other), /権限/);
   assert.match(await f.setVoice('voice1', '1', other), /voice1/);
   assert.equal(f.connect.mock.callCount(), 0);
-  f.voice.close();
-  const restored = new VoiceChat(f.client as unknown as Client, f.conversation, f.speech, f.connect);
-  t.after(() => restored.close());
-  f.ctx.voice = restored;
+  f.restart();
   assert.match(await f.command('status', '3'), /voice2.*70%/);
   assert.match(await f.command('status', '1', other), /voice1.*100%/);
   assert.match(await f.setVoice('voice3', '1'), /voice3/);
