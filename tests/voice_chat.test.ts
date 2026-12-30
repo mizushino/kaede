@@ -27,10 +27,17 @@ function fixture(t: TestContext, warmup?: Warmup) {
   fs.writeFileSync(path.join(workspace, 'personality.md'), 'わかばです。');
   const client = Object.assign(new EventEmitter(), { user: { id: '99' } });
   const guild = { id: '123', voiceStates: { cache: new Map() } };
-  const channel = { id: '456', type: ChannelType.GuildVoice, guild, joinable: true, speakable: true } as unknown as VoiceChannel;
-  for (const id of ['1', '2', '3', '99']) {
-    guild.voiceStates.cache.set(id, { channel, channelId: channel.id, member: { user: { username: 'user-' + id, bot: id === '99' } } });
+  const send = t.mock.fn(async (_options: { content: string; allowedMentions: { parse: string[] } }) => {});
+  const channel = { id: '456', type: ChannelType.GuildVoice, guild, joinable: true, speakable: true, send } as unknown as VoiceChannel;
+  function move(id: string, target: VoiceChannel | null = channel, { mute = false, bot = id === '99' } = {}) {
+    const member = { id, user: { id, username: 'user-' + id, bot } };
+    const before = guild.voiceStates.cache.get(id) ?? { guild, id, member, channel: null, channelId: null };
+    const after = { guild, id, member, channel: target, channelId: target?.id ?? null, mute };
+    if (target) guild.voiceStates.cache.set(id, after);
+    else guild.voiceStates.cache.delete(id);
+    client.emit('voiceStateUpdate', before, after);
   }
+  for (const id of ['1', '2', '3', '99']) move(id);
   const previous = process.env;
   process.env = { ...previous, CONFIG_DIR: workspace, AGENT_MODEL: 'chat', BOT_ADMIN_IDS: '3', GROWTH_MODEL: 'private' };
   const speech: Speech = {
@@ -88,11 +95,11 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const setVoice = (value: string, id = '3', server = guild) => command('set', id, server, undefined, value);
   const setVolume = (value: number, id = '3', server = guild) => command('volume', id, server, undefined, value);
   const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text));
-  return { ctx, voice, client, guild, channel, command, setVoice, setVolume, workspace, speech, connect, transport,
+  return { ctx, voice, client, guild, channel, send, move, command, setVoice, setVolume, workspace, speech, connect, transport,
     get hooks() { return hooks; }, conversation, played, talk };
 }
 
-test('voice is optional, guild-only, checks channel permissions and only subscribes to participants', async t => {
+test('voice is optional, guild-only, checks permissions and listens to the humans present in the call', async t => {
   const f = fixture(t);
   const item = (await definitions(f.ctx)).find(x => x.name === 'voice')!;
   assert.deepEqual(item.contexts, [InteractionContextType.Guild]);
@@ -111,9 +118,11 @@ test('voice is optional, guild-only, checks channel permissions and only subscri
   assert.equal(f.connect.mock.callCount(), 0);
   assert.match(await f.command('join'), /AI.*返事は音声のみ/);
   assert.equal(f.hooks.allowed('1'), true);
-  assert.equal(f.hooks.allowed('2'), false);
+  assert.equal(f.hooks.allowed('2'), true);
+  assert.equal(f.hooks.allowed('3'), true);
   assert.equal(f.hooks.allowed('99'), false);
-  assert.match(await f.command('status', '2'), /オフ/);
+  assert.deepEqual([...f.hooks.participants()].sort(), ['1', '2', '3']);
+  assert.match(await f.command('status', '2'), /オン/);
   assert.match(await f.command('stop', '2'), /権限/);
   assert.equal(f.transport.destroy.mock.callCount(), 0);
   await f.command('stop', '3');
@@ -121,6 +130,47 @@ test('voice is optional, guild-only, checks channel permissions and only subscri
   f.ctx.voice = undefined;
   assert.equal((await definitions(f.ctx)).some(x => x.name === 'voice'), false);
   assert.match(await f.command('join'), /無効/);
+});
+
+test('voice waits for the connection and enrolls whoever is present when it becomes ready', async t => {
+  const f = fixture(t);
+  const ready = Promise.withResolvers<void>();
+  f.transport.ready.mock.mockImplementationOnce(() => ready.promise);
+  const start = t.mock.fn(() => recognition(t, '早すぎる音声'));
+  f.speech.startRecognition = start;
+  const joining = f.command('join');
+  await setImmediate();
+  assert.equal(f.send.mock.callCount(), 0);
+  assert.match(await f.command('join', '2'), /接続中/);
+  for (const id of ['1', '2', '3']) {
+    assert.equal(f.hooks.allowed(id), false);
+    assert.equal(f.hooks.startRecognition!(id), undefined);
+    f.talk('接続前', id);
+  }
+  f.move('3', null);
+  f.move('4');
+  ready.resolve();
+  assert.match(await joining, /返事は音声のみ/);
+  assert.deepEqual([...f.hooks.participants()].sort(), ['1', '2', '4']);
+  assert.equal(start.mock.callCount(), 0);
+  assert.equal(f.conversation.mock.callCount(), 0);
+  assert.equal(f.send.mock.callCount(), 0);
+});
+
+test('voice join discloses recognition privately and needs no permission to post in the call chat', async t => {
+  const f = fixture(t);
+  f.send.mock.mockImplementation(async () => { throw new Error('Missing permissions'); });
+  const content = await f.command('join');
+  assert.match(content, /AI/);
+  assert.match(content, /文字/);
+  assert.match(content, /\/voice leave/);
+  assert.match(content, /このサーバーのほかのチャンネル/);
+  assert.match(content, /GROWTH/);
+  assert.equal(f.hooks.allowed('2'), true);
+  f.talk('こんにちは', '2');
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事こんにちは。']);
+  assert.equal(f.send.mock.callCount(), 0);
 });
 
 test('voice volume controls local playback during a call and validates the percentage and admin rights', async t => {
@@ -192,11 +242,12 @@ test('long voice histories paginate without splitting emoji, interpreting mentio
   assert.match(await f.command('history', '1', f.guild, f.channel, 4), /1〜3/);
 });
 
-test('remote synthesis is disclosed to every participant joining the call', async t => {
+test('remote synthesis is disclosed in private join responses', async t => {
   const f = fixture(t);
   Object.assign(f.speech, { remoteVoice: 'custom' });
   assert.match(await f.command('join'), /外部の音声合成 API/);
   assert.match(await f.command('join', '2'), /外部の音声合成 API/);
+  assert.equal(f.send.mock.callCount(), 0);
   assert.deepEqual(f.played, []);
   assert.equal(f.conversation.mock.callCount(), 0);
 });
@@ -246,13 +297,16 @@ test('joining a call explains where voice history is shared', async t => {
   assert.match(await f.command('join'), /ボイスチャンネル内のチャット/);
 });
 
-test('voice prepares the actual channel once per participant without waiting or creating a turn', async t => {
+test('voice warms the actual channel only on call start and explicit re-enrollment', async t => {
   const pending = Promise.withResolvers<void>();
   const warmup = t.mock.fn<Warmup>(() => pending.promise);
   const warn = t.mock.method(logger, 'warn', () => {});
   const f = fixture(t, warmup);
   await f.command('join', '1', f.guild, { id: '789' } as VoiceChannel);
   await f.command('join');
+  await f.command('join', '2');
+  assert.equal(warmup.mock.callCount(), 1);
+  await f.command('leave', '2');
   await f.command('join', '2');
   assert.deepEqual(warmup.mock.calls.map(c => c.arguments.slice(0, 3)), [
     ['456', '123', '1'], ['456', '123', '2'],
@@ -285,6 +339,7 @@ test('voice warmup errors stay private and do not interrupt joining or speaking'
     return Promise.reject(new Error('private diagnostic'));
   });
   for (const user of ['1', '2']) {
+    if (user === '2') await f.command('leave', user);
     assert.match(await f.command('join', user), /返事は音声のみ/);
     assert.doesNotMatch(await f.command('status', user), /失敗|private/);
     f.talk('テスト', user);
@@ -414,7 +469,7 @@ test('voice3 uses the same Base preset for the greeting and later replies on eve
     await setImmediate();
     assert.deepEqual(bodies.splice(0), [expected('[calm] こんにちは！ふふ、聞こえてるよ。'), expected('[calm] 今日は何をする？')]);
     assert.equal(f.played.length, (i + 1) * 2);
-    await f.command('leave');
+    await f.command('stop', '3');
   }
 });
 
@@ -436,7 +491,7 @@ test('short utterances reach the AI, which may stay silent and then answer the n
   assert.match(await f.command('status'), /再生しました/);
 });
 
-test('voice checks current talkers after consent and reports individual progress without transcripts', async t => {
+test('voice checks current talkers on connection and keeps transcripts out of status', async t => {
   const f = fixture(t);
   f.transport.resumeListening.mock.mockImplementation(() => {
     assert.equal(f.hooks.allowed('1'), true);
@@ -444,15 +499,13 @@ test('voice checks current talkers after consent and reports individual progress
   });
   await f.command('join');
   assert.match(await f.command('status'), /まだ音声が届いていません/);
-  assert.match(await f.command('status', '2'), /自分|ご自身/);
-  await f.command('join', '2');
-  assert.equal(f.transport.resumeListening.mock.callCount(), 2);
+  assert.ok(f.transport.resumeListening.mock.callCount() > 0);
   assert.match(await f.command('status', '2'), /受信中/);
   f.hooks.input?.('1', 'quiet');
   assert.match(await f.command('status'), /短すぎ/);
-  f.guild.voiceStates.cache.get('1').mute = true;
+  f.move('1', f.channel, { mute: true });
   assert.match(await f.command('status'), /ミュート/);
-  f.guild.voiceStates.cache.get('1').mute = false;
+  f.move('1');
   f.talk(' ');
   await setImmediate();
   assert.match(await f.command('status'), /聞き取れません/);
@@ -462,14 +515,16 @@ test('voice checks current talkers after consent and reports individual progress
   assert.match(status, /再生しました/);
   assert.doesNotMatch(status, /個人的な内容/);
   assert.match(await f.command('status', '2'), /受信中/);
+  assert.equal(f.send.mock.callCount(), 0);
 });
 
-test('voice submits only consenting speakers to chat with their trusted identity and a new id for each turn', async t => {
+test('voice submits enrolled speakers with their trusted identity and a new id for each turn', async t => {
   const f = fixture(t);
   await f.command('join');
-  await f.command('join', '2');
+  await f.command('leave', '3');
   assert.equal(f.connect.mock.callCount(), 1);
-  f.talk('無断', '3');
+  f.talk('除外', '3');
+  f.talk('Bot', '99');
   f.talk('一');
   f.talk('二', '2');
   f.talk('三');
@@ -491,7 +546,7 @@ test('voice submits only consenting speakers to chat with their trusted identity
   assert.equal(turns[0].voice.signal.aborted, true);
   assert.equal(turns[1].voice.signal.aborted, false);
   assert.equal(f.conversation.mock.calls.at(-1)!.arguments[0].voice.signal.aborted, false);
-  f.client.emit('voiceStateUpdate', {}, { guild: f.guild, id: '1', channelId: null });
+  f.move('1', null);
   await f.command('leave', '2');
   assert.equal(f.transport.destroy.mock.callCount(), 1);
 });
@@ -510,6 +565,7 @@ test('only participants start ASR, queued streams finish once and only unavailab
   f.speech.startRecognition = start;
   const offline = t.mock.method(f.speech, 'transcribe');
   await f.command('join');
+  await f.command('leave', '2');
   assert.equal(f.hooks.startRecognition!('2'), undefined);
   assert.equal(f.hooks.startRecognition!('99'), undefined);
   assert.equal(start.mock.callCount(), 0);
@@ -523,7 +579,7 @@ test('only participants start ASR, queued streams finish once and only unavailab
   assert.deepEqual(streams.map(s => s.finish.mock.callCount()), [1, 1, 1]);
   assert.deepEqual(offline.mock.calls.map(c => c.arguments[0].toString()), ['音声全体']);
   assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['確定', '音声全体']);
-  await f.command('leave');
+  await f.command('stop', '3');
   const summary = log.mock.calls.map(c => c.arguments.join(' ')).filter(line => line.startsWith('[Voice] ASR'));
   assert.equal(summary.length, 1);
   assert.match(summary[0], /^\[Voice\] ASR ストリーミング 2 件、一括 1 件。発話確定後の待ち時間は平均 \d+ ms、最大 \d+ ms。$/);
@@ -535,7 +591,6 @@ test('queue overflow cancels the discarded stream and rejoining cannot revive an
   const start = t.mock.fn((_signal: AbortSignal) => recognition(t, pending.promise));
   f.speech.startRecognition = start;
   await f.command('join');
-  await f.command('join', '2');
   for (let i = 0; i < 5; i++) f.hooks.utterance('1', Buffer.from('古い音声'), f.hooks.startRecognition!('1'));
   const dropped = start.mock.calls[1].result!;
   assert.equal(dropped.cancel.mock.callCount(), 1);
@@ -553,7 +608,6 @@ test('queue overflow cancels the discarded stream and rejoining cannot revive an
 test('leave cancels active synthesis and drops queued audio even if the speaker rejoins', async t => {
   const f = fixture(t);
   await f.command('join');
-  await f.command('join', '2');
   const pending = Promise.withResolvers<Buffer>();
   const started = Promise.withResolvers<AbortSignal>();
   f.speech.synthesize = async (_, signal) => { started.resolve(signal); return pending.promise; };
@@ -582,7 +636,7 @@ test('connection reservation, disconnects, failed preparation and shutdown do no
   const joining = f.voice.join(f.channel, '1');
   assert.match(await f.voice.join(f.channel, '2'), /接続中/);
   const other = { ...f.channel, id: 'other' } as VoiceChannel;
-  f.guild.voiceStates.cache.get('3').channelId = other.id;
+  f.move('3', other);
   assert.match(await f.voice.join(other, '3'), /別の通話/);
   await f.command('leave');
   opening.resolve();
@@ -596,7 +650,7 @@ test('connection reservation, disconnects, failed preparation and shutdown do no
   f.hooks.disconnected();
   assert.equal(f.transport.destroy.mock.callCount(), 1);
   await f.command('join');
-  f.client.emit('voiceStateUpdate', {}, { guild: f.guild, id: '99', channelId: f.channel.id, mute: true });
+  f.move('99', f.channel, { mute: true });
   assert.equal(f.transport.destroy.mock.callCount(), 2);
   f.voice.close();
   assert.equal(f.client.listenerCount('voiceStateUpdate'), 0);
@@ -707,7 +761,6 @@ test('speech reaches the agent during playback and a silent turn lets the curren
 test('voice send_message replaces playback by default and records only completed replies', async t => {
   const f = fixture(t);
   await f.command('join');
-  await f.command('join', '2');
   const client = f.client as unknown as Client;
   const history: string[] = [];
   observeReplies(client, (_channel, _user, _source, _id, text) => history.push(text));
@@ -791,7 +844,6 @@ test('a replacement drops queued continuations but keeps a waiting question', as
 
 test('stopping speech clears the call queue, releases a pending question and keeps listening', async t => {
   const { f, voice, message } = await playbackFixture(t);
-  await f.command('join', '2');
   const playing = Promise.withResolvers<void>();
   f.transport.play.mock.mockImplementationOnce(() => playing.promise);
   const first = voice.speak('先の返事。');
@@ -828,7 +880,6 @@ test('stopping speech clears the call queue, releases a pending question and kee
 
 test('a departed participant cannot stop another speaker or revive queued speech on rejoin', async t => {
   const { f, voice } = await playbackFixture(t);
-  await f.command('join', '2');
   f.talk('次', '2');
   await setImmediate();
   const other = f.conversation.mock.calls[1].arguments[0].voice;
@@ -904,7 +955,6 @@ test('a caller can answer during the question but not during the reply ahead of 
 test('late replies cannot speak after a participant leaves and rejoins', async t => {
   const f = fixture(t);
   await f.command('join');
-  await f.command('join', '2');
   const deferred = Promise.withResolvers<void>();
   f.conversation.mock.mockImplementationOnce(async ({ voice }) => {
     await deferred.promise;

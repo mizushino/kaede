@@ -43,7 +43,7 @@ export async function receive(ctx: MessageContext, message: Message) {
   }, message.guildId ?? undefined, message.attachments);
 }
 
-// Voice consent replaces the text watch/mention filter. Both inputs use the
+// Voice participation replaces the text watch/mention filter. Both inputs use the
 // same growth profile, session routing, prompt, tools and delivery pipeline.
 export async function processConversation(
   ctx: Pick<MessageContext, 'agent' | 'growth' | 'temp' | 'model'>,

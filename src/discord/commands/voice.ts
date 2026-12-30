@@ -7,8 +7,8 @@ export const command = new SlashCommandBuilder()
   .setName('voice')
   .setDescription('ボイスチャットで会話する')
   .setContexts(InteractionContextType.Guild)
-  .addSubcommand(sub => sub.setName('join').setDescription('文字起こし・AI送信・履歴の保存と共有（/scope で範囲を確認）・ツール利用・GROWTH有効時の学習に同意して参加'))
-  .addSubcommand(sub => sub.setName('leave').setDescription('自分の音声認識を終了。履歴は継続し、最後の一人ならBotも退出'))
+  .addSubcommand(sub => sub.setName('join').setDescription('通話にBotを呼び、停止済みの人を除く全員の音声認識とAI送信を開始。自分の停止設定も解除'))
+  .addSubcommand(sub => sub.setName('leave').setDescription('この通話で自分の音声認識を停止。再開は /voice join'))
   .addSubcommand(sub => sub.setName('status').setDescription('読み上げの声・音量と通話での音声認識・応答の状態を確認'))
   .addSubcommand(sub => sub.setName('set').setDescription('管理者がこのサーバーの読み上げの声を変更（外部音声合成 API 専用）')
     .addStringOption(o => o.setName('voice').setDescription('登録音声または custom（VoiceDesign）').setRequired(true)
@@ -71,7 +71,7 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     else if (target?.type !== ChannelType.GuildVoice) await reply('履歴を確認したいボイスチャンネルのチャットで実行してください。');
     else await reply(historyPage(ctx.voiceHistory(target.id, id), i.options.getInteger('page') ?? 1));
   } else if (sub === 'leave') {
-    await reply(voice.leave(guild.id, id) ? 'あなたの音声認識を終了しました。' : 'あなたの音声認識はオフです。');
+    await reply(voice.leave(guild.id, id));
   } else if (sub === 'status') {
     const current = voice.currentVoice(guild.id);
     const source = current ? `\`${current}\`` : 'ローカル合成';
