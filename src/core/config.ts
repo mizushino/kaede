@@ -6,6 +6,7 @@ import { workspacePath, storageRoot } from './workspace_paths.js';
 
 export const botId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/;
 export const providers = ['copilot', 'claude', 'codex', 'antigravity', 'acp'] as const;
+export const sessionScope = z.enum(['server', 'channel', 'global']);
 export const apiVoice = z.enum(['custom', 'voice1', 'voice2', 'voice3']);
 export type ApiVoice = z.infer<typeof apiVoice>;
 
@@ -61,7 +62,7 @@ export function validatePolicy(input: unknown): Record<string, string> {
   if (data.VOICE_API_BASE_URL !== undefined) data.VOICE_API_BASE_URL = voiceApiBaseUrl(data.VOICE_API_BASE_URL);
   if (data.VOICE_API_VOICE !== undefined) apiVoice.parse(data.VOICE_API_VOICE);
   if (data.RESPONSE_MODE) z.enum(['mention', 'keyword', 'all', 'off']).parse(data.RESPONSE_MODE);
-  if (data.SESSION_SCOPE) z.enum(['channel', 'server']).parse(data.SESSION_SCOPE);
+  if (data.SESSION_SCOPE) sessionScope.parse(data.SESSION_SCOPE);
   if (data.COPILOT_TURN_TIMEOUT_MS !== undefined) copilotTurnTimeout(data);
   if (data.GROWTH_EVALUATION) z.enum(['smallest', 'speed']).parse(data.GROWTH_EVALUATION);
   for (const [key, max] of Object.entries({
@@ -203,7 +204,7 @@ export function runtimeConfig(env = process.env) {
     name: env.AGENT_NAME || 'agent',
     provider: z.enum(providers).parse(env.AGENT_PROVIDER?.trim().toLowerCase() || 'copilot'),
     model: env.AGENT_MODEL?.trim() || '',
-    scope: z.enum(['channel', 'server']).parse(env.SESSION_SCOPE || 'channel'),
+    scope: sessionScope.parse(env.SESSION_SCOPE || sessionScope.options[0]),
   };
 }
 

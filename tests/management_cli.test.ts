@@ -54,12 +54,17 @@ function input(answers: string[] = ['y']): ConsoleIO {
 
 test('init prompts without echo, commits only workspace templates and works with list and doctor', t => {
   const { root, p, cli } = fixture(t);
-  assert.match(cli(['init'], ['../bad', 'sakura', ...basic]), /設定を保存しました/);
+  const output = cli(['init'], ['../bad', 'sakura', ...basic]);
+  assert.match(output, /設定を保存しました/);
+  assert.match(output, /閲覧権限の異なるチャンネル/);
+  assert.match(output, /global .*全サーバー/);
+  assert.match(output, /別のサーバーの返答.*DM は共有しません/);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.DISCORD_BOT_TOKEN, token);
   assert.equal(env.CODEX_API_KEY, apiKey);
   assert.equal(env.BOT_ADMIN_IDS, '123,456');
   assert.equal(env.RESPONSE_MODE, 'mention');
+  assert.equal(env.SESSION_SCOPE, 'server');
   assert.equal(env.PERMISSION_AUTO_APPROVE, '');
   const instructions = read(path.join(p.work, 'AGENTS.md'));
   assert.match(instructions, /prompts\/commands\//);
@@ -366,6 +371,21 @@ function choose(overrides: Record<string, string | undefined>): ConsoleIO {
     },
   };
 }
+
+test('setup preserves channel and global scopes unless the operator changes them', async t => {
+  const { root, p } = fixture(t);
+  const scope = () => resolveBotEnv(p.id, {}, root).SESSION_SCOPE;
+  await saveWizard(choose({ 'Discord Bot': token, '会話履歴の共有範囲': 'channel' }), root, p.id, false);
+  assert.equal(scope(), 'channel');
+  await saveWizard(choose({}), root, p.id, true);
+  assert.equal(scope(), 'channel');
+  await saveWizard(choose({ '会話履歴の共有範囲': 'global' }), root, p.id, true);
+  assert.equal(scope(), 'global');
+  await saveWizard(choose({}), root, p.id, true);
+  assert.equal(scope(), 'global');
+  await saveWizard(choose({ '会話履歴の共有範囲': 'server' }), root, p.id, true);
+  assert.equal(scope(), 'server');
+});
 
 test('setup rejects stale answers after a concurrent change, including repairs and going back', async t => {
   const { root, p } = fixture(t);

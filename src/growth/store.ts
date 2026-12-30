@@ -216,7 +216,6 @@ function rollback(p: Profile, reason: '低評価で復元' | '手動復元') {
 export class GrowthStore {
   private readonly dir: string;
   private readonly busy = new Set<string>();
-  private readonly provisional = new Map<string, string>();
 
   constructor(
     private readonly configDir: string, botId: string, readonly channelId: string,
@@ -296,7 +295,6 @@ export class GrowthStore {
       profile.skills.push(skill);
     }
     this.save(user, profile);
-    this.provisional.delete(user);
     return '手順を復旧しました。再現テストに合格した手順は自動で利用します。';
   }
 
@@ -340,24 +338,14 @@ export class GrowthStore {
   }
 
   forget(user: string) {
-    this.provisional.delete(user);
     this.shared?.delete(this.channelId + '/' + user);
     fs.rmSync(this.file(user) + '.memory', { force: true });
     fs.rmSync(this.file(user), { force: true });
   }
 
+  // Tracks changes to this learning profile independently of the shared AI session.
   session(user: string) {
-    return this.read(user)?.session ?? this.provisional.get(user);
-  }
-
-  // Model settings and excluded requests also need an isolated session,
-  // without creating a permanent learning file for them.
-  conversation(user: string) {
-    const session = this.session(user);
-    if (session) return session;
-    const key = randomUUID();
-    this.provisional.set(user, key);
-    return key;
+    return this.read(user)?.session;
   }
 
   status(user: string) {
@@ -408,7 +396,7 @@ export class GrowthStore {
     if (existing?.events.some(e => e.id === id)) return;
     if (!existing) fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const p: Profile = existing ?? {
-      session: this.provisional.get(user) ?? randomUUID(), events: [], skills: [], reports: [],
+      session: randomUUID(), events: [], skills: [], reports: [],
     };
     const prior = p.events.find(e => replyTo && hasReply(e, replyTo));
     if (prior && /違う|訂正|間違|正しくは|ではなく|じゃなく|instead|incorrect/i.test(question)) {
@@ -434,7 +422,6 @@ export class GrowthStore {
       if (result.success && applyReview(p, [event], result.data) === 'adopted') event.instruction = true;
     }
     this.save(user, p);
-    this.provisional.delete(user);
     return {
       withheld: !!withheld,
       hints: skills.map(s => execute(s, question)),

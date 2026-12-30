@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { APIRequest, AutocompleteInteraction, ChatInputCommandInteraction, Message, RateLimitData, ResponseLike } from 'discord.js';
-import { MessageFlags, REST, RESTEvents, Routes } from 'discord.js';
+import { InteractionContextType, MessageFlags, REST, RESTEvents, Routes } from 'discord.js';
+import type { SessionScope } from '../src/core/bot.js';
 import { PromptLoader } from '../src/core/prompts.js';
 import { RequestCounter } from '../src/core/counter.js';
 import { DiscordBot } from '../src/discord/bot.js';
@@ -78,13 +79,20 @@ test('Discord command catalog keeps built-ins, provider options and automatic GR
   const dir = fixture(t);
   const commands = path.join(dir, 'prompts', 'commands');
   fs.mkdirSync(commands,{recursive:true});
-  for (const name of ['summary','growth','function','restart','schedule','Bad Name']) {
+  for (const name of ['summary','growth','function','restart','scope','schedule','Bad Name']) {
     fs.writeFileSync(path.join(commands, name + '.prompt.md'), 'test');
   }
   const ctx = { promptLoader: new PromptLoader(dir), learning:true } as Commands;
   const items = await definitions(ctx);
-  assert.deepEqual(items.map(x => x.name), ['clear','watch','stats','context','model','restart','schedule','function','growth','summary']);
+  assert.deepEqual(items.map(x => x.name), ['clear','scope','watch','stats','context','model','restart','schedule','function','growth','summary']);
   const subcommands = (name:string) => items.find(x => x.name === name)?.options?.map(o => o.name);
+  assert.deepEqual(subcommands('scope'), ['mode']);
+  const scope = items.find(x => x.name === 'scope')!;
+  assert.deepEqual(scope.contexts, [InteractionContextType.Guild]);
+  const mode = scope.options![0];
+  assert.ok(!mode.required && 'choices' in mode);
+  assert.deepEqual(mode.choices?.map(c => c.value), ['server', 'channel', 'global', 'default']);
+  assert.match(items.find(x => x.name === 'clear')!.description, /global.*全サーバー.*共有履歴/);
   assert.deepEqual(subcommands('growth'), ['status','run','rollback',
     'compare','memory','recover','monthly','dashboard','progress','pause','resume','doctor','forget']);
   const memory = items.find(x => x.name === 'growth')!.options!.find(o => o.name === 'memory')!;
@@ -110,7 +118,55 @@ test('Discord command catalog keeps built-ins, provider options and automatic GR
   assert.deepEqual(subcommands('watch'), ['all','mention','off','reset','keyword']);
   process.env.ENABLE_SCHEDULE_TOOLS = process.env.ENABLE_FUNCTION_TOOLS = '0';
   ctx.learning = false;
-  assert.deepEqual((await definitions(ctx)).map(x => x.name), ['clear','watch','stats','context','model','restart','summary']);
+  assert.deepEqual((await definitions(ctx)).map(x => x.name), ['clear','scope','watch','stats','context','model','restart','summary']);
+});
+
+test('scope shows the effective setting privately and only bot admins can change it in a guild', async t => {
+  fixture(t);
+  let current: SessionScope = 'channel';
+  const setSessionScope = t.mock.fn((_guildId: string, mode: SessionScope | undefined) => {
+    current = mode ?? 'channel';
+  });
+  const ctx = { sessionScope: () => current, setSessionScope } as unknown as Commands;
+  async function scope(id: string, mode: string | null = null, guildId: string | null = '101') {
+    let reply = '';
+    await dispatch(ctx, {
+      commandName: 'scope', user: { id }, guildId, memberPermissions: { has: () => true },
+      options: { getString(name: string) { assert.equal(name, 'mode'); return mode; } },
+      async deferReply({ flags }: { flags: number }) { assert.equal(flags, MessageFlags.Ephemeral); },
+      async editReply(text: string) { reply = text; },
+    } as unknown as ChatInputCommandInteraction);
+    return reply;
+  }
+  assert.match(await scope('999'), /チャンネル・スレッドごと/);
+  assert.match(await scope('123', null, null), /サーバー内/);
+  assert.match(await scope('123', 'server', null), /サーバー内/);
+  assert.match(await scope('456', 'invalid'), /選んでください/);
+  for (const mode of ['server', 'channel', 'global', 'default']) assert.match(await scope('999', mode), /Bot 管理者/);
+  assert.equal(setSessionScope.mock.callCount(), 0);
+  assert.match(await scope('456', 'server'), /サーバー全体/);
+  const status = await scope('999');
+  assert.match(status, /非公開チャンネル.*音声/);
+  assert.match(status, /履歴は移動しません.*再開/);
+  const global = await scope('456', 'global');
+  assert.match(global, /この Bot で global を使うサーバー同士.*DM は共有しません/);
+  assert.match(global, /非公開チャンネルや通話.*別のサーバー.*音声/);
+  assert.match(global, /全参加サーバー.*\/clear.*共有履歴.*\/model set.*モデル設定/);
+  assert.equal(await scope('999'), global);
+  assert.match(await scope('456', 'default'), /既定の設定に戻しました。\n現在はチャンネル/);
+  assert.match(await scope('123', 'channel'), /チャンネル・スレッドごと/);
+  delete process.env.BOT_ADMIN_IDS;
+  assert.match(await scope('123', 'server'), /Bot 管理者/);
+  assert.match(await scope('123', 'global'), /Bot 管理者/);
+  assert.deepEqual(setSessionScope.mock.calls.map(call => call.arguments), [
+    ['101', 'server'], ['101', 'global'], ['101', undefined], ['101', 'channel'],
+  ]);
+  process.env.BOT_ADMIN_IDS = '123';
+  setSessionScope.mock.mockImplementation(() => { throw new Error('private path'); });
+  const failure = await scope('123', 'global');
+  assert.match(failure, /保存できませんでした.*session-scopes\.json/);
+  assert.doesNotMatch(failure, /private path|現在は/);
+  assert.match(await scope('999'), /チャンネル・スレッドごと/);
 });
 
 test('admin authorization is enforced before execution and autocomplete even with old registrations', async t => {
@@ -146,7 +202,10 @@ test('session changes respect the actual scope and show it privately, including 
       agent: async () => ({ setModel: async (model: string) => { seen.push(model); } }),
       models: async () => ({ models: [{ id: 'new', autocompleteLabel: 'new' }] }),
     } as unknown as Commands;
-    const target = { personal: /個人セッション/, channel: /チャンネルの共有/, server: /サーバー全体の共有/ }[scope];
+    const target = {
+      personal: /個人セッション/, channel: /チャンネルの共有/, server: /サーバー全体の共有/,
+      global: /この Bot で global を使う全サーバーの共有セッション/,
+    }[scope];
     for (const commandName of ['clear', 'model']) {
       active = 'personal';
       let result = '';
@@ -162,6 +221,10 @@ test('session changes respect the actual scope and show it privately, including 
       await dispatch(ctx, i as unknown as ChatInputCommandInteraction);
       assert.match(result, target);
       assert.equal(result.includes('権限が必要'), !expected);
+      if (scope === 'global') {
+        if (!expected) assert.match(result, /Bot 管理者/);
+        else assert.match(result, commandName === 'clear' ? /会話履歴をリセットしました/ : /モデルを .* に変更しました/);
+      }
       if (commandName === 'model') {
         let options: unknown;
         await complete(ctx, { ...i, respond: async (choices: unknown) => { options = choices; } } as unknown as AutocompleteInteraction);
@@ -171,12 +234,13 @@ test('session changes respect the actual scope and show it privately, including 
     assert.deepEqual(seen, expected ? ['clear', 'new'] : []);
   };
   await exercise('personal', '999', false, true);
-  for (const scope of ['channel', 'server'] as const) {
+  for (const scope of ['channel', 'server', 'global'] as const) {
     await exercise(scope, '123', false, true);
     await exercise(scope, '999', true, false);
   }
   delete process.env.BOT_ADMIN_IDS;
   await exercise('server', '999', true, false);
+  await exercise('global', '999', true, false);
   await exercise('channel', '999', true, true);
   await exercise('channel', '999', false, false);
 });

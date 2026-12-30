@@ -4,7 +4,7 @@ import { changeSession } from './session.js';
 
 export const command = new SlashCommandBuilder()
   .setName('clear')
-  .setDescription('個人または共有の会話履歴をリセットします。共有分の操作には管理権限が必要です。');
+  .setDescription('会話履歴をリセットします。共有分には管理権限が必要です。global ではこの Bot で global を使う全サーバーの共有履歴が消えます。');
 
 export async function run(ctx: Commands, interaction: ChatInputCommandInteraction) {
   await changeSession(ctx, interaction, async target => {

@@ -43,6 +43,17 @@ test('only named bots use their own policy, credentials and paths', t => {
   assert.throws(() => resolveBotEnv('uno',{},root));
 });
 
+test('conversation scope defaults to server and respects explicit policies', () => {
+  assert.equal(runtimeConfig({}).scope, 'server');
+  assert.equal(runtimeConfig({ SESSION_SCOPE: '' }).scope, 'server');
+  for (const scope of ['server', 'channel', 'global']) {
+    const policy = validatePolicy({ SESSION_SCOPE: scope, GROWTH_ENABLED: '1' });
+    assert.equal(runtimeConfig(policy).scope, scope);
+  }
+  assert.throws(() => validatePolicy({ SESSION_SCOPE: 'other' }));
+  assert.throws(() => runtimeConfig({ SESSION_SCOPE: 'other' }));
+});
+
 test('unsupported settings cannot be silently dropped', () => {
   assert.throws(() => validatePolicy({ GROWTH_MAX_AI_CALLS: '20' }), /Unsupported policy key/);
   assert.equal(validatePolicy({ COPILOT_TURN_TIMEOUT_MS: '900000' }).COPILOT_TURN_TIMEOUT_MS, '900000');

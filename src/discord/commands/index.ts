@@ -5,6 +5,7 @@ import { canManageChannel, isAdmin } from '../../security/admin.js';
 import type { Commands } from './types.js';
 import { canChangeSession } from './session.js';
 import * as clear from './clear.js';
+import * as scope from './scope.js';
 import * as watch from './watch.js';
 import * as stats from './stats.js';
 import * as context from './context.js';
@@ -12,7 +13,7 @@ import * as model from './model.js';
 import * as restart from './restart.js';
 import * as custom from './custom.js';
 
-const modules = [clear, watch, stats, context, model, restart];
+const modules = [clear, scope, watch, stats, context, model, restart];
 const builtins = new Map(modules.map(m => [m.command.name, m]));
 const optional = {
   voice: () => import('./voice.js'),

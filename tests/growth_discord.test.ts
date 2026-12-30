@@ -183,27 +183,142 @@ test('automatic learning routes complete replies and ratings to the right user a
   assert.doesNotMatch(reply, /private detail/);
 });
 
-test('GROWTH always uses private sessions, including commands before the first stored message', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-discord-personal-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const client = Object.assign(new EventEmitter(), { user: { id: '1' } });
-  const channels = setupGrowth(client as unknown as Client, dir, () => {});
-  const bot: DiscordBot = Object.assign(Object.create(DiscordBot.prototype), {
-    growth: { channels }, sessionScope: 'server', agentName: 'test',
+function scopeFixture(t: TestContext) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-discord-scope-'));
+  const config = path.join(root, 'state');
+  const original = process.env;
+  process.env = { WORKSPACE_DIR: path.join(root, 'work'), CONFIG_DIR: config,
+    TEMPORARY_DIR: path.join(root, 'tmp'), AGENT_NAME: 'test', GROWTH_ENABLED: '1' };
+  t.after(() => {
+    process.env = original;
+    fs.rmSync(root, { recursive: true, force: true });
   });
-  const key = (channel = '10', user = '2') => bot['resolveSessionKey'](channel, '3', user);
-  const initial = key();
-  assert.notEqual(key('10', '4'), initial);
-  assert.notEqual(key('20'), initial);
-  assert.notEqual(bot['resolveSessionKey']('10', '3'), initial);
+  const client = Object.assign(new EventEmitter(), { user: { id: '1' } });
+  const channels = setupGrowth(client as unknown as Client, config, () => {});
+  const open = () => {
+    const bot = new DiscordBot();
+    class FakeAgent {
+      async dispose() {}
+      async deleteSession() {}
+      async processMessage() {}
+    }
+    Object.assign(bot, { growth: { channels, stop() {} }, agentClass: FakeAgent });
+    return bot;
+  };
+  return { open, channels, file: path.join(config, 'session-scopes.json') };
+}
+
+test('text and voice share the effective guild scope while GROWTH stays personal', async t => {
+  const { open, channels, file } = scopeFixture(t);
+  const bot = open();
+  const ctx = bot['commands']();
+  const message = (channelId: string, id: string, guildId: string | null = '3') =>
+    ({ channelId, guildId, user: { id } }) as ChatInputCommandInteraction;
+  const text = message('10', '2'), other = message('10', '4'), voice = message('20', '4');
+  const dm = message('30', '2', null), otherGuild = message('40', '2', '5');
+  const server = await ctx.agent(text);
+  assert.equal(ctx.sessionScope(text), 'server');
+  assert.equal(ctx.sessionScope(dm), 'personal');
+  assert.equal(await ctx.agent(other), server);
+  assert.equal(await bot['messageContext']().agent('20', '3', '4'), server);
+  assert.equal(ctx.current(voice), server);
+  assert.notEqual(await ctx.agent(dm), server);
+  assert.notEqual(await ctx.agent(otherGuild), server);
+
   const store = channels.forChannel('10');
-  store.record('2', '1', 'https://example.com');
-  assert.equal(key(), initial);
-  assert.equal(fs.existsSync(path.join(dir, 'memory/1/10/2.json')), false);
-  store.record('2', '2', '今日の献立');
-  assert.equal(key(), initial);
+  assert.equal(store.session('2'), undefined);
+  store.record('2', '1', '今日の献立');
+  const prior = store.session('2');
+  assert.ok(prior);
+  assert.equal(store.session('4'), undefined);
+  assert.equal(channels.forChannel('20').session('2'), undefined);
+  assert.notEqual(bot['resolveSessionKey']('10', '3'), 'test_growth_' + prior);
   store.forget('2');
-  assert.notEqual(key(), initial);
+  await bot['resetGrowthSession'](prior, '10');
+  assert.equal(ctx.current(text), server);
+
+  ctx.setSessionScope('3', 'channel');
+  assert.equal(ctx.sessionScope(voice), 'channel');
+  assert.equal(ctx.sessionScope(otherGuild), 'server');
+  assert.equal(ctx.current(text), undefined);
+  const channel = await ctx.agent(text);
+  assert.equal(await ctx.agent(other), channel);
+  assert.notEqual(await ctx.agent(voice), channel);
+  ctx.setSessionScope('3', 'server');
+  assert.equal(ctx.current(voice), server);
+  await ctx.clear(text);
+  assert.equal(ctx.current(voice), undefined);
+  ctx.setSessionScope('3', 'channel');
+  assert.equal(ctx.current(text), channel);
+  await bot.shutdown();
+
+  const restarted = open();
+  const commands = restarted['commands']();
+  assert.equal(commands.sessionScope(text), 'channel');
+  commands.setSessionScope('3', undefined);
+  assert.equal(commands.sessionScope(text), 'server');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
+  await restarted.shutdown();
+});
+
+test('unreadable scope settings never widen channel sharing or get overwritten', async t => {
+  const { open, file } = scopeFixture(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'broken');
+  const bot = open();
+  const ctx = bot['commands']();
+  assert.equal(ctx.sessionScope({ guildId: '3' } as ChatInputCommandInteraction), 'channel');
+  assert.throws(() => ctx.setSessionScope('3', 'server'));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'broken');
+  await bot.shutdown();
+});
+
+test('only guilds selecting global on the same bot share text, voice and clear', async t => {
+  const { open } = scopeFixture(t);
+  const bot = open();
+  const ctx = bot['commands']();
+  const text = { channelId: '11', guildId: '1', user: { id: '91' } } as ChatInputCommandInteraction;
+  const voice = { channelId: '22', guildId: '2', user: { id: '92' } } as ChatInputCommandInteraction;
+  const third = { channelId: '33', guildId: '3', user: { id: '91' } } as ChatInputCommandInteraction;
+  const dm = { channelId: '44', guildId: null, user: { id: '91' } } as ChatInputCommandInteraction;
+  const original = await ctx.agent(text);
+  ctx.setSessionScope('1', 'global');
+  const shared = await ctx.agent(text);
+  assert.notEqual(shared, original);
+  assert.notEqual(await ctx.agent(voice), shared);
+  ctx.setSessionScope('2', 'global');
+  assert.equal(await bot['messageContext']().agent('22', '2', '92'), shared);
+  assert.equal(ctx.current(voice), shared);
+  assert.notEqual(await ctx.agent(third), shared);
+  assert.notEqual(await ctx.agent(dm), shared);
+  ctx.setSessionScope('1', undefined);
+  assert.equal(ctx.current(text), original);
+  await ctx.clear(voice);
+  assert.equal(ctx.current(text), original);
+  ctx.setSessionScope('1', 'global');
+  assert.equal(ctx.current(text), undefined);
+  await bot.shutdown();
+
+  process.env.SESSION_SCOPE = 'global';
+  const restarted = open();
+  const commands = restarted['commands']();
+  const global = await commands.agent(third);
+  assert.equal(commands.current(voice), global);
+  assert.equal(commands.sessionScope(dm), 'personal');
+  assert.notEqual(await commands.agent(dm), global);
+  const processSharedMessage = t.mock.method(global, 'processMessage');
+  await restarted['onScheduleFire']({
+    id: 'job', guildId: '3', channelId: '33', enabled: true, cron: '0 0 * * *', prompt: 'scheduled request',
+  });
+  assert.equal(processSharedMessage.mock.callCount(), 0);
+  commands.setSessionScope('2', 'server');
+  assert.notEqual(await commands.agent(voice), global);
+  const key = restarted['resolveSessionKey']('33', '3');
+  await restarted.shutdown();
+  process.env.AGENT_NAME = 'another';
+  const another = open();
+  assert.notEqual(another['resolveSessionKey']('33', '3'), key);
+  await another.shutdown();
 });
 
 test('only configured bot administrators may pause all guilds', async t => {

@@ -11,7 +11,7 @@ import path from 'path';
 import { logger } from './logger.js';
 import { runtimeConfig, providers } from './config.js';
 
-export type SessionScope = 'channel' | 'server';
+export type SessionScope = ReturnType<typeof runtimeConfig>['scope'];
 export const AGENT_PROVIDER_TYPES = providers;
 export type AgentProviderType = typeof AGENT_PROVIDER_TYPES[number];
 
@@ -157,9 +157,18 @@ export abstract class Bot {
     return false;
   }
 
-  protected resolveSessionKey(channelId: string, guildId?: string, userId?: string): string {
-    const scopeId = this.sessionScope === 'server' && guildId ? guildId : channelId;
-    return `${this.agentName}_${scopeId}`;
+  protected scopeForGuild(_guildId: string): SessionScope {
+    return this.sessionScope;
+  }
+
+  protected resolveSessionKey(channelId: string, guildId?: string): string {
+    // Keep existing channel and server keys. A DM never joins a shared guild session.
+    if (guildId) {
+      const scope = this.scopeForGuild(guildId);
+      if (scope === 'global') return `${this.agentName}_global`;
+      if (scope === 'server') return `${this.agentName}_${guildId}`;
+    }
+    return `${this.agentName}_${channelId}`;
   }
 
   /**
@@ -173,28 +182,32 @@ export abstract class Bot {
     }
   }
 
-  protected async getOrCreateAgent(channelId: string, guildId?: string, userId?: string): Promise<Agent> {
-    const sessionKey = this.resolveSessionKey(channelId, guildId, userId);
+  protected getOrCreateAgent(channelId: string, guildId?: string): Promise<Agent> {
+    return this.openAgent(channelId, () => this.resolveSessionKey(channelId, guildId));
+  }
+
+  private async openAgent(channelId: string, resolveKey: () => string): Promise<Agent> {
+    const sessionKey = resolveKey();
     if (!this.agentClass || this.clearing.has(sessionKey)) {
       if (!this.agentClass) await this.loadAgentClass();
       // The caller of /clear handles any deletion error. New requests still
       // need a fresh agent, even if it must resume the old conversation.
       while (this.clearing.has(sessionKey)) await this.clearing.get(sessionKey)!.catch(() => {});
-      if (this.resolveSessionKey(channelId, guildId, userId) !== sessionKey) {
-        throw new Error('Conversation membership changed while opening the session');
+      if (resolveKey() !== sessionKey) {
+        throw new Error('Conversation scope changed while opening the session');
       }
     }
     let agent = this.sessions.get(sessionKey);
     if (!agent) {
-      logger.log(`[BOT] Creating ${this.providerType} agent (model: ${this.model || 'default'}, scope: ${this.sessionScope}) for ${this.sessionScope === 'server' ? 'server' : 'channel'} ${sessionKey}`);
+      logger.log(`[BOT] Creating ${this.providerType} agent (model: ${this.model || 'default'}) for session ${sessionKey}`);
       agent = this.createAgent(this.createMessenger(channelId), sessionKey);
       this.sessions.set(sessionKey, agent);
     }
     return agent;
   }
 
-  protected clearAgent(channelId: string, guildId?: string, userId?: string): Promise<Agent> {
-    return this.clearSession(this.resolveSessionKey(channelId, guildId, userId), channelId);
+  protected clearAgent(channelId: string, guildId?: string): Promise<Agent> {
+    return this.clearSession(this.resolveSessionKey(channelId, guildId), channelId);
   }
 
   protected clearSession(sessionKey: string, channelId: string): Promise<Agent> {
@@ -258,7 +271,9 @@ export abstract class Bot {
   /** Called by Scheduler when a cron job fires. */
   private async onScheduleFire(entry: import('./scheduler.js').ScheduleEntry): Promise<void> {
     logger.log(`[BOT] Schedule fired: "${entry.id}" → ch:${entry.channelId}`);
-    const agent = await this.getOrCreateAgent(entry.channelId, entry.guildId);
+    // A scheduled task has no Discord requester. Its stored guild ID must
+    // never grant access to the server's shared conversation.
+    const agent = await this.openAgent(entry.channelId, () => `${this.agentName}_schedule_${entry.channelId}`);
     const incoming = {
       kind: 'schedule' as const,
       id: `schedule_${entry.id}_${Date.now()}`,

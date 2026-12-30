@@ -21,6 +21,7 @@ export interface Commands {
   providerType: string;
   models(): Promise<ModelListing>;
   sessionScope(interaction: AutocompleteInteraction | ChatInputCommandInteraction): SessionScope | 'personal';
+  setSessionScope(guildId: string, scope: SessionScope | undefined): void;
   current(interaction: ChatInputCommandInteraction): Agent | undefined;
   agent(interaction: ChatInputCommandInteraction): Promise<Agent>;
   clear(interaction: ChatInputCommandInteraction): Promise<unknown>;

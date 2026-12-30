@@ -52,8 +52,8 @@ export async function processConversation(
 ) {
   if (message.voice?.signal.aborted) return;
   const images: string[] = [], files: string[] = [];
-  // First contact can create a personal session. Resolve the agent only
-  // after recording, before any downloads can reorder incoming messages.
+  // Learning stays tied to the sender and source channel even when the
+  // conversation is shared across the whole server.
   let growth: ReturnType<GrowthStore['record']>;
   if (guildId && ctx.growth) {
     try {

@@ -1,11 +1,12 @@
 import type { Client, Guild, VoiceChannel, VoiceState } from 'discord.js';
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { apiVoice, type ApiVoice } from '../../core/config.js';
 import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
 import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
 import { irodoriChunks } from './irodori.js';
-import { GuildOverrides, volumePercent } from './settings.js';
+import { GuildOverrides } from '../guild_overrides.js';
 import { spokenChunks } from './spoken.js';
 import { createSpeech, type Recognition, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
@@ -44,7 +45,9 @@ function present(channel: VoiceChannel, userId: string) {
   return state?.channelId === channel.id && state.member?.user.bot === false;
 }
 
-const listening = 'あなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。AI が会話の流れを見て、必要なときだけ通話で返事をします。返事は音声のみです。操作の承認にはチャットを使います。終了は /voice leave です。終了後も履歴は残ります。'
+const volumePercent = z.int().min(1).max(100);
+
+const listening = 'あなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。共有範囲は /scope で確認できます。AI が会話の流れを見て、必要なときだけ通話で返事をします。返事は音声のみです。操作の承認にはチャットを使います。終了は /voice leave です。終了後も履歴は残ります。'
   + ' GROWTH が有効な場合、文字起こしと返事を保存して学習に使います。AI で振り返る設定では学習用 AI にも送信します。自分の履歴は /voice history で確認できます。';
 
 // Record only the first occurrence of each fixed diagnostic per call.
@@ -129,11 +132,12 @@ export class VoiceChat {
     }
   }
 
-  async join(channel: VoiceChannel, userId: string) {
+  async join(channel: VoiceChannel, userId: string, sharingNotice = '') {
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
     const guildId = channel.guild.id;
-    const notice = this.speech.remoteVoice ? listening + ' 返答の読み上げには外部の音声合成 API を使用します。' : listening;
+    const notice = [listening, sharingNotice, this.speech.remoteVoice && '返答の読み上げには外部の音声合成 API を使用します。']
+      .filter(Boolean).join('\n');
     const existing = this.rooms.get(guildId);
     const speaker: Speaker = { controller: new AbortController(), status: 'まだ音声が届いていません。' };
     if (existing) {

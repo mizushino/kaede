@@ -6,7 +6,8 @@ import {
   type RESTGetAPIApplicationCommandsResult,
 } from 'discord.js';
 import type { startGrowth } from './growth.js';
-import { growthEnabled } from '../core/config.js';
+import { growthEnabled, sessionScope } from '../core/config.js';
+import { GuildOverrides } from './guild_overrides.js';
 import { Bot } from '../core/bot.js';
 import type { Messenger } from '../core/messenger.js';
 import { DiscordMessenger } from './messenger.js';
@@ -24,6 +25,7 @@ export class DiscordBot extends Bot {
   private closeBridge?: () => void;
   private readonly attachmentSweep: NodeJS.Timeout;
   private growth?: ReturnType<typeof startGrowth>;
+  private readonly scopes = new GuildOverrides('session-scopes.json', sessionScope);
   private voice?: VoiceChat;
   private readonly functions = new FunctionService(this.functionsDir);
   private promptLoader: PromptLoader;
@@ -62,7 +64,7 @@ export class DiscordBot extends Bot {
     return {
       filter: this.responseFilter, growth: this.growth?.channels, temp: this.temporaryDir, model: this.model,
       duplicate: id => this.isDuplicate(id),
-      agent: (channel, guild, user) => this.getOrCreateAgent(channel, guild, user),
+      agent: (channel, guild) => this.getOrCreateAgent(channel, guild),
     };
   }
 
@@ -73,11 +75,12 @@ export class DiscordBot extends Bot {
       voiceHistory: channels && ((channel, user) => channels.forChannel(channel).voiceHistory(user)),
       responseFilter: this.responseFilter, promptLoader: this.promptLoader, functions: this.functions,
       scheduler: this.scheduler, counter: this.counter, providerType: this.providerType, model: this.model,
-      sessionScope: i => !i.guildId || this.growth ? 'personal' : this.sessionScope,
+      sessionScope: i => i.guildId ? this.scopeForGuild(i.guildId) : 'personal',
+      setSessionScope: (guildId, scope) => this.scopes.set(guildId, scope),
       learning: !!this.growth, growth: async i => this.growth?.handle(i),
-      agent: i => this.getOrCreateAgent(i.channelId, i.guildId ?? undefined, i.user.id),
-      current: i => this.sessions.get(this.resolveSessionKey(i.channelId, i.guildId ?? undefined, i.user.id)),
-      clear: i => this.clearAgent(i.channelId, i.guildId ?? undefined, i.user.id),
+      agent: i => this.getOrCreateAgent(i.channelId, i.guildId ?? undefined),
+      current: i => this.sessions.get(this.resolveSessionKey(i.channelId, i.guildId ?? undefined)),
+      clear: i => this.clearAgent(i.channelId, i.guildId ?? undefined),
       models: () => this.getModelListing(),
     };
   }
@@ -132,16 +135,14 @@ export class DiscordBot extends Bot {
   }
 
   private resetGrowthSession = async (session: string, channelId: string) => {
-    // The old session may have been replaced or forgotten already.
+    // Remove only the legacy personal session. Individual learning changes
+    // must never clear the shared conversation.
     await this.clearSession(this.agentName + '_growth_' + session, channelId);
   };
 
-  protected override resolveSessionKey(channelId: string, guildId?: string, userId?: string) {
-    if (guildId && userId && this.growth) {
-      const session = this.growth.channels.forChannel(channelId).conversation(userId);
-      return this.agentName + '_growth_' + session;
-    }
-    return super.resolveSessionKey(channelId, guildId, userId);
+  protected override scopeForGuild(guildId: string) {
+    // A broken override file must not widen a channel to server-wide sharing.
+    return this.scopes.get(guildId, 'channel') ?? this.sessionScope;
   }
 
   private setupEventHandlers(start?: typeof startGrowth): void {
@@ -190,9 +191,9 @@ export class DiscordBot extends Bot {
         const { VoiceChat } = await import('./voice/chat.js');
         this.voice = new VoiceChat(this.discord, (message, guildId) =>
           processConversation(this.messageContext(), message, guildId),
-          undefined, undefined, async (channel, guild, user, signal) => {
+          undefined, undefined, async (channel, guild, _user, signal) => {
             if (this.providerType !== 'copilot' || !process.env.COPILOT_PROVIDER_BASE_URL) return;
-            const agent = await this.getOrCreateAgent(channel, guild, user);
+            const agent = await this.getOrCreateAgent(channel, guild);
             if (!signal.aborted) await agent.warmVoice?.(signal);
           });
       }

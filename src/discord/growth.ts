@@ -160,7 +160,7 @@ export async function handleGrowthCommand(
     switch (action) {
       case 'forget':
         store.forget(user);
-        text = 'このチャンネルの学習データを削除しました。次の依頼から新しく学習します。';
+        text = 'このチャンネルのあなたの学習データを削除しました。次の依頼から新しく学習します。共有の会話履歴は残ります。';
         break;
       case 'compare': text = store.compare(user,interaction.options.getBoolean('enabled') ?? undefined); break;
       case 'memory': text = store.memory(user,interaction.options.getString('action') ?? 'list',

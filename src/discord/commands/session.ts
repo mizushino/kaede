@@ -6,6 +6,7 @@ const targets = {
   personal: 'あなたの個人セッション',
   channel: 'このチャンネルの共有セッション',
   server: 'このサーバー全体の共有セッション',
+  global: 'この Bot で global を使う全サーバーの共有セッション',
 };
 
 export function canChangeSession(scope: keyof typeof targets, i: ChatInputCommandInteraction | AutocompleteInteraction) {
@@ -20,7 +21,7 @@ export async function changeSession(ctx: Commands, i: ChatInputCommandInteractio
   const scope = ctx.sessionScope(i);
   const target = targets[scope];
   if (!canChangeSession(scope, i)) {
-    const required = scope === 'server' || process.env.BOT_ADMIN_IDS?.trim() ? 'Bot 管理者' : 'チャンネル管理';
+    const required = scope === 'channel' && !process.env.BOT_ADMIN_IDS?.trim() ? 'チャンネル管理' : 'Bot 管理者';
     await i.editReply(target + 'の変更には' + required + 'の権限が必要です。');
     return;
   }

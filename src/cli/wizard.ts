@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { validate as validCron } from 'node-cron';
-import { apiVoice, providers, validatePolicy, voiceApiBaseUrl } from '../core/config.js';
+import { apiVoice, providers, sessionScope, validatePolicy, voiceApiBaseUrl } from '../core/config.js';
 import { chatSettings, readConversation } from '../core/customization.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
@@ -148,7 +148,11 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     await secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
     const mode = await choose('RESPONSE_MODE', '応答モード', ['mention', 'keyword', 'all', 'off']);
     if (mode === 'keyword') await field('RESPONSE_KEYWORDS', 'キーワード（カンマ区切り）', '', nonempty);
-    await choose('SESSION_SCOPE', '会話履歴の共有範囲', ['channel', 'server']);
+    io.print('server では、閲覧権限の異なるチャンネルでの会話も同じサーバー内の返答に使われます。');
+    io.print('channel では、チャンネルやスレッドごとに参加者が履歴を共有します。');
+    io.print('global では、この Bot で global を使う全サーバーが履歴を共有します。');
+    io.print('閲覧制限のある会話も別のサーバーの返答に含まれることがあります。DM は共有しません。');
+    await choose('SESSION_SCOPE', '会話履歴の共有範囲', sessionScope.options);
     const personality = await ask('性格と話し方（公開可能な内容のみ、空で維持）', { check: v => v.length <= 2000 });
     config.language = await ask('回答の言語', { initial: config.language, hidden: setup, check: v => nonempty(v) && v.length <= 40 });
     config.replyStyle = await ask('回答形式', { initial: config.replyStyle, hidden: setup, check: v => nonempty(v) && v.length <= 160 });
