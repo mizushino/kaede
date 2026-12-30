@@ -18,7 +18,9 @@ import type { connectVoice } from '../src/discord/voice/transport.js';
 import { createSpeech, LocalSpeech, type Speech } from '../src/discord/voice/speech.js';
 import { askDiscordQuestion } from '../src/discord/questions.js';
 
-function fixture(t: TestContext) {
+type Warmup = NonNullable<ConstructorParameters<typeof VoiceChat>[4]>;
+
+function fixture(t: TestContext, warmup?: Warmup) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-chat-'));
   fs.writeFileSync(path.join(workspace, 'config.json'), '{"language":"ja","replyStyle":"natural"}');
   fs.writeFileSync(path.join(workspace, 'personality.md'), 'わかばです。');
@@ -51,7 +53,7 @@ function fixture(t: TestContext) {
   const conversation = t.mock.fn<ConstructorParameters<typeof VoiceChat>[1]>(async message => {
     message.voice.speak('返事' + message.content + '。');
   });
-  const voice = new VoiceChat(client as unknown as Client, conversation, speech, connect);
+  const voice = new VoiceChat(client as unknown as Client, conversation, speech, connect, warmup);
   t.after(() => {
     voice.close();
     process.env = previous;
@@ -227,6 +229,57 @@ test('joining and rejoining are silent and the first utterance gets a reply imme
   await setImmediate();
   assert.equal(synthesize.mock.callCount(), 1);
   assert.deepEqual(f.played, ['返事最初。']);
+});
+
+test('voice prepares the actual channel once per participant without waiting or creating a turn', async t => {
+  const pending = Promise.withResolvers<void>();
+  const warmup = t.mock.fn<Warmup>(() => pending.promise);
+  const warn = t.mock.method(logger, 'warn', () => {});
+  const f = fixture(t, warmup);
+  await f.command('join', '1', f.guild, { id: '789' } as VoiceChannel);
+  await f.command('join');
+  await f.command('join', '2');
+  assert.deepEqual(warmup.mock.calls.map(c => c.arguments.slice(0, 3)), [
+    ['456', '123', '1'], ['456', '123', '2'],
+  ]);
+  assert.equal(f.conversation.mock.callCount(), 0);
+  assert.deepEqual(f.played, []);
+  f.talk('最初');
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事最初。']);
+  const [first, second] = warmup.mock.calls.map(c => c.arguments[3]);
+  assert.equal(first, f.conversation.mock.calls[0].arguments[0].voice.signal);
+  await f.command('leave');
+  assert.ok(first.aborted);
+  assert.ok(!second.aborted);
+  await f.command('join');
+  assert.equal(warmup.mock.callCount(), 3);
+  const rejoined = warmup.mock.calls[2].arguments[3];
+  assert.ok(!rejoined.aborted);
+  f.voice.close();
+  assert.ok(second.aborted && rejoined.aborted);
+  pending.reject(new Error('cancelled'));
+  await setImmediate();
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test('voice warmup errors stay private and do not interrupt joining or speaking', async t => {
+  const warn = t.mock.method(logger, 'warn', () => {});
+  const f = fixture(t, (_channel, _guild, user) => {
+    if (user === '1') throw new Error('private diagnostic');
+    return Promise.reject(new Error('private diagnostic'));
+  });
+  for (const user of ['1', '2']) {
+    assert.match(await f.command('join', user), /返事は音声のみ/);
+    assert.doesNotMatch(await f.command('status', user), /失敗|private/);
+    f.talk('テスト', user);
+    await setImmediate();
+  }
+  assert.deepEqual(f.played, ['返事テスト。', '返事テスト。']);
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments), [
+    ['[Voice] AI セッションの事前準備に失敗しました。'],
+    ['[Voice] AI セッションの事前準備に失敗しました。'],
+  ]);
 });
 
 function useRemoteSpeech(t: TestContext, f: ReturnType<typeof fixture>, root?: string) {
@@ -505,7 +558,8 @@ test('leave cancels active synthesis and drops queued audio even if the speaker 
 });
 
 test('connection reservation, disconnects, failed preparation and shutdown do not strand the bot', async t => {
-  const f = fixture(t);
+  const warmup = t.mock.fn(async () => {});
+  const f = fixture(t, warmup);
   const opening = Promise.withResolvers<void>();
   f.speech.ready = () => opening.promise;
   const joining = f.voice.join(f.channel, '1');
@@ -519,6 +573,7 @@ test('connection reservation, disconnects, failed preparation and shutdown do no
   assert.equal(f.connect.mock.callCount(), 0);
   f.speech.ready = async () => { throw new Error('private diagnostic'); };
   assert.match(await f.command('join'), /voice:check/);
+  assert.equal(warmup.mock.callCount(), 0);
   f.speech.ready = async () => {};
   await f.command('join');
   f.hooks.disconnected();

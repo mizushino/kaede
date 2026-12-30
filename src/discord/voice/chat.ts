@@ -66,6 +66,7 @@ export class VoiceChat {
     private readonly conversation: Conversation,
     private readonly speech: Speech = createSpeech(),
     private readonly connect = connectVoice,
+    private readonly warmup?: (channelId: string, guildId: string, userId: string, signal: AbortSignal) => Promise<void>,
   ) {
     client.on('voiceStateUpdate', this.changed);
     client.on('guildDelete', this.removed);
@@ -118,6 +119,16 @@ export class VoiceChat {
     return `このサーバーでの読み上げ音量を ${percent}% に設定しました。`;
   }
 
+  // Session preparation must never hold up listening or count as a conversation turn.
+  private async prepareSession(channel: VoiceChannel, userId: string, signal: AbortSignal) {
+    if (!this.warmup || signal.aborted) return;
+    try {
+      await this.warmup(channel.id, channel.guild.id, userId, signal);
+    } catch {
+      if (!signal.aborted) logger.warn('[Voice] AI セッションの事前準備に失敗しました。');
+    }
+  }
+
   async join(channel: VoiceChannel, userId: string) {
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
@@ -128,9 +139,11 @@ export class VoiceChat {
     if (existing) {
       if (existing.channel.id !== channel.id) return 'このサーバーの別の通話に参加中です。';
       if (!existing.connected) return '接続中です。少し待ってからもう一度お試しください。';
-      if (!existing.speakers.has(userId)) existing.speakers.set(userId, speaker);
+      const added = !existing.speakers.has(userId);
+      if (added) existing.speakers.set(userId, speaker);
       existing.transport!.resumeListening();
       existing.idle.refresh();
+      if (added) void this.prepareSession(channel, userId, speaker.controller.signal);
       return notice;
     }
     if (!channel.joinable || !channel.speakable) return 'チャンネルの空きと、Bot の閲覧・接続・発言権限を確認してください。';
@@ -185,6 +198,7 @@ export class VoiceChat {
       return '通話に接続できませんでした。チャンネルと Bot の権限を確認してください。';
     }
 
+    void this.prepareSession(channel, userId, signal);
     const muted = channel.guild.voiceStates.cache.get(userId)?.mute;
     if (muted) logger.log('[Voice] 参加者のマイクがミュートされています。');
     return notice + (room.problem ?? '') + (muted ? ' マイクのミュートを解除してください。' : '');

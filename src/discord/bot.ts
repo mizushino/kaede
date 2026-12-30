@@ -189,7 +189,12 @@ export class DiscordBot extends Bot {
       if (process.env.VOICE_ENABLED === '1') {
         const { VoiceChat } = await import('./voice/chat.js');
         this.voice = new VoiceChat(this.discord, (message, guildId) =>
-          processConversation(this.messageContext(), message, guildId));
+          processConversation(this.messageContext(), message, guildId),
+          undefined, undefined, async (channel, guild, user, signal) => {
+            if (this.providerType !== 'copilot' || !process.env.COPILOT_PROVIDER_BASE_URL) return;
+            const agent = await this.getOrCreateAgent(channel, guild, user);
+            if (!signal.aborted) await agent.warmVoice?.(signal);
+          });
       }
       // Only the voice client needs this credential. Do not inherit it into provider tools.
       delete process.env.VOICE_API_KEY;
