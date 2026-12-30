@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { irodoriChunks, irodoriTranscript } from '../src/discord/voice/irodori.js';
-import { spokenChunks } from '../src/discord/voice/spoken.js';
 
 test('Irodori keeps the dialogue, punctuation, numbers and all seven scoped tags within the API limit', () => {
   const parts = [
@@ -51,7 +50,7 @@ test('Irodori splits on spoken words, closing and reopening scopes without trunc
   assert.equal(irodoriChunks('<whisper>' + longWord + '</whisper>').map(part => irodoriTranscript(part)).join(''), longWord);
 });
 
-test('tagged greetings keep their punctuation and short continuation while local speech stays plain', () => {
+test('tagged greetings keep their punctuation and short continuation', () => {
   const greeting = 'こんにちは！ ふふ、聞こえてるよ。次の文。';
   assert.deepEqual(irodoriChunks(greeting), ['[calm] ' + greeting]);
   assert.deepEqual(irodoriChunks('こんにちは！'), ['[calm] こんにちは！']);
@@ -60,7 +59,7 @@ test('tagged greetings keep their punctuation and short continuation while local
   const long = 'あ'.repeat(59) + '。';
   assert.deepEqual(irodoriChunks('こんにちは！' + long), ['[calm] こんにちは！', '[calm] ' + long]);
   assert.deepEqual(irodoriChunks('<@123>'), []);
-  assert.deepEqual(spokenChunks('**こんにちは！** ふふ、聞こえてるよ。次の文。'), ['こんにちは！', 'ふふ、聞こえてるよ。', '次の文。']);
+  assert.deepEqual(irodoriChunks('**こんにちは！** ふふ、聞こえてるよ。次の文。'), ['[calm] ' + greeting]);
 });
 
 test('speech keeps every sentence and link label but excludes private reasoning, code, URLs and mentions', () => {
@@ -72,39 +71,61 @@ test('speech keeps every sentence and link label but excludes private reasoning,
     '詳しくは https://example.org/today。明日も晴れ！',
     '<@123> <@!42> <@&321> <#12> <:sun:456> <a:abc:789> @everyone @here',
   ].join('\n');
-  assert.deepEqual(spokenChunks(raw), ['こんにちは！', '次の文。', '週間予報', '週末は晴れです。', '詳しくは。', '明日も晴れ！']);
-  assert.deepEqual(spokenChunks('https://example.org/ <@123> ```code```'), []);
-  assert.deepEqual(spokenChunks('<THINK>隠す。'), []);
-  assert.deepEqual(spokenChunks('公開文。\n~~~js\n送らない'), ['公開文。']);
+  const spoken = 'こんにちは！ 次の文。\n週間予報\n週末は晴れです。\n詳しくは。明日も晴れ！';
+  assert.deepEqual(irodoriChunks(raw), ['[calm] ' + spoken]);
+  assert.equal(irodoriTranscript(raw), spoken);
+  assert.deepEqual(irodoriChunks('https://example.org/ <@123> ```code```'), []);
+  assert.deepEqual(irodoriChunks('<THINK>隠す。'), []);
+  assert.deepEqual(irodoriChunks('公開文。\n~~~js\n送らない'), ['[calm] 公開文。']);
 });
 
-test('speech reads Japanese temperatures, decimals, ranges and precipitation percentages', () => {
-  assert.deepEqual(spokenChunks('東京は雨。最低-1.5℃、最高12.3 °C、降水確率30%です。傘を忘れずに！'), [
-    '東京は雨。', '最低マイナス1.5度、最高12.3度、降水確率30パーセントです。', '傘を忘れずに！',
-  ]);
-  assert.deepEqual(spokenChunks('−2.5〜8℃、２０～２５度、30-35℃。降水確率５０％。'), [
-    'マイナス2.5から8度、２０から２５度、30から35度。', '降水確率５０パーセント。',
-  ]);
+test('Irodori receives temperatures, decimals, ranges, fractions and percentages literally', () => {
+  for (const text of [
+    '東京は雨。最低-1.5℃、最高12.3 °C、降水確率30%です。傘を忘れずに！',
+    '−2.5〜8℃、２０～２５度、30-35℃。降水確率５０％。',
+    '1/2 と ３／４ はそれぞれ 50% と 75% です。',
+  ]) {
+    assert.deepEqual(irodoriChunks(text), ['[calm] ' + text]);
+    assert.equal(irodoriTranscript(text), text);
+  }
 });
 
 test('speech prefers a clause boundary and retains the entire answer across many synthesis requests', () => {
   const first = '今日は朝のうちから少し雲が多いものの、';
   const next = '明日は北部から天気が回復して日中は各地でよく晴れるので洗濯物を外に干すのも良さそうです。';
   const raw = (first + next).repeat(30);
-  const chunks = spokenChunks(raw);
-  assert.deepEqual(chunks.slice(0, 2), [first, next]);
+  const parts = irodoriChunks(raw);
+  assert.deepEqual(parts.slice(0, 2), ['[calm] ' + first, '[calm] ' + next]);
+  const chunks = parts.map(irodoriTranscript);
   assert.equal(chunks.join(''), raw);
   assert.ok(chunks.every(part => part.length > 0 && Array.from(part).length <= 60));
 });
 
-test('speech avoids splitting English words and decimal values near the limit', () => {
-  const prefix = '朝'.repeat(56);
-  assert.deepEqual(spokenChunks(prefix + ' OpenWeatherMap forecast.'), [prefix, 'OpenWeatherMap forecast.']);
-  assert.deepEqual(spokenChunks(prefix + ' Qwen3-TTSです。'), [prefix, 'Qwen3-TTSです。']);
-  assert.deepEqual(spokenChunks(prefix + '12.5℃です。'), [prefix, '12.5度です。']);
-  assert.deepEqual(spokenChunks(prefix + '-3.5℃です。'), [prefix, 'マイナス3.5度です。']);
+test('Irodori avoids splitting compound words and quantities near the phrase limit', () => {
+  const forecast = '朝'.repeat(56) + ' ';
+  assert.deepEqual(irodoriChunks(forecast + 'OpenWeatherMap forecast.'), [
+    '[calm] ' + forecast, '[calm] OpenWeatherMap forecast.',
+  ]);
+  for (const word of [
+    'OpenWeatherMap', 'Irodori-TTS', '12.5℃', '-3.5℃', '12.3 °C', '−2.5〜8℃',
+    '1/2', '５０％', 'マイナス1.5度', '30パーセント',
+  ]) {
+    const prefix = '朝'.repeat(61 - word.length);
+    const suffix = word + 'です。';
+    assert.deepEqual(irodoriChunks(prefix + suffix), ['[calm] ' + prefix, '[calm] ' + suffix]);
+  }
   const huge = '𠮷'.repeat(130) + 'A'.repeat(150);
-  const chunks = spokenChunks(huge);
+  const chunks = irodoriChunks(huge).map(irodoriTranscript);
   assert.equal(chunks.join(''), huge);
   assert.ok(chunks.every(part => part.isWellFormed() && Array.from(part).length <= 60));
+});
+
+test('Irodori keeps compound names intact when tags push the input over 100 characters', () => {
+  const tag = (line: string) =>
+    '[calm, matter-of-fact] <whisper><forceful><emphasis>' + line + '</emphasis></forceful></whisper>';
+  const text = '読み上げるIrodori-TTSですからね';
+  const parts = irodoriChunks(tag(text));
+  assert.ok(parts.length > 1 && parts.every(part => Array.from(part).length <= 100));
+  assert.ok(parts.some(part => part.includes('Irodori-TTS')));
+  assert.equal(parts.map(irodoriTranscript).join(''), text);
 });

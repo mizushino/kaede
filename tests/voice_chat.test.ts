@@ -15,6 +15,7 @@ import { observeReplies, sendDiscordMessage } from '../src/discord/delivery.js';
 import { definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
 import { VoiceChat } from '../src/discord/voice/chat.js';
+import { irodoriTranscript } from '../src/discord/voice/irodori.js';
 import type { connectVoice } from '../src/discord/voice/transport.js';
 import { createSpeech, LocalASR, type Speech } from '../src/discord/voice/speech.js';
 import { askDiscordQuestion } from '../src/discord/questions.js';
@@ -43,7 +44,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const speech: Speech = {
     ready: t.mock.fn(async () => {}),
     transcribe: t.mock.fn(async (pcm: Buffer) => pcm.toString()),
-    synthesize: t.mock.fn(async (text: string) => Buffer.from(text)),
+    synthesize: t.mock.fn(async (text: string) => Buffer.from(irodoriTranscript(text))),
     close: t.mock.fn(),
   };
   const played: string[] = [];
@@ -394,6 +395,30 @@ test('long voice histories paginate without splitting emoji, interpreting mentio
   assert.match(await f.command('history', '1', f.guild, f.channel, 4), /1〜3/);
 });
 
+test('local Irodori sends tagged speech without remote notices or changes to stored API voices', async t => {
+  const f = fixture(t);
+  const voices = path.join(f.workspace, 'voices.json');
+  fs.writeFileSync(voices, '{"123":"voice2"}');
+  f.restart();
+  const synthesis = t.mock.method(f.speech, 'synthesize');
+  assert.doesNotMatch(await f.command('join'), /外部の音声合成 API/);
+  assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5.*CPU/);
+  assert.match(await f.setVoice('voice1'), /ローカル.*外部/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(voices, 'utf8')), { '123': 'voice2' });
+  f.move('4');
+  await setImmediate();
+  assert.doesNotMatch(f.send.mock.calls[0].arguments[0].content, /外部の音声合成 API/);
+  const line = '[shy] <soft>おかえり。</soft>';
+  f.conversation.mock.mockImplementationOnce(async ({ voice }) => { await voice.speak(line); });
+  f.talk('ただいま');
+  await setImmediate();
+  assert.equal(f.conversation.mock.calls[0].arguments[0].voice.irodori, true);
+  f.talk('次');
+  await setImmediate();
+  assert.deepEqual(synthesis.mock.calls.map(call => call.arguments[0]), [line, '[calm] 返事次。']);
+  assert.deepEqual(f.played, ['おかえり。', '返事次。']);
+});
+
 test('remote synthesis is disclosed in private join responses and in notices for later arrivals', async t => {
   const f = fixture(t);
   Object.assign(f.speech, { remoteVoice: 'custom' });
@@ -428,8 +453,7 @@ test('failure to synthesize the first reply is reported privately and later repl
 
 test('joining and rejoining are silent and the first utterance gets a reply immediately', async t => {
   const f = fixture(t);
-  const synthesize = t.mock.fn(async (text: string) => Buffer.from(text));
-  f.speech.synthesize = synthesize;
+  const synthesize = t.mock.method(f.speech, 'synthesize');
   await f.command('join');
   await f.command('join');
   await f.command('leave');
@@ -847,6 +871,13 @@ test('voice automatically leaves an idle room and cleans up the worker', async t
   assert.equal((f.speech.close as any).mock.callCount(), 1);
 });
 
+// Together these exceed Irodori's 60-character phrase budget and split at the sentence boundary.
+const forecast = [
+  '今日の東京は朝から気持ちのよい青空が広がり、お昼ごろには上着がいらないくらい暖かくなる見込みです。',
+  '夜は冷たい風が吹くので薄手の上着を持っていくと安心です。',
+];
+const fullForecast = forecast.join('');
+
 test('voice handles a spoken follow-up while waiting for a tool question and reads all sentences', async t => {
   const f = fixture(t);
   await f.command('join');
@@ -860,7 +891,7 @@ test('voice handles a spoken follow-up while waiting for a tool question and rea
       voice: { ...message.voice, sourceId: message.id },
     }, { question: 'どの地域ですか？' }, { timeoutMs: 1000 });
     answer = result.answer;
-    message.voice.speak('晴れです。夜は冷えます。');
+    message.voice.speak(fullForecast);
   });
   f.talk('今日の天気は');
   await setImmediate();
@@ -870,7 +901,7 @@ test('voice handles a spoken follow-up while waiting for a tool question and rea
   assert.equal(answer, '東京');
   assert.equal(sent.mock.callCount(), 0);
   assert.equal(f.conversation.mock.callCount(), 1);
-  assert.deepEqual(f.played.slice(-2), ['晴れです。', '夜は冷えます。']);
+  assert.deepEqual(f.played, ['どの地域ですか？', ...forecast]);
 });
 
 test('voice reports playback success only after every sentence plays, with no chat fallback', async t => {
@@ -887,7 +918,7 @@ test('voice reports playback success only after every sentence plays, with no ch
   const playing = Promise.withResolvers<void>();
   f.transport.play.mock.mockImplementationOnce(async () => playing.promise);
   f.transport.play.mock.mockImplementationOnce(async () => { throw new Error('disconnected'); }, 1);
-  f.talk('晴れです。夜は冷えます。');
+  f.talk(fullForecast);
   await setImmediate();
   assert.deepEqual(outcomes, [false]);
   playing.resolve();
@@ -911,16 +942,16 @@ test('speech reaches the agent during playback and a silent turn lets the curren
     void message.voice.speak(message.content);
   });
   f.conversation.mock.mockImplementationOnce(async message => message.voice.silent!(), 1);
-  f.talk('一文目。二文目。');
+  f.talk(fullForecast);
   await setImmediate();
   f.talk('うん');
   await setImmediate();
-  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['一文目。二文目。', 'うん']);
-  assert.deepEqual(f.played, ['一文目。']);
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), [fullForecast, 'うん']);
+  assert.deepEqual(f.played, [forecast[0]]);
   assert.ok(!f.transport.play.mock.calls[0].arguments[1].aborted);
   playing.resolve();
   await setImmediate();
-  assert.deepEqual(f.played, ['一文目。', '二文目。']);
+  assert.deepEqual(f.played, forecast);
 });
 
 test('voice send_message replaces playback by default and records only completed replies', async t => {
@@ -945,17 +976,17 @@ test('voice send_message replaces playback by default and records only completed
       model: 'test', queue: [], meter: { sent: 0, sentMessages() {} },
     });
   });
-  f.talk('長い返事。読まない部分。');
+  f.talk(fullForecast);
   await setImmediate();
   f.talk('次の返事。', '2');
   await setImmediate();
-  assert.deepEqual(events, ['長い返事。', '停止', '次の返事。']);
+  assert.deepEqual(events, [forecast[0], '停止', '次の返事。']);
   assert.deepEqual(history, []);
   assert.ok(!f.conversation.mock.calls[0].arguments[0].voice.signal.aborted);
   assert.ok(f.hooks.allowed('1'));
   f.talk('続き。', '2');
   await setImmediate();
-  assert.deepEqual(events, ['長い返事。', '停止', '次の返事。', '停止', '続き。']);
+  assert.deepEqual(events, [forecast[0], '停止', '次の返事。', '停止', '続き。']);
   assert.deepEqual(history, ['続き。']);
 });
 
@@ -976,16 +1007,16 @@ test('voice continuations wait for all sentences and play in order', async t => 
     f.played.push(audio.toString());
     await playing.promise;
   });
-  const first = voice.speak('最初。二文目。');
+  const first = voice.speak(fullForecast);
   await setImmediate();
   const second = voice.speak('続き。', 'continuation');
   const third = voice.speak('最後。', 'continuation');
   await setImmediate();
-  assert.deepEqual(f.played, ['最初。']);
+  assert.deepEqual(f.played, [forecast[0]]);
   assert.equal(f.transport.play.mock.calls[0].arguments[1].aborted, false);
   playing.resolve();
   assert.deepEqual(await Promise.all([first, second, third]), [true, true, true]);
-  assert.deepEqual(f.played, ['最初。', '二文目。', '続き。', '最後。']);
+  assert.deepEqual(f.played, [...forecast, '続き。', '最後。']);
   assert.equal(voice.stopSpeaking!(), false);
 });
 

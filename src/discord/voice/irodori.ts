@@ -33,7 +33,7 @@ type Mark = { at: number; tag: string };
 function parseLine(raw: string) {
   const marks: Mark[] = [];
   let removed = 0;
-  const line = speechContent(raw, true).replace(emoji, '').replace(/\0/g, '').trim();
+  const line = speechContent(raw).replace(emoji, '').replace(/\0/g, '').trim();
   const text = line.replace(annotations, (tag, index) => {
     if (/^\[\p{N}/u.test(tag)) return tag;
     if (scope.test(tag) || delivery.test(tag)) marks.push({ at: index - removed, tag });

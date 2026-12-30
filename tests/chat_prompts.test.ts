@@ -113,7 +113,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
   }
 });
 
-test('voice-enabled Copilot keeps stable rules in the session and selects the mode per input', async t => {
+test('voice-enabled Copilot reuses Irodori instructions for both local and remote synthesis', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-prompts-'));
   fs.cpSync('templates/default', root, { recursive: true });
   fs.writeFileSync(path.join(root, 'personality.md'), '固有の話し方');
@@ -137,16 +137,18 @@ test('voice-enabled Copilot keeps stable rules in the session and selects the mo
     assert.match(system, /stop_speaking.*finish silently/);
     assert.doesNotMatch(system, /Create missing skills|こんにちは|personalHints|https:\/\//);
     assert.ok(!system.includes(message.channelId) && !system.includes(message.requesterId));
-    assert.equal(system.includes('Irodori-TTS v5'), remote);
-    assert.equal(system.includes('<whisper>'), remote);
-    const voice = { irodori: remote, signal: new AbortController().signal, speak() {}, failed() {} };
+    assert.match(system, /Irodori-TTS v5/);
+    assert.match(system, /<whisper>/);
+    const voice = { irodori: true, signal: new AbortController().signal, speak() {}, failed() {} };
     const turn = { ...item, message: { ...message, kind: 'voice' as const, voice } };
     const before = buildIncomingMessagePrompt([turn], { workspaceDir: root });
     const prompt = agent['buildPrompt']([turn]);
     assert.deepEqual(payload(prompt), payload(before));
     assert.ok(prompt.length < before.length / 3);
     assert.doesNotMatch(prompt, /固有の話し方|finish silently|<whisper>|Plain assistant text/);
-    assert.match(prompt, remote ? /Irodori voice turn/ : /Plain voice turn/);
+    assert.match(prompt, /Irodori voice turn/);
+    const plain = agent['buildPrompt']([{ ...item, message: { ...message, kind: 'voice' } }]);
+    assert.match(plain, /Plain voice turn. No speech tags/);
     const chat = agent['buildPrompt']([item]);
     assert.match(chat, /Plain assistant text never reaches/);
     assert.doesNotMatch(chat, /固有の話し方|Irodori|voice turn/);

@@ -7,7 +7,6 @@ import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
 import { irodoriChunks } from './irodori.js';
 import { GuildOverrides } from '../guild_overrides.js';
-import { spokenChunks } from './spoken.js';
 import { createSpeech, type Recognition, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
 
@@ -394,7 +393,7 @@ export class VoiceChat {
 
   private speak(room: Room, userId: string, speaker: Speaker, text: string, kind: Playback['kind'] = 'reply', onStart?: () => void) {
     if (speaker.controller.signal.aborted || !present(room.channel, userId)) return Promise.resolve(false);
-    const chunks = this.speech.remoteVoice ? irodoriChunks(text) : spokenChunks(text);
+    const chunks = irodoriChunks(text);
     if (!chunks.length) {
       report(room, speaker, '読み上げられる内容がありません。');
       return Promise.resolve(false);
@@ -469,7 +468,7 @@ export class VoiceChat {
       id, kind: 'voice', channelId: room.channel.id, requesterId: userId,
       author: member.user.username, content: heard,
       voice: {
-        irodori: !!this.speech.remoteVoice,
+        irodori: true,
         signal, speak: (text, kind, onStart) => this.speak(room, userId, speaker, text, kind, onStart), failed,
         stopSpeaking: () => {
           if (signal.aborted || !present(room.channel, userId)) return false;

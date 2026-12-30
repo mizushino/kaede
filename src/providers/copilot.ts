@@ -50,8 +50,7 @@ export function copilotProviderConfig(env = process.env) {
 
 export class CopilotCodeProvider extends BaseProvider {
 	readonly name = 'copilot';
-	readonly sessionVoice = process.env.VOICE_ENABLED === '1'
-		? (process.env.VOICE_API_BASE_URL ? 'irodori' : 'plain') : undefined;
+	readonly sessionVoice = process.env.VOICE_ENABLED === '1';
 
 	private currentSession: { session: CopilotSession; instructions: string } | null = null;
 	private warming?: { cancel: AbortController; done: Promise<void> };
@@ -290,7 +289,7 @@ export class CopilotCodeProvider extends BaseProvider {
 		return [
 			discordInstructions('copilot'),
 			this.context.botUserId && 'Your Discord ID: ' + this.context.botUserId,
-			this.sessionVoice && voiceSessionInstructions(this.context.workspaceDir, this.sessionVoice),
+			this.sessionVoice && voiceSessionInstructions(this.context.workspaceDir),
 		].filter(Boolean).join('\n');
 	}
 
