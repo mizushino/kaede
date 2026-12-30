@@ -4,14 +4,14 @@ import { RemoteTTS } from '../src/discord/voice/remote_tts.js';
 import { createSpeech } from '../src/discord/voice/speech.js';
 
 const base = 'https://voice.example:8001/v1';
-const instruction = '明るく自然な声で話してください。';
-const custom = { voice: 'custom', instruction } as const;
+const caption = '明るく自然な声で話してください。';
+const custom = { voice: 'custom', caption } as const;
 const signal = new AbortController().signal;
 const pcm = (bytes: number[]) =>
   new Response(Uint8Array.from(bytes), { headers: { 'Content-Type': 'audio/pcm' } });
 
 for (const voice of ['voice1', 'voice2', 'voice3']) {
-  test(`${voice} uses the Base preset without reading or sending a VoiceDesign instruction`, async t => {
+  test(`${voice} uses the registered voice without reading or sending a caption`, async t => {
     const bodies: unknown[] = [];
     t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
       bodies.push(await new Request(url, options).json());
@@ -19,10 +19,10 @@ for (const voice of ['voice1', 'voice2', 'voice3']) {
     });
     const speech = createSpeech({ VOICE_API_BASE_URL: base, VOICE_API_VOICE: voice }, '/no-voice-files');
     t.after(() => speech.close());
-    assert.equal((await speech.synthesize('こんにちは。', signal)).length, 8);
+    assert.equal((await speech.synthesize('こんにちは。', signal)).length, 4);
     assert.deepEqual(bodies, [{
-      model: 'qwen3-tts-1.7b-base', voice, input: 'こんにちは。',
-      response_format: 'pcm', language: 'ja', seed: 42,
+      model: 'irodori-tts', voice, input: 'こんにちは。',
+      response_format: 'pcm', sample_rate: 48_000, language: 'ja', seed: 42,
     }]);
   });
 }
@@ -44,10 +44,10 @@ test('selecting another voice preserves the API key and keeps the default and ot
   await Promise.all([preset, designed, speech].map(source => source.synthesize('こんにちは。', signal)));
   assert.ok(requests.every(request => request.headers.get('Authorization') === 'Bearer test-key'));
   const bodies = await Promise.all(requests.map(request => request.json())) as Record<string, string>[];
-  assert.deepEqual(bodies.map(({ voice, model, instruction }) => [voice, model, !!instruction]), [
-    ['voice2', 'qwen3-tts-1.7b-base', false],
-    ['custom', 'qwen3-tts-1.7b-voicedesign', true],
-    ['voice1', 'qwen3-tts-1.7b-base', false],
+  assert.deepEqual(bodies.map(({ voice, model, voice_caption }) => [voice, model, !!voice_caption]), [
+    ['voice2', 'irodori-tts', false],
+    ['none', 'irodori-tts', true],
+    ['voice1', 'irodori-tts', false],
   ]);
 });
 
@@ -65,11 +65,11 @@ test('a missing custom description leaves presets usable and closing cancels eve
   assert.equal(createSpeech({}).forVoice, undefined);
 });
 
-test('remote TTS sends only VoiceDesign parameters and converts mono PCM into interpolated stereo frames', async () => {
+test('remote TTS sends an Irodori caption and duplicates 48 kHz mono PCM into stereo frames', async () => {
   const calls: Request[] = [];
   const remote = new RemoteTTS(base, 'test-key', custom, async (url, options) => {
     calls.push(new Request(url, options));
-    if (calls.length === 1) return Response.json({ status: 'ready' });
+    if (calls.length === 1) return Response.json({ object: 'list', data: [{ id: 'irodori-tts' }] });
     // Split mid-sample, including both extremes of signed 16-bit PCM.
     return new Response(new ReadableStream({
       start(controller) {
@@ -77,12 +77,12 @@ test('remote TTS sends only VoiceDesign parameters and converts mono PCM into in
         controller.enqueue(Uint8Array.of(127, 253, 255));
         controller.close();
       },
-    }), { headers: { 'Content-Type': 'audio/pcm; rate=24000' } });
+    }), { headers: { 'Content-Type': 'audio/pcm; rate=48000' } });
   });
   await remote.ready(signal);
   const output = await remote.synthesize('こんにちは。', signal);
   assert.deepEqual(calls.map(r => [r.method, r.url]), [
-    ['GET', 'https://voice.example:8001/readyz'], ['POST', base + '/audio/speech'],
+    ['GET', base + '/models'], ['POST', base + '/audio/speech'],
   ]);
   for (const request of calls) {
     assert.equal(request.redirect, 'error');
@@ -92,26 +92,27 @@ test('remote TTS sends only VoiceDesign parameters and converts mono PCM into in
   assert.equal(calls[1].headers.get('Content-Type'), 'application/json');
   assert.equal(calls[1].headers.get('Accept'), 'audio/pcm');
   assert.deepEqual(await calls[1].json(), {
-    model: 'qwen3-tts-1.7b-voicedesign', voice: 'custom', instruction, input: 'こんにちは。',
-    response_format: 'pcm', language: 'ja', seed: 42,
+    model: 'irodori-tts', voice: 'none', voice_caption: caption, input: 'こんにちは。',
+    response_format: 'pcm', sample_rate: 48_000, language: 'ja', seed: 42,
   });
   assert.deepEqual(Array.from({ length: output.length / 2 }, (_, i) => output.readInt16LE(i * 2)), [
-    -32768, -32768, 0, 0, 32767, 32767, 16382, 16382, -3, -3, -3, -3,
+    -32768, -32768, 32767, 32767, -3, -3,
   ]);
 });
 
 test('remote TTS rejects incorrect types, incomplete, oversized and silent responses without retries or disclosure', async () => {
   const responses = [
     Response.json({ detail: 'private' }, { status: 401 }), Response.json({ detail: 'private' }),
+    new Response(Uint8Array.of(1, 0), { headers: { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' } }),
     pcm([]), pcm([1]), pcm([0, 0]), pcm([82, 73, 70, 70]),
     new Response(Uint8Array.of(1, 2), { headers: { 'Content-Type': 'audio/pcm', 'Content-Length': '4' } }),
-    new Response(Uint8Array.of(1, 2), { headers: { 'Content-Type': 'audio/pcm', 'Content-Length': '960002' } }),
-    new Response(new Uint8Array(960002).fill(1), { headers: { 'Content-Type': 'audio/pcm' } }),
+    new Response(Uint8Array.of(1, 2), { headers: { 'Content-Type': 'audio/pcm', 'Content-Length': '2880002' } }),
+    new Response(new Uint8Array(2880002).fill(1), { headers: { 'Content-Type': 'audio/pcm' } }),
   ];
   for (const response of responses) {
     let calls = 0;
     const remote = new RemoteTTS(base, 'private', custom, async () => { calls++; return response; });
-    await assert.rejects(remote.synthesize('private', signal), /^Error: (Voice API request failed( \(HTTP 401\))?|Invalid voice API audio)$/);
+    await assert.rejects(remote.synthesize('private', signal), /^Error: (Voice API request failed( \(HTTP 401\))?|Invalid Irodori audio)$/);
     assert.equal(calls, 1);
   }
   const remote = new RemoteTTS(base, 'private', custom, async () => { throw new Error('private'); });
@@ -127,14 +128,14 @@ test('remote TTS handles unavailable services, cancellation, closing and a later
   const remote = new RemoteTTS(base, undefined, custom, async (url, options) => {
     const request = new Request(url, options);
     requests.push(request);
-    if (request.method === 'GET') return Response.json({ status: 'loading' });
+    if (request.method === 'GET') return Response.json({ data: [{ id: 'other' }] });
     if (requests.length === 4) return pcm([1, 0]);
     return new Promise<Response>((_, reject) => {
       request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
     });
   });
   await assert.rejects(remote.ready(signal), /unavailable/);
-  assert.throws(() => new RemoteTTS(base, undefined, { voice: 'custom', instruction: ' ' }), /Invalid voice instruction/);
+  assert.throws(() => new RemoteTTS(base, undefined, { voice: 'custom', caption: ' ' }), /Invalid voice caption/);
   await assert.rejects(remote.synthesize(' ', signal), /Invalid speech text/);
   await assert.rejects(remote.synthesize('あ'.repeat(101), signal), /Invalid speech text/);
   await assert.rejects(remote.synthesize('a', AbortSignal.abort()), { name: 'AbortError' });
@@ -146,7 +147,7 @@ test('remote TTS handles unavailable services, cancellation, closing and a later
   assert.equal(requests[2].signal.aborted, false);
   remote.close();
   await assert.rejects(second, { name: 'AbortError' });
-  assert.equal((await remote.synthesize('c', signal)).length, 8);
+  assert.equal((await remote.synthesize('c', signal)).length, 4);
   assert.ok(requests.every(r => !r.headers.has('Authorization')));
 });
 
@@ -163,7 +164,7 @@ test('audio_too_long retries preserve both the Irodori delivery tag and enclosin
   assert.deepEqual(requests, [tag(words.join('')), ...words.map(tag)]);
 });
 
-test('only an explicit audio_too_long response splits the utterance, preserving order and bounding requests', async () => {
+test('overlong speech is split in order with bounded requests, ordinary errors are not retried', async () => {
   const inputs: string[] = [];
   const original = '東京の今日の天気を調べて教えて。';
   const rejected = (code: string) => Response.json({ error: { code, message: 'private' } }, { status: 400 });
@@ -174,11 +175,28 @@ test('only an explicit audio_too_long response splits the utterance, preserving 
   const output = await service.synthesize(original, signal);
   assert.equal(inputs.length, 3);
   assert.equal(inputs.slice(1).join(''), original);
-  assert.deepEqual([output.readInt16LE(0), output.readInt16LE(8)], [2, 3]);
+  assert.deepEqual([output.readInt16LE(0), output.readInt16LE(4)], [2, 3]);
   for (const code of ['invalid_request', 'audio_too_long']) {
     let calls = 0;
     const broken = new RemoteTTS(base, undefined, custom, async () => { calls++; return rejected(code); });
     await assert.rejects(broken.synthesize(original, signal), e => !String(e).includes('private'));
     assert.equal(calls, code === 'invalid_request' ? 1 : 3);
   }
+});
+
+test('CPU server can request individual sentences for a caption without replaying other errors', async () => {
+  const inputs: string[] = [];
+  const request = async (_: unknown, options?: RequestInit) => {
+    const { input } = JSON.parse(options!.body as string);
+    inputs.push(input);
+    return inputs.length === 1
+      ? Response.json({ error: { code: 'invalid_argument', param: 'voice' } }, { status: 400 })
+      : pcm([1, 0]);
+  };
+  const remote = new RemoteTTS(base, undefined, custom, request);
+  await remote.synthesize('[calm] 晴れです。寒いです。', signal);
+  assert.deepEqual(inputs, ['[calm] 晴れです。寒いです。', '[calm] 晴れです。', '[calm] 寒いです。']);
+  inputs.length = 0;
+  await assert.rejects(remote.synthesize('[calm] 晴れです。', signal));
+  assert.equal(inputs.length, 1);
 });

@@ -512,9 +512,13 @@ test('voice warmup errors stay private and do not interrupt joining or speaking'
 });
 
 function useRemoteSpeech(t: TestContext, f: ReturnType<typeof fixture>, root?: string) {
-  const bodies: { input: string; voice: string }[] = [];
-  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
-    if (options.method === 'GET') return Response.json({ status: 'ready' });
+  const bodies: { input: string; voice: string; voice_caption?: string }[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (options.method === 'GET') {
+      assert.equal(url, 'https://voice.invalid/v1/models');
+      return Response.json({ data: [{ id: 'irodori-tts' }] });
+    }
+    assert.equal(url, 'https://voice.invalid/v1/audio/speech');
     bodies.push(JSON.parse(options.body as string));
     return new Response(Uint8Array.of(1, 0), { headers: { 'Content-Type': 'audio/pcm' } });
   });
@@ -591,9 +595,10 @@ test('voice changes apply to the next reply, with one preset for all tagged chun
     await setImmediate();
   }
   assert.deepEqual(bodies.map(({ voice, input }) => [voice, input]), [
-    ['voice1', '[cheerful] ' + first], ['voice1', '[cheerful] 聞こえる？'], ['custom', '[calm] 次です。'],
+    ['voice1', '[cheerful] ' + first], ['voice1', '[cheerful] 聞こえる？'], ['none', '[calm] 次です。'],
     ['voice2', '[calm] こんにちは！聞こえる？'], ['voice3', '[calm] こんにちは！聞こえる？'],
   ]);
+  assert.equal(bodies[2].voice_caption, fs.readFileSync('voice/description.txt', 'utf8').trim());
   assert.equal(f.connect.mock.callCount(), 1);
 });
 
@@ -610,11 +615,11 @@ test('failed custom preparation or save keeps the previous voice and hides inter
   assert.match(await f.command('status'), /voice3.*100%/);
 });
 
-test('voice3 uses the same Base preset for the greeting and later replies on every join', async t => {
+test('voice3 uses the same Irodori preset for the greeting and later replies on every join', async t => {
   const f = fixture(t);
   const bodies = useRemoteSpeech(t, f);
   const expected = (input: string) => ({
-    model: 'qwen3-tts-1.7b-base', voice: 'voice3', language: 'ja', seed: 42, response_format: 'pcm', input,
+    model: 'irodori-tts', voice: 'voice3', language: 'ja', seed: 42, sample_rate: 48_000, response_format: 'pcm', input,
   });
   for (let i = 0; i < 2; i++) {
     await f.command('join');

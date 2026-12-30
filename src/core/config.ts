@@ -42,7 +42,7 @@ GROWTH_OUTPUT_USD_PER_MILLION GROWTH_PROJECTS_ENABLED GROWTH_PUSH GROWTH_REFLECT
 GROWTH_REPOSITORY GROWTH_RESEARCH_URL GROWTH_ROLLBACK_DROP_PERCENT GROWTH_ROLLBACK_MIN_SAMPLES
 GROWTH_SOURCE_ENABLED GROWTH_SOURCE_OBJECTIVE GROWTH_STALE_DAYS GROWTH_TIMEZONE GROWTH_TRAINING_ENABLED`.split(/\s+/));
 
-/** The speech service exposes /readyz at the origin and inference under /v1. */
+/** The Irodori service exposes models and audio/speech under /v1. */
 export function voiceApiBaseUrl(value: string): string {
   if (/^https?:\/\/[^\s\\/?#@]+\/v1\/?$/i.test(value) && URL.canParse(value)) {
     const url = new URL(value);

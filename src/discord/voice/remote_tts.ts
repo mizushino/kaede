@@ -1,34 +1,10 @@
 import type { ApiVoice } from '../../core/config.js';
-import { bisectSpeech, MAX_INPUT } from './irodori.js';
+import { bisectSpeech, discordPcm, MAX_INPUT, MAX_PCM_BYTES, validText } from './irodori.js';
 
-const MAX_PCM_BYTES = 20 * 24_000 * 2;
-class AudioTooLong extends Error {}
+const model = 'irodori-tts';
+class SplitRequired extends Error {}
 
-function validText(value: string, limit: number) {
-  return value.trim() && value.isWellFormed() && !value.includes('\0') && Array.from(value).length <= limit;
-}
-
-// The API returns headerless 24 kHz mono PCM16LE. Insert one midpoint
-// per sample and duplicate both channels, as in voice/worker.py.
-function discordPcm(mono: Buffer) {
-  if (!mono.length || mono.length % 2 || !mono.some(byte => byte !== 0) ||
-      /^(RIFF|OggS|ID3|fLaC)/.test(mono.toString('latin1', 0, 4))) {
-    throw new Error('Invalid voice API audio');
-  }
-  const output = Buffer.allocUnsafe(mono.length * 4);
-  for (let i = 0; i < mono.length; i += 2) {
-    const sample = mono.readInt16LE(i);
-    const next = i + 2 < mono.length ? mono.readInt16LE(i + 2) : sample;
-    const midpoint = Math.trunc((sample + next) / 2);
-    output.writeInt16LE(sample, i * 4);
-    output.writeInt16LE(sample, i * 4 + 2);
-    output.writeInt16LE(midpoint, i * 4 + 4);
-    output.writeInt16LE(midpoint, i * 4 + 6);
-  }
-  return output;
-}
-
-type Voice = { voice: 'custom'; instruction: string } | { voice: Exclude<ApiVoice, 'custom'> };
+type Voice = { voice: 'custom'; caption: string } | { voice: Exclude<ApiVoice, 'custom'> };
 
 export class RemoteTTS {
   private session = new AbortController();
@@ -39,12 +15,12 @@ export class RemoteTTS {
     private readonly voice: Voice,
     private readonly request: typeof fetch = fetch,
   ) {
-    if (voice.voice === 'custom' && !validText(voice.instruction, 500)) throw new Error('Invalid voice instruction');
+    if (voice.voice === 'custom' && !validText(voice.caption, 500)) throw new Error('Invalid voice caption');
   }
 
   private async read(signal: AbortSignal, input?: string) {
     const speaking = input !== undefined;
-    const url = speaking ? this.baseUrl + '/audio/speech' : new URL('/readyz', this.baseUrl).href;
+    const url = this.baseUrl + (speaking ? '/audio/speech' : '/models');
     const mime = speaking ? 'audio/pcm' : 'application/json';
     const limit = speaking ? MAX_PCM_BYTES : 16_384;
     const deadline = AbortSignal.any([signal, this.session.signal, AbortSignal.timeout(speaking ? 180_000 : 45_000)]);
@@ -59,17 +35,20 @@ export class RemoteTTS {
           ...(speaking ? { 'Content-Type': 'application/json' } : {}),
         },
         body: speaking ? JSON.stringify({
+          model, input, language: 'ja', seed: 42, response_format: 'pcm', sample_rate: 48_000,
           ...(this.voice.voice === 'custom'
-            ? { model: 'qwen3-tts-1.7b-voicedesign', voice: 'custom', instruction: this.voice.instruction }
-            : { model: 'qwen3-tts-1.7b-base', voice: this.voice.voice }),
-          language: 'ja', seed: 42, input, response_format: 'pcm',
+            ? { voice: 'none', voice_caption: this.voice.caption }
+            : { voice: this.voice.voice }),
         }) : undefined,
       });
       status = response.status;
       const reader = response.body?.getReader();
       if (!reader) throw new Error();
       try {
-        const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+        const contentType = response.headers.get('content-type') ?? '';
+        const type = contentType.split(';')[0].trim().toLowerCase();
+        const rate = response.headers.get('x-sample-rate') ?? contentType.match(/;\s*rate=(\d+)/i)?.[1];
+        if (speaking && rate && rate !== '48000') throw new Error();
         const length = response.headers.get('content-length');
         const invalidInput = speaking && status === 400 && type === 'application/json';
         if (!invalidInput && (status !== 200 || type !== mime)) throw new Error();
@@ -88,7 +67,12 @@ export class RemoteTTS {
         }
         if (length !== null && !response.headers.has('content-encoding') && size !== Number(length)) throw new Error();
         if (invalidInput) {
-          if (JSON.parse(data.toString('utf8', 0, size))?.error?.code === 'audio_too_long') throw new AudioTooLong();
+          const error = JSON.parse(data.toString('utf8', 0, size))?.error;
+          // irodori-cpu serve requires a registered voice for multi-sentence requests.
+          if (error?.code === 'audio_too_long' || (this.voice.voice === 'custom' &&
+              error?.code === 'invalid_argument' && error.param === 'voice' && /[。！？!?\n]\s*\S/u.test(input))) {
+            throw new SplitRequired();
+          }
           throw new Error();
         }
         return data.subarray(0, size);
@@ -97,7 +81,7 @@ export class RemoteTTS {
       }
     } catch (error) {
       deadline.throwIfAborted();
-      if (error instanceof AudioTooLong) throw error;
+      if (error instanceof SplitRequired) throw error;
       // Neither the response nor a fetch error is safe to log.
       const cause = error instanceof Error ? error.cause : undefined;
       if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') {
@@ -110,9 +94,10 @@ export class RemoteTTS {
   async ready(signal: AbortSignal) {
     const body = await this.read(signal);
     try {
-      if (JSON.parse(body.toString('utf8'))?.status === 'ready') return;
+      const models = JSON.parse(body.toString('utf8'))?.data;
+      if (Array.isArray(models) && models.some(item => item?.id === model)) return;
     } catch { /* Discard parse diagnostics, which can include the response body. */ }
-    throw new Error('Voice API unavailable');
+    throw new Error('Voice API unavailable (irodori-tts)');
   }
 
   async synthesize(text: string, signal: AbortSignal) {
@@ -126,12 +111,12 @@ export class RemoteTTS {
     try {
       return discordPcm(await this.read(signal, text));
     } catch (error) {
-      if (!(error instanceof AudioTooLong) || depth >= 2) throw error;
+      if (!(error instanceof SplitRequired) || depth >= 2) throw error;
       const parts = bisectSpeech(text);
       if (!parts) throw error;
       const first = await this.render(parts[0], signal, depth + 1);
       const last = await this.render(parts[1], signal, depth + 1);
-      if (first.length + last.length > 30 * 48_000 * 4) throw error;
+      if (first.length + last.length > 2 * MAX_PCM_BYTES) throw error;
       return Buffer.concat([first, last]);
     }
   }

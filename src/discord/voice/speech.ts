@@ -53,7 +53,7 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
     let client = clients.get(voice);
     if (!client) {
       client = new RemoteTTS(base, apiKey, voice === 'custom'
-        ? { voice, instruction: readFileSync(path.join(root, 'voice/description.txt'), 'utf8').trim() }
+        ? { voice, caption: readFileSync(path.join(root, 'voice/description.txt'), 'utf8').trim() }
         : { voice });
       clients.set(voice, client);
     }

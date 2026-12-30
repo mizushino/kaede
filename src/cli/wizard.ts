@@ -223,7 +223,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
           policy.VOICE_API_BASE_URL = baseUrl;
           if (baseUrl.startsWith('http:')) io.print('HTTP では返答本文と API キーが暗号化されずに送信されます。');
           await secret('VOICE_API_KEY', '音声合成 API キー（任意）', true);
-          policy.VOICE_API_VOICE = await ask('音声合成 API の声（custom は VoiceDesign、voice1〜voice3 は Base の登録音声）', {
+          policy.VOICE_API_VOICE = await ask('音声合成 API の声（custom は声の説明文、voice1〜voice3 は登録音声）', {
             choices: apiVoice.options,
             initial: baseUrl === previous.VOICE_API_BASE_URL ? previous.VOICE_API_VOICE ?? 'custom' : 'custom',
           });

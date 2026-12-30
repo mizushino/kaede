@@ -1,6 +1,27 @@
 import { speechContent, speechMidpoint, splitPhrases } from './spoken.js';
 
 export const MAX_INPUT = 100;
+export const MAX_PCM_BYTES = 30 * 48_000 * 2;
+
+export function validText(value: string, limit: number) {
+  return value.trim() && value.isWellFormed() && !value.includes('\0') && Array.from(value).length <= limit;
+}
+
+// Both Irodori backends produce 48 kHz mono PCM16LE, Discord needs stereo.
+export function discordPcm(mono: Buffer) {
+  if (!mono.length || mono.length > MAX_PCM_BYTES || mono.length % 2 || !mono.some(byte => byte !== 0) ||
+      /^(RIFF|OggS|ID3|fLaC)/.test(mono.toString('latin1', 0, 4))) {
+    throw new Error('Invalid Irodori audio');
+  }
+  const output = Buffer.allocUnsafe(mono.length * 2);
+  for (let i = 0; i < mono.length; i += 2) {
+    const sample = mono.readInt16LE(i);
+    output.writeInt16LE(sample, i * 2);
+    output.writeInt16LE(sample, i * 2 + 2);
+  }
+  return output;
+}
+
 const scope = /^<\/?(?:whisper|emphasis|soft|fast|slow|stress|forceful)>$/;
 const delivery = /^\[[a-zA-Z][a-zA-Z ,'-]{0,63}\][ \t]*$/;
 const annotations = /\[[^\[\]\r\n]*\][ \t]*|<\/?[\p{L}_][\p{L}\p{N}_:-]*(?:\s+[\w:-]+=[^<>\n]*)?\s*\/?>/gu;
