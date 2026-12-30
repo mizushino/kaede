@@ -245,6 +245,7 @@ export class CopilotAgent extends BaseAgent {
 				messenger: this.messenger,
 				scheduler: this.scheduler,
 			}),
+			buildVoicePrompt: item => this.buildPrompt([item]),
 		});
 	}
 
@@ -283,7 +284,8 @@ export class CopilotAgent extends BaseAgent {
 			if (request.signal?.aborted) return 'fatal';
 			if (request.delivery || hasDiscordOutcome(request) || request.sendFailed) return 'done';
 			logger.log(`[${this.activeModel}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
-			if (request.toolStarted || request.questionAsked) {
+			// Retrying just the original prompt would lose an accepted correction.
+			if (request.toolStarted || request.questionAsked || request.voiceSteered) {
 				await this.sendError(request, '処理が中断されました。操作の重複を避けるため再実行していません。');
 				return 'fatal';
 			}

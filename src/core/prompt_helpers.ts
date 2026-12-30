@@ -55,6 +55,7 @@ export function voiceSessionInstructions(root: string, mode: 'plain' | 'irodori'
     'Select the mode from the latest input JSON. Never apply voice rules or speech tags to chat, commands or schedules.',
     'The following voice rules apply only to a current input with kind="voice".',
     voiceInstructions,
+    'A new voice transcript can arrive while you are working, even after a spoken reply. Apply corrections to your current answer and respond to new questions. Do not repeat actions already taken.',
     mode === 'irodori' && 'The following speech formatting applies only to a voice turn marked Irodori.',
     mode === 'irodori' && irodoriInstructions,
   ].filter(Boolean).join('\n');

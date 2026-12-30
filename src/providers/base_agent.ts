@@ -102,6 +102,7 @@ export abstract class BaseAgent implements Agent {
     if (this.disposed || message.voice?.signal.aborted) return;
     this.queue.push({ message, attachments, files, prepare, model: message.model ?? this.model, effort: this.reasoningEffort });
     if (!this.processingPromise) this.processingPromise = this.runProcessingLoop();
+    else this.request?.onQueued?.();
     await this.processingPromise;
   }
 
@@ -119,12 +120,20 @@ export abstract class BaseAgent implements Agent {
     try {
       while (this.queue.length && !this.disposed) {
         const first = this.queue.shift()!;
-        const voice = first.message.voice;
+        let voice = first.message.voice;
         if (voice?.signal.aborted) continue;
         const { channelId, requesterId, kind } = first.message;
         const turn = {
           channelId, requesterId, kind, model: first.model ?? this.model, effort: first.effort,
-          ...(voice && { voice: { ...voice, sourceId: first.message.id } }),
+          ...(voice && {
+            voice: { ...voice, sourceId: first.message.id },
+            onVoiceInput: (message: IncomingMessage) => {
+              voice = message.voice;
+              failures.clear();
+              if (message.growth) failures.add(message.growth.failure);
+              if (this.request) this.request.meter = this.counter.startRequest(this.logTag(), 1);
+            },
+          }),
         };
         const batch = [first];
         while (this.queue.length && sameConversation(turn, this.queue[0])) batch.push(this.queue.shift()!);

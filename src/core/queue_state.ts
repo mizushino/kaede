@@ -10,6 +10,10 @@ export interface ActiveRequest {
   signal?: AbortSignal;
   voice?: VoiceTurn & { sourceId: string };
   voiceQueued?: boolean;
+  /** Only a running provider that can take more input installs this listener. */
+  onQueued?(): void;
+  onVoiceInput?(message: QueuedMessage['message']): void;
+  voiceSteered?: boolean;
   functionResult?: FunctionResult;
   react?: ReactionHandler;
   reacted?: boolean;
@@ -61,7 +65,7 @@ export function beginDelivery(request?: ActiveRequest) {
 }
 
 // Only consecutive text messages from the same person can share a draft.
-// Each utterance, command and scheduled job gets its own turn.
+// Voice steering is handled by the live provider, never by draft batching.
 export function sameConversation(request: Pick<ActiveRequest, 'channelId' | 'requesterId' | 'model' | 'effort' | 'kind'>, item: QueuedMessage) {
   const { message } = item;
   return (!request.kind || request.kind === 'draft') && (!message.kind || message.kind === 'draft') &&

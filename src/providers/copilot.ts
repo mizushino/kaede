@@ -10,6 +10,8 @@ import { logger } from '../core/logger.js';
 import { discordInstructions, voiceSessionInstructions } from '../core/prompt_helpers.js';
 import { hasDiscordOutcome, type ActiveRequest } from '../core/queue_state.js';
 import { prefillVoice } from './copilot_warmup.js';
+import { CopilotVoiceSteering } from './copilot_voice.js';
+import type { QueuedMessage } from '../core/messages.js';
 import { asJsonObject, BaseProvider } from './provider.js';
 import type { ContextUsageInfo, ProviderContext, ProviderOptions, ReasoningEffort as BaseReasoningEffort } from './provider.js';
 
@@ -26,6 +28,7 @@ export interface CopilotProviderContext extends ProviderContext {
 	botUserId: string;
 	getModel(): string;
 	getReasoningEffort(): ReasoningEffort | '';
+	buildVoicePrompt?(item: QueuedMessage): string;
 	/**
 	 * Factory invoked once per session-config build. Returns a fresh ToolContext
 	 * snapshot of the owning agent's mutable state (model, queue, counter, etc.).
@@ -144,6 +147,11 @@ export class CopilotCodeProvider extends BaseProvider {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let waiting = 0;
 		let ended = false;
+		const steering = request?.kind === 'voice' && request.voice && this.context.buildVoicePrompt
+			? new CopilotVoiceSteering(request, session, this.context.buildVoicePrompt,
+				() => !waiting && messenger.activeRequest === request && this.currentSession?.instructions === this.systemInstructions(),
+				resolve)
+			: undefined;
 		const interrupt = (reason: string) => {
 			if (!this.cancelTurn) return;
 			this.cancelTurn = undefined;
@@ -159,10 +167,15 @@ export class CopilotCodeProvider extends BaseProvider {
 		const unsubscribe = session.on((event: SessionEvent) => {
 			if (event.type === 'tool.execution_start' && request) request.toolStarted = true;
 			if (event.type === 'tool.execution_complete' && !event.data.success) messenger.onToolFailure?.();
+			if (steering && (event.agentId || event.checkpoint)) return;
 			// send_message may fail, defer, or be one of several tool calls.
 			// Only the Discord adapter knows which messages were delivered.
-			if (event.type === 'session.idle') resolve();
-			if (event.type === 'session.error') reject(new Error(event.data.message));
+			if (steering) steering.event(event);
+			else if (event.type === 'session.idle') resolve();
+			if (event.type === 'session.error') {
+				steering?.close();
+				reject(new Error(event.data.message));
+			}
 		});
 
 		// A question has its own Discord timeout. Overlapping questions must
@@ -182,10 +195,11 @@ export class CopilotCodeProvider extends BaseProvider {
 		startTimer();
 		try {
 			// The send RPC itself can stall. Its response is not a delivery receipt.
-			void session.send(options).catch(reject);
+			void session.send(options).then(() => steering?.start(), reject);
 			await promise;
 		} finally {
 			ended = true;
+			steering?.close();
 			clearTimeout(timer);
 			unsubscribe();
 			this.cancelTurn = undefined;
