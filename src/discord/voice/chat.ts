@@ -385,6 +385,12 @@ export class VoiceChat {
       voice: {
         irodori: !!this.speech.remoteVoice,
         signal, speak: (text, kind, onStart) => this.speak(room, userId, speaker, text, kind, onStart), failed,
+        stopSpeaking: () => {
+          if (signal.aborted || !present(room.channel, userId)) return false;
+          const stopped = this.cancelSpeech(room);
+          report(room, speaker, stopped ? interrupted : '現在、読み上げ中の返事はありません。');
+          return stopped;
+        },
         silent: () => {
           if (!signal.aborted) report(room, speaker, '今回は返事を見送りました。聞き取りを続けています。');
         },

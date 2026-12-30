@@ -124,12 +124,15 @@ Copilot に独自のモデル接続先（`COPILOT_PROVIDER_BASE_URL`）を設定
 
 音声では、短い発話も含めて AI が会話の流れから返事の必要性を判断します。相づちや独り言などで返事を見送ったことも `/voice status` で確認できます。
 
-AI は発話の内容に応じて、読み上げの割り込みと順番待ちを使い分けます。相づちなどで AI が返事を見送った場合は、今の読み上げが続きます。
+AI は発話の内容に応じて、読み上げの割り込み、順番待ち、停止を選びます。相づちなどで AI が返事を見送った場合は、今の読み上げが続きます。
 
 | 発話の例 | AI の操作 | 読み上げの動作 |
 | --- | --- | --- |
 | 「やっぱり今日の天気を教えて」 | `send_message`（既定） | 合成・再生中の返事と待機中の続きを取り消し、新しい返事ができ次第読み上げます。 |
 | 「そのあとで明日の分も教えて」 | `send_message` に `interrupt: false` を指定 | 先に受け付けた音声がすべて終わってから、続けて読み上げます。 |
+| 「ちょっと待って」「もういいよ」 | `stop_speaking()` | 新しい返事をせずに、同じ通話の合成・再生中と待機中の音声を止めます。聞き取りは続きます。 |
+
+停止のタイミングは AI が発話を受け取ってツールを呼んだときです。実行中の作業やツールの処理は続きます。
 
 **管理者の準備**
 
@@ -285,7 +288,7 @@ GROWTH の有無にかかわらず会話の共有範囲は同じです。学習�
 
 音声での依頼では、`send_message` は読み上げを受け付けるとすぐに `{ success: true, channelId, voiceQueued: true, messagesSent: 0, messageIds: [] }` を返します。`voiceQueued` は受付を示し、再生結果は `/voice status` で確認できます。中断した返事は再生済みの返事として学習履歴に記録しません。添付（`imagePath`）は使えません。Discord の投稿 ID は発行されず、`/stats` の送信メッセージ数（`↑sent`）にも加算しません。
 
-`interrupt` は音声用の省略可能な真偽値です。省略時と `true` は割り込み、`false` は順番待ちです。
+`interrupt` は音声用の省略可能な真偽値です。省略時と `true` は割り込み、`false` は順番待ちです。`stop_speaking()` は音声での依頼にだけ使えます。引数は不要で、音声を停止した場合は `{ success: true, stopped: true }`、すでに読み上げが終わっている場合は `{ success: true, stopped: false }` を返します。
 
 テキストでの依頼では、`send_message` の入力の `messageId` は返信先です。送信成功時には、ボット自身の `username` と `userId`、送信先の `channelId`、実際に送った先頭の投稿の `messageId` と全件の `messageIds`（送信順）を JSON で返します。自分の返信を編集するときはこの送信結果を使います。過去の投稿を `get_messages` で探す場合は `isSelf` が `true` の投稿から本文を照合します。[編集の実行には管理者権限が必要です。](#自作関数から-discord-rest-api-を呼ぶ)
 
@@ -758,6 +761,7 @@ argument-hint: 要約したい文章
 | 用途 | ツール |
 | --- | --- |
 | メッセージの送信、履歴の取得、チャンネル一覧、質問 | `send_message`、`get_messages`、`get_channels`、`ask_user` |
+| 通話で読み上げだけを停止 | `stop_speaking` |
 | 定期タスクの登録、一覧、削除 | `add_schedule`、`list_schedules`、`remove_schedule` |
 | 関数の一覧、読み取り、作成・更新、削除、模擬検証、実行 | `list_funcs`、`read_func`、`write_func`、`delete_func`、`verify_func`、`run_func` |
 

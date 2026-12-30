@@ -9,6 +9,7 @@ export interface VoiceTurn {
   irodori?: boolean;
   /** A new reply interrupts. Continuations and questions wait for previous speech. */
   speak(text: string, kind?: 'reply' | 'continuation' | 'prompt', onStart?: () => void): Promise<boolean> | void;
+  stopSpeaking?(): boolean;
   silent?(): void;
   clarification?(question: string, answer: string): void;
   failed(): void;

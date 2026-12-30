@@ -35,6 +35,18 @@ export function hasDiscordOutcome(request: ActiveRequest) {
   return !!(request.meter.sent || request.voiceQueued || request.reacted || request.discordActionCompleted || request.deferred);
 }
 
+// Both tool adapters use the call bound to this turn. A shared chat session
+// does not give a text request permission to stop another channel's speech.
+export function stopSpeaking(request?: ActiveRequest) {
+  request?.signal?.throwIfAborted();
+  if (request?.kind !== 'voice' || !request.voice?.stopSpeaking) throw new Error('No active voice call');
+  request.voice.signal.throwIfAborted();
+  const stopped = request.voice.stopSpeaking();
+  // Silence is the intended result, including when playback has already ended.
+  request.discordActionCompleted = true;
+  return { success: true, stopped };
+}
+
 // A provider can disconnect before Discord acknowledges a write.
 export function beginDelivery(request?: ActiveRequest) {
   if (!request) return () => {};

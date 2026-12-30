@@ -4,7 +4,7 @@ import { DiscordApiError } from '../core/discord_api.js';
 import { FunctionVerificationError } from '../core/function_verification.js';
 import type { FunctionService } from '../core/function_service.js';
 import { getDiscordToolContracts } from '../core/tool_contract.js';
-import { activeRequest } from '../core/queue_state.js';
+import { activeRequest, stopSpeaking } from '../core/queue_state.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { DiscordTools } from './discord_tools.js';
 import { askUser } from './questions.js';
@@ -35,6 +35,7 @@ export function createTools(discord: Client, scheduler: Scheduler | undefined, f
     const text = (result: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(result) }] });
     switch (name) {
       case 'send_message': return messages.sendMessage(args, sessionKey);
+      case 'stop_speaking': return text(stopSpeaking(request));
       case 'get_messages': return messages.getMessages(args);
       case 'get_channels': return messages.getChannels(args);
       case 'ask_user': return askUser(discord, args, sessionKey);

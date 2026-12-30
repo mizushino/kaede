@@ -768,6 +768,7 @@ test('voice continuations wait for all sentences and play in order', async t => 
   playing.resolve();
   assert.deepEqual(await Promise.all([first, second, third]), [true, true, true]);
   assert.deepEqual(f.played, ['最初。', '二文目。', '続き。', '最後。']);
+  assert.equal(voice.stopSpeaking!(), false);
 });
 
 test('a replacement drops queued continuations but keeps a waiting question', async t => {
@@ -786,6 +787,67 @@ test('a replacement drops queued continuations but keeps a waiting question', as
   assert.deepEqual(await Promise.all([first, continuation, replacement, prompt]), [false, false, true, true]);
   assert.deepEqual(f.played, ['訂正します。', '確認です。']);
   assert.equal(started.mock.callCount(), 1);
+});
+
+test('stopping speech clears the call queue, releases a pending question and keeps listening', async t => {
+  const { f, voice, message } = await playbackFixture(t);
+  await f.command('join', '2');
+  const playing = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(() => playing.promise);
+  const first = voice.speak('先の返事。');
+  await setImmediate();
+  const continuation = voice.speak('続き。', 'continuation');
+  const question = askDiscordQuestion(f.client as unknown as Client, {
+    channelId: message.channelId, requesterId: message.requesterId,
+    voice: { ...voice, sourceId: message.id },
+  }, { question: 'どの地域ですか？' }, { timeoutMs: 1000 });
+  f.talk('読み上げを止めて。', '2');
+  await setImmediate();
+  const requester = f.conversation.mock.calls[1].arguments[0].voice;
+  assert.match(await f.command('status', '2'), /AI の返事を待っています/);
+  assert.equal(requester.stopSpeaking!(), true);
+  assert.match(await f.command('status', '2'), /読み上げを中断/);
+  assert.equal(requester.stopSpeaking!(), false);
+  assert.match(await f.command('status', '2'), /読み上げ中の返事はありません/);
+  assert.ok(f.transport.play.mock.calls[0].arguments[1].aborted);
+  assert.equal(voice.signal.aborted, false);
+  const next = voice.speak('新しい返事。');
+  await setImmediate();
+  assert.equal(f.transport.play.mock.callCount(), 1);
+  playing.resolve();
+  assert.deepEqual(await Promise.all([first, continuation, next]), [false, false, true]);
+  assert.ok((await question).cancelled);
+  assert.deepEqual(f.played, ['新しい返事。']);
+  f.talk('次の依頼。');
+  await setImmediate();
+  const idle = f.conversation.mock.calls[2].arguments[0];
+  assert.equal(idle.content, '次の依頼。');
+  assert.equal(idle.voice.stopSpeaking!(), false);
+  assert.match(await f.command('status'), /読み上げ中の返事はありません/);
+});
+
+test('a departed participant cannot stop another speaker or revive queued speech on rejoin', async t => {
+  const { f, voice } = await playbackFixture(t);
+  await f.command('join', '2');
+  f.talk('次', '2');
+  await setImmediate();
+  const other = f.conversation.mock.calls[1].arguments[0].voice;
+  const pending = Promise.withResolvers<Buffer>();
+  const synth = t.mock.method(f.speech, 'synthesize');
+  synth.mock.mockImplementationOnce(() => pending.promise);
+  const current = other.speak('別の人への返事。');
+  const queued = voice.speak('古い続き。', 'continuation');
+  await f.command('leave');
+  await f.command('join');
+  assert.equal(await Promise.race([queued, setImmediate('pending')]), false);
+  assert.equal(voice.stopSpeaking!(), false);
+  assert.equal(synth.mock.calls[0].arguments[1].aborted, false);
+  assert.equal(other.stopSpeaking!(), true);
+  assert.ok(synth.mock.calls[0].arguments[1].aborted);
+  pending.resolve(Buffer.from('無効な返答'));
+  assert.equal(await current, false);
+  await setImmediate();
+  assert.deepEqual(f.played, []);
 });
 
 test('interrupt during synthesis cancels stale audio and only the latest replacement plays', async t => {

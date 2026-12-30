@@ -3,8 +3,8 @@ import type { ToolResultObject } from '@github/copilot-sdk';
 import { z } from 'zod';
 import type { Messenger } from './messenger.js';
 import type { Scheduler } from './scheduler.js';
-import { deferReplyIfPending, type ActiveRequest } from './queue_state.js';
-import { getMessagesDescription, interruptDescription, sendMessageDescription } from './tool_contract.js';
+import { deferReplyIfPending, stopSpeaking, type ActiveRequest } from './queue_state.js';
+import { getMessagesDescription, interruptDescription, sendMessageDescription, stopSpeakingDescription } from './tool_contract.js';
 import { areScheduleManagementToolsEnabled } from './tool_features.js';
 
 export interface ToolContext {
@@ -55,6 +55,19 @@ export function createTools(ctx: ToolContext) {
           return toolSuccess(sent);
         } catch (err: unknown) {
           request.sendFailed = true;
+          return toolFailure((err as Error).message);
+        }
+      },
+    }),
+
+    defineTool('stop_speaking', {
+      description: stopSpeakingDescription,
+      parameters: z.object({}),
+      skipPermission: true,
+      handler: async () => {
+        try {
+          return toolSuccess(stopSpeaking(ctx.request()));
+        } catch (err: unknown) {
           return toolFailure((err as Error).message);
         }
       },

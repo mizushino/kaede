@@ -80,11 +80,14 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
   await assert.rejects(call('get_channels', { serverId: 'other' }), error =>
     error instanceof Error && /Discord tool failed/.test(error.message) && !error.message.includes('private'));
 
+  assert.ok(names.includes('stop_speaking'));
+  await assert.rejects(call('stop_speaking'), /Discord tool failed/);
   const participant = new AbortController();
   const speak = t.mock.fn(async () => false);
+  const stopSpeaking = t.mock.fn(() => true);
   const turn: ActiveRequest = {
     channelId: channel.id, requesterId: '7', kind: 'voice', queue: [], model: 'test',
-    voice: { sourceId: '8', signal: participant.signal, speak, failed() {} },
+    voice: { sourceId: '8', signal: participant.signal, speak, stopSpeaking, failed() {} },
     meter: { sent: 0, sentMessages: t.mock.fn() },
   };
   const unbind = bindMcpQueue('chat', turn);
@@ -94,6 +97,11 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
     assert.equal((await call('send_message', { ...reply, interrupt: true })).voiceQueued, true);
     await assert.rejects(call('send_message', { ...reply, interrupt: 'false' }), /Discord tool failed/);
     assert.deepEqual(speak.mock.calls.map(c => c.arguments), [[reply.content, 'continuation'], [reply.content]]);
+    assert.deepEqual(await call('stop_speaking'), { success: true, stopped: true });
+    assert.ok(turn.discordActionCompleted);
+    participant.abort();
+    await assert.rejects(call('stop_speaking'), /Discord tool failed/);
+    assert.equal(stopSpeaking.mock.callCount(), 1);
   } finally {
     unbind();
   }

@@ -17,6 +17,8 @@ export const sendMessageDescription =
   'For voice, use channelId and content. New replies interrupt by default. voiceQueued means the call accepted the reply with no chat post. For text, send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
 export const interruptDescription =
   'Voice only. Set false to play after all earlier speech. Omit or set true to replace current speech and queued continuations.';
+export const stopSpeakingDescription =
+  'Voice only. Stop current and queued speech in this call without replying. Keep listening. Use when asked to stop talking or wait.';
 export const getMessagesDescription =
   'Get recent Discord messages with messageId, username and userId. To edit a past reply, match its content and verify isSelf is true.';
 
@@ -73,6 +75,11 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
       },
       required: ['channelId'],
     },
+  },
+  {
+    name: 'stop_speaking',
+    description: stopSpeakingDescription,
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'get_messages',
