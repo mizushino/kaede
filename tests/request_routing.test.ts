@@ -9,6 +9,7 @@ import { observeReplies, sendDiscordMessage } from '../src/discord/delivery.js';
 import { DiscordTools } from '../src/mcp/discord_tools.js';
 import { RequestCounter } from '../src/core/counter.js';
 import { createTools as copilotTools } from '../src/core/tools.js';
+import { getDiscordToolContracts } from '../src/core/tool_contract.js';
 import type { Messenger } from '../src/core/messenger.js';
 import type { Scheduler } from '../src/core/scheduler.js';
 import { activeRequest, deferReplyIfPending, type ActiveRequest } from '../src/core/queue_state.js';
@@ -155,6 +156,19 @@ test('automatic learning starts before session routing and attachment downloads 
   assert.equal(fs.readdirSync(root).some(name => name.startsWith('kaede-incoming-')), false);
 });
 
+test('Copilot and MCP expose the same voice controls with an optional interrupt flag', () => {
+  const messenger = new DiscordMessenger({} as Client, input.channelId);
+  const tools = copilotTools({ messenger, request: () => undefined, model: 'test' });
+  const contracts = getDiscordToolContracts();
+  const native = tools.find(t => t.name === 'send_message')!;
+  const mcp = contracts.find(t => t.name === 'send_message')!;
+  const fields = ['channelId', 'content', 'imagePath', 'interrupt', 'messageId'];
+  assert.deepEqual(Object.keys((native.parameters as { shape: object }).shape).sort(), fields);
+  assert.deepEqual(Object.keys(mcp.inputSchema.properties).sort(), fields);
+  assert.deepEqual(mcp.inputSchema.required, ['channelId']);
+  assert.equal((mcp.inputSchema.properties.interrupt as { type: string }).type, 'boolean');
+});
+
 test('spoken and typed turns share history and model but reply only in the original medium', async t => {
   const channel = Object.create(VoiceChannel.prototype);
   const delivered: { content: string; reply?: { messageReference: string } }[] = [];
@@ -194,9 +208,9 @@ test('spoken and typed turns share history and model but reply only in the origi
       return agent;
     },
   } as unknown as MessageContext;
-  const spoken: string[] = [];
+  const speak = t.mock.fn();
   const failed = t.mock.fn();
-  const voice = { signal: new AbortController().signal, speak: (text: string) => { spoken.push(text); }, failed };
+  const voice = { signal: new AbortController().signal, speak, failed };
   const first = { ...input, kind: 'voice' as const, voice, id: '9001', content: '大阪の天気は？' };
   await processConversation(ctx, first, '44');
   await receive(ctx, {
@@ -214,7 +228,7 @@ test('spoken and typed turns share history and model but reply only in the origi
   assert.deepEqual(delivered.map(d => [d.content, d.reply?.messageReference]), [['返事2', input.id]]);
   const speechReceipt = { success: true, channelId: input.channelId, voiceQueued: true, messagesSent: 0, messageIds: [] };
   assert.deepEqual([receipts[0], receipts[2]], [speechReceipt, speechReceipt]);
-  assert.deepEqual(spoken, ['返事1', '[cheerful] <soft>返事3</soft>']);
+  assert.deepEqual(speak.mock.calls.map(call => call.arguments), [['返事1'], ['[cheerful] <soft>返事3</soft>']]);
   assert.equal(failed.mock.callCount(), 0);
   assert.deepEqual(counter.getLogs().map(log => log.sent), [0, 1, 0]);
   const profile = JSON.parse(fs.readFileSync(path.join(root, 'memory/1/2/3.json'), 'utf8'));

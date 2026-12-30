@@ -25,6 +25,15 @@ const inputStatus: Record<VoiceInput, string> = {
 };
 type Speaker = { controller: AbortController; status: string };
 type Clip = { userId: string; pcm: Buffer; at: number; recognition?: Recognition };
+type Playback = {
+  userId: string;
+  speaker: Speaker;
+  kind: NonNullable<Parameters<VoiceTurn['speak']>[1]>;
+  chunks: string[];
+  controller: AbortController;
+  onStart?: () => void;
+  resolve(played: boolean): void;
+};
 interface Room {
   channel: VoiceChannel;
   speakers: Map<string, Speaker>;
@@ -33,7 +42,8 @@ interface Room {
   idle: NodeJS.Timeout;
   queue: Clip[];
   busy: boolean;
-  playback: Promise<boolean>;
+  playing?: Playback;
+  waiting: Playback[];
   pending: number;
   reported: Set<string>;
   asr: { streamed: number; offline: number; waitMs: number; maxMs: number };
@@ -46,6 +56,7 @@ function present(channel: VoiceChannel, userId: string) {
 }
 
 const volumePercent = z.int().min(1).max(100);
+const interrupted = '返事の読み上げを中断しました。';
 
 const listening = 'ボットの読み上げ中もあなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。共有範囲は /scope で確認できます。AI が会話の流れを見て、必要なときだけ通話で返事をします。返事は音声のみです。操作の承認にはチャットを使います。終了は /voice leave です。終了後も履歴は残ります。'
   + ' GROWTH が有効な場合、文字起こしと返事を保存して学習に使います。AI で振り返る設定では学習用 AI にも送信します。自分の履歴は /voice history で確認できます。';
@@ -156,9 +167,9 @@ export class VoiceChat {
     const room: Room = {
       channel, speakers: new Map([[userId, speaker]]), connected: false, queue: [], busy: false, reported: new Set(),
       asr: { streamed: 0, offline: 0, waitMs: 0, maxMs: 0 },
-      playback: Promise.resolve(true), pending: 0,
+      waiting: [], pending: 0,
       idle: setTimeout(() => {
-        if (room.busy || room.pending) room.idle.refresh();
+        if (room.busy || room.pending || room.playing) room.idle.refresh();
         else this.end(room);
       }, 10 * 60_000).unref(),
     };
@@ -225,6 +236,7 @@ export class VoiceChat {
     room.speakers.delete(userId);
     room.queue = room.queue.filter(clip => clip.userId !== userId);
     speaker.controller.abort();
+    this.cancelSpeech(room, item => item.speaker === speaker);
     room.transport?.stopUser(userId);
     if (!room.speakers.size) this.end(room);
     return true;
@@ -248,6 +260,7 @@ export class VoiceChat {
     room.connected = false;
     room.queue.length = 0;
     for (const speaker of room.speakers.values()) speaker.controller.abort();
+    this.cancelSpeech(room);
     room.speakers.clear();
     room.transport?.destroy();
     if (!this.rooms.size) this.speech.close();
@@ -277,49 +290,82 @@ export class VoiceChat {
     if (!room.busy) void this.drain(room);
   }
 
-  // Play in order. Questions and history need to know when playback finishes.
-  private speak(room: Room, userId: string, speaker: Speaker, text: string, onStart?: () => void) {
-    const { signal } = speaker.controller;
-    if (signal.aborted || !present(room.channel, userId)) return Promise.resolve(false);
-    room.pending++;
-    room.playback = room.playback.then(async () => {
+  private cancelSpeech(room: Room, matches: (item: Playback) => boolean = () => true) {
+    let stopped = false;
+    const cancel = (item: Playback) => {
+      if (!matches(item) || item.controller.signal.aborted) return false;
+      item.controller.abort();
+      item.resolve(false);
+      if (!item.speaker.controller.signal.aborted) report(room, item.speaker, interrupted);
+      stopped = true;
+      return true;
+    };
+    // Keep ownership of the player until its asynchronous cleanup finishes.
+    if (room.playing) cancel(room.playing);
+    room.waiting = room.waiting.filter(item => !cancel(item));
+    return stopped;
+  }
+
+  private speak(room: Room, userId: string, speaker: Speaker, text: string, kind: Playback['kind'] = 'reply', onStart?: () => void) {
+    if (speaker.controller.signal.aborted || !present(room.channel, userId)) return Promise.resolve(false);
+    const chunks = this.speech.remoteVoice ? irodoriChunks(text) : spokenChunks(text);
+    if (!chunks.length) {
+      report(room, speaker, '読み上げられる内容がありません。');
+      return Promise.resolve(false);
+    }
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const reply = { userId, speaker, kind, chunks, controller: new AbortController(), onStart, resolve };
+    if (kind === 'reply') {
+      // Replace the old answer in full, including any continuations. Pending
+      // questions and approval notices still need to be heard after this reply.
+      this.cancelSpeech(room, item => item === room.playing || item.kind !== 'prompt');
+      room.waiting.unshift(reply);
+    } else {
+      room.waiting.push(reply);
+    }
+    if (!room.playing) void this.playReplies(room);
+    return promise;
+  }
+
+  private async playReplies(room: Room) {
+    while (room.waiting.length) {
+      const reply = room.playing = room.waiting.shift()!;
+      const { userId, speaker, chunks, controller } = reply;
+      const signal = AbortSignal.any([speaker.controller.signal, controller.signal]);
       let stage = '音声合成';
+      let played = false;
       try {
+        if (signal.aborted || !present(room.channel, userId)) continue;
         // A change during playback takes effect at the next reply boundary.
         const voice = this.currentVoice(room.channel.guild.id);
-        const chunks = voice ? irodoriChunks(text) : spokenChunks(text);
-        if (!chunks.length) {
-          report(room, speaker, '読み上げられる内容がありません。');
-          return false;
-        }
         const tts = voice && this.speech.forVoice ? this.speech.forVoice(voice) : this.speech;
+        let onStart = reply.onStart;
         for (const chunk of chunks) {
-          if (signal.aborted || !present(room.channel, userId)) return false;
+          if (signal.aborted || !present(room.channel, userId)) break;
           stage = '音声合成';
           report(room, speaker, '返事の音声を合成中です。');
           const audio = await tts.synthesize(chunk, signal);
-          if (signal.aborted || !present(room.channel, userId)) return false;
+          if (signal.aborted || !present(room.channel, userId)) break;
           stage = '再生';
           if (!room.channel.speakable) {
             this.end(room);
-            return false;
+            break;
           }
           report(room, speaker, '返事を再生中です。');
           await room.transport!.play(audio, signal, onStart);
           onStart = undefined;
         }
-        if (signal.aborted || !present(room.channel, userId)) return false;
+        if (signal.aborted || !present(room.channel, userId)) continue;
         room.problem = undefined;
         report(room, speaker, '返事を再生しました。');
-        return true;
+        played = true;
       } catch {
         if (!signal.aborted) report(room, speaker, stage + 'に失敗しました。');
-        return false;
       } finally {
-        room.pending--;
+        room.playing = undefined;
+        if (!controller.signal.aborted) reply.resolve(played);
       }
-    });
-    return room.playback;
+    }
   }
 
   private submit(room: Room, userId: string, speaker: Speaker, heard: string) {
@@ -338,7 +384,7 @@ export class VoiceChat {
       author: member.user.username, content: heard,
       voice: {
         irodori: !!this.speech.remoteVoice,
-        signal, speak: (text, _kind, onStart) => this.speak(room, userId, speaker, text, onStart), failed,
+        signal, speak: (text, kind, onStart) => this.speak(room, userId, speaker, text, kind, onStart), failed,
         silent: () => {
           if (!signal.aborted) report(room, speaker, '今回は返事を見送りました。聞き取りを続けています。');
         },

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Messenger } from './messenger.js';
 import type { Scheduler } from './scheduler.js';
 import { deferReplyIfPending, type ActiveRequest } from './queue_state.js';
-import { getMessagesDescription, sendMessageDescription } from './tool_contract.js';
+import { getMessagesDescription, interruptDescription, sendMessageDescription } from './tool_contract.js';
 import { areScheduleManagementToolsEnabled } from './tool_features.js';
 
 export interface ToolContext {
@@ -38,18 +38,19 @@ export function createTools(ctx: ToolContext) {
         content: z.string().describe('Message content to send').optional(),
         messageId: z.string().describe('Optional: Message ID to reply to').optional(),
         imagePath: z.string().describe('Optional: Path to image file to attach').optional(),
+        interrupt: z.boolean().describe(interruptDescription).optional(),
       }),
       skipPermission: true,
-      handler: async ({ channelId, content, messageId, imagePath }) => {
+      handler: async ({ channelId, content, messageId, imagePath, interrupt }) => {
         const request = ctx.request();
         if (!request) return toolFailure('No active Discord turn');
         try {
-          const deferred = deferReplyIfPending(request, { channelId, content, messageId, imagePath });
+          const deferred = deferReplyIfPending(request, { channelId, content, messageId, imagePath, interrupt });
           if (deferred) {
             ctx.messenger.stopTyping();
             return toolSuccess(deferred);
           }
-          const sent = await ctx.messenger.sendMessage(channelId, content, messageId, imagePath);
+          const sent = await ctx.messenger.sendMessage(channelId, content, messageId, imagePath, interrupt);
           ctx.messenger.stopTyping();
           return toolSuccess(sent);
         } catch (err: unknown) {

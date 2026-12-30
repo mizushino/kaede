@@ -7,8 +7,8 @@ export interface VoiceTurn {
   signal: AbortSignal;
   /** Only Irodori v5 understands inline performance tags. */
   irodori?: boolean;
-  /** Queue immediately. Async playback resolves true only after the full reply plays. */
-  speak(text: string, kind?: 'reply' | 'prompt', onStart?: () => void): Promise<boolean> | void;
+  /** A new reply interrupts. Continuations and questions wait for previous speech. */
+  speak(text: string, kind?: 'reply' | 'continuation' | 'prompt', onStart?: () => void): Promise<boolean> | void;
   silent?(): void;
   clarification?(question: string, answer: string): void;
   failed(): void;

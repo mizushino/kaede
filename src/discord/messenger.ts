@@ -18,8 +18,8 @@ export class DiscordMessenger extends Messenger {
     this.client = client;
   }
 
-  sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string) {
-    return sendDiscordMessage(this.client, { channelId, content, messageId: replyTo, imagePath }, this.activeRequest);
+  sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string, interrupt?: boolean) {
+    return sendDiscordMessage(this.client, { channelId, content, messageId: replyTo, imagePath, interrupt }, this.activeRequest);
   }
 
   async react(action: ReactionAction, { channelId, messageId, emoji }: Reaction, signal: AbortSignal) {

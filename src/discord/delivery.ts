@@ -41,7 +41,8 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
       if (!voice) throw new Error('No active voice call');
       voice.signal.throwIfAborted();
       if (imagePath || !content?.trim()) throw new Error('Voice replies require spoken content only. Omit imagePath.');
-      const playback = voice.speak(content);
+      if (reply.interrupt !== undefined && typeof reply.interrupt !== 'boolean') throw new Error('interrupt must be a boolean');
+      const playback = reply.interrupt === false ? voice.speak(content, 'continuation') : voice.speak(content);
       request.voiceQueued = true;
       request.sendFailed = false;
       // Let the next turn start while speech plays. History uses a local key

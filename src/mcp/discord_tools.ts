@@ -9,6 +9,7 @@ const SendMessageSchema = z.object({
   content: z.string().optional(),
   messageId: z.string().optional(),
   imagePath: z.string().optional(),
+  interrupt: z.boolean().optional(),
 }).refine(data => data.content || data.imagePath, {
   message: 'Either content or imagePath must be provided',
 });

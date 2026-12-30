@@ -11,7 +11,7 @@ import type { RequestCounter } from '../src/core/counter.js';
 import { FunctionService } from '../src/core/function_service.js';
 import type { QueuedMessage } from '../src/core/messages.js';
 import type { Messenger } from '../src/core/messenger.js';
-import { activeRequest, bindMcpQueue, deferReplyIfPending } from '../src/core/queue_state.js';
+import { activeRequest, bindMcpQueue, deferReplyIfPending, type ActiveRequest } from '../src/core/queue_state.js';
 import { Scheduler } from '../src/core/scheduler.js';
 import { createTools as copilotTools } from '../src/core/tools.js';
 import { discordMcp, forgetTools, invokeBridge, serveTools } from '../src/mcp/bridge.js';
@@ -79,6 +79,24 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
   assert.deepEqual(sessions, ['chat']);
   await assert.rejects(call('get_channels', { serverId: 'other' }), error =>
     error instanceof Error && /Discord tool failed/.test(error.message) && !error.message.includes('private'));
+
+  const participant = new AbortController();
+  const speak = t.mock.fn(async () => false);
+  const turn: ActiveRequest = {
+    channelId: channel.id, requesterId: '7', kind: 'voice', queue: [], model: 'test',
+    voice: { sourceId: '8', signal: participant.signal, speak, failed() {} },
+    meter: { sent: 0, sentMessages: t.mock.fn() },
+  };
+  const unbind = bindMcpQueue('chat', turn);
+  try {
+    const reply = { channelId: channel.id, content: '続きです。' };
+    assert.equal((await call('send_message', { ...reply, interrupt: false })).voiceQueued, true);
+    assert.equal((await call('send_message', { ...reply, interrupt: true })).voiceQueued, true);
+    await assert.rejects(call('send_message', { ...reply, interrupt: 'false' }), /Discord tool failed/);
+    assert.deepEqual(speak.mock.calls.map(c => c.arguments), [[reply.content, 'continuation'], [reply.content]]);
+  } finally {
+    unbind();
+  }
 
   const entry = { cron: '0 9 * * *', channelId: channel.id, prompt: 'daily' };
   const add = (fields: Record<string, unknown>) => call('add_schedule', { ...entry, ...fields });

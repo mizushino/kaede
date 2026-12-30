@@ -76,7 +76,7 @@ export abstract class Messenger {
 
   // --- Message operations (platform-specific) ---
 
-  abstract sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string): Promise<SendMessageResult>;
+  abstract sendMessage(channelId: string, content?: string, replyTo?: string, imagePath?: string, interrupt?: boolean): Promise<SendMessageResult>;
   abstract react(action: ReactionAction, target: Reaction, signal: AbortSignal): Promise<void>;
   abstract discordApi(operation: DiscordApiRequest, requesterId: string | undefined, signal: AbortSignal): Promise<DiscordApiResponse>;
   abstract getMessages(channelId: string, limit: number): Promise<MessageInfo[]>;

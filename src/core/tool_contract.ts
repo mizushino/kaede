@@ -14,7 +14,9 @@ export type ToolContract = {
 };
 
 export const sendMessageDescription =
-  'For voice, use channelId and content only. voiceQueued means speech was queued in the call with no chat post. For text, send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
+  'For voice, use channelId and content. New replies interrupt by default. voiceQueued means the call accepted the reply with no chat post. For text, send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
+export const interruptDescription =
+  'Voice only. Set false to play after all earlier speech. Omit or set true to replace current speech and queued continuations.';
 export const getMessagesDescription =
   'Get recent Discord messages with messageId, username and userId. To edit a past reply, match its content and verify isSelf is true.';
 
@@ -67,6 +69,7 @@ const BASE_DISCORD_TOOL_CONTRACTS: ToolContract[] = [
         content: { type: 'string', description: 'Message content' },
         messageId: { type: 'string', description: 'Message ID to reply to' },
         imagePath: { type: 'string', description: 'Path to an image file to upload' },
+        interrupt: { type: 'boolean', description: interruptDescription },
       },
       required: ['channelId'],
     },

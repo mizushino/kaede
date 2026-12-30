@@ -4,7 +4,7 @@ import type { FunctionResult, QueuedMessage, VoiceTurn } from './messages.js';
 import type { ReactionHandler } from './reactions.js';
 import type { DiscordApiRequest, DiscordApiResponse } from './discord_api.js';
 
-export type Reply = { channelId: string; content?: string; messageId?: string; imagePath?: string };
+export type Reply = { channelId: string; content?: string; messageId?: string; imagePath?: string; interrupt?: boolean };
 
 export interface ActiveRequest {
   signal?: AbortSignal;

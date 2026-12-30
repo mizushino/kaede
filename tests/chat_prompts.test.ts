@@ -84,6 +84,9 @@ test('all five providers keep the standard chat prompt compact and route by inco
       assert.doesNotMatch(instructions, /finish silently/);
       assert.match(voice, /as soon as .*ready/);
       assert.match(voice, /Do not wait for or check for later messages/);
+      assert.match(voice, /whole spoken reply in one call.*automatically stops and replaces/);
+      assert.match(voice, /interrupt: false.*after earlier speech/);
+      assert.doesNotMatch(instructions, /interrupt: false/);
       assert.match(voice, /Replies and clarifying questions are voice only/);
       assert.match(voice, /Never post a copy in chat/);
       assert.doesNotMatch(instructions, /voice only/);
@@ -128,6 +131,8 @@ test('voice-enabled Copilot keeps stable rules in the session and selects the mo
     assert.match(system, /固有の話し方/);
     assert.match(system, /only to a current input with kind="voice"/);
     assert.match(system, /finish silently without calling any tool/);
+    assert.match(system, /automatically stops and replaces/);
+    assert.match(system, /interrupt: false.*after earlier speech/);
     assert.doesNotMatch(system, /Create missing skills|こんにちは|personalHints|https:\/\//);
     assert.ok(!system.includes(message.channelId) && !system.includes(message.requesterId));
     assert.equal(system.includes('Irodori-TTS v5'), remote);
