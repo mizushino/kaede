@@ -154,7 +154,7 @@ AI は発話の内容に応じて、読み上げの割り込み、順番待ち�
 
 URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede/wakaba/.env` の `VOICE_API_KEY` に保存されます。管理用バックアップにもキーが含まれます。接続先を変更すると以前のキーは削除されます。API 接続に失敗したときの自動切り替えはありません。
 
-**旧版からの移行**　ローカル合成を使っていたホストでは `npm run voice:setup` を再実行してからボットを再起動してください。旧モデルの保存先 `.voice/tts/` は参照せず、自動削除もしません。外部 API を使っていた場合は、接続先が [新しい API 仕様](docs/voice-api/openapi.yaml) に対応し、`GET /v1/models` に `irodori-tts` があることを確認してください。
+**旧版からの移行**　ローカル合成を使っていたホストでは `npm run voice:setup` を再実行してからボットを再起動してください。旧モデルの保存先 `.voice/tts/` は参照せず、自動削除もしません。外部 API を使っていた場合は、接続先が [新しい API 仕様](docs/voice-api/openapi.yaml) に対応し、`GET /v1/models` に `irodori-tts`（優先）または `irodori-tts-v5-small` があることを確認してください。
 
 **Irodori-TTS v5 で感情や間を付ける**
 
@@ -169,7 +169,7 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 **音声と会話データの扱い**
 
 - [Haas-ja-v1.5 の公式 ONNX INT8 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) で日本語を認識します。ローカル合成では [Irodori-TTS v5-Small の 4 ステップ蒸留版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) の [Q8_0 形式](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF) を [irodori-cpu v0.2.1](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1) で実行します。合成と認識は別プロセスで動き、読み上げを中断しても聞き取りは続きます。
-- 合成言語は日本語です。ローカル合成と外部 API の `custom` は [voice/description.txt](voice/description.txt) の声の説明文をボット間で共有します。外部合成では返答本文を `POST /v1/audio/speech` に送ります。`custom` では `voice: "none"` と `voice_caption` で声を指定します。登録音声では説明文を送信しません。
+- 合成言語は日本語です。ローカル合成と外部 API の `custom` は [voice/description.txt](voice/description.txt) の声の説明文をボット間で共有します。外部合成では返答本文を `POST /v1/audio/speech` に送ります。`custom` では `irodori-tts` に `voice: "none"` と `voice_caption`、`irodori-tts-v5-small` に `voice: "custom"` と `instruction` を送ります。登録音声では説明文を送信しません。
 - ボットは音声ファイルを保存しません。利用者の音声は合成 API には送りません。発話の文字起こしは Discord に自動投稿せず、通常のチャットと同じ AI・履歴・学習処理に渡します。GROWTH が有効なら発話と返信も学習対象です。プロバイダー側の保存や利用料金は契約に従います。
 - GROWTH は認識した発話と再生に成功した返事を、発話者ごとの学習記録に保存します。途中の返事や、聞き返しに対する本人の回答も会話順に残します。操作の承認や、URL・トークンなどを検出した内容は対象外です。AI による振り返りを有効にすると、保存内容が設定先の AI に送られます。
 - 旧版で自分の音声認識を停止した人は、本人がそのサーバーで `/voice join` を実行するまで対象外です。以前の設定ファイル `CONFIG_DIR/voice-opt-outs.json` を読み込めないときは通話の開始を見送ります。現在の `/voice leave` では個人の停止設定を作成しません。

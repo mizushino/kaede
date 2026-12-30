@@ -21,8 +21,13 @@ bash voice/setup-irodori.sh
 
 独自のサーバーを実装する場合も、次の 2 経路と [OpenAPI 定義](openapi.yaml) を参照してください。OpenAPI は kaede の送受信範囲を記載しています。
 
-1. `GET /v1/models` で HTTP 200 の JSON を返します。`data` 配列のいずれかに `{"id":"irodori-tts"}` が必要です。モデル一覧の取得だけでは合成の成功までは確認できません。
-2. `POST /v1/audio/speech` で UTF-8 の JSON を受け取り、HTTP 200、`Content-Type: audio/pcm` で、ヘッダーなしの符号付き 16 bit リトルエンディアン PCM を返します。48,000 Hz、モノラルで 1 秒あたり 96,000 バイトです。
+1. `GET /v1/models` で HTTP 200 の JSON を返します。ボットは `data` 配列の `id` に `irodori-tts` があれば優先し、なければ `irodori-tts-v5-small` を選びます。モデル一覧の取得だけでは合成の成功までは確認できません。
+2. `POST /v1/audio/speech` で UTF-8 の JSON を受け取り、HTTP 200、`Content-Type: audio/pcm` で、ヘッダーなしの符号付き 16 bit リトルエンディアン、モノラル PCM を返します。ボットは 24 kHz の音声を 48 kHz に変換します。
+
+| モデル ID | `custom` で送る声の指定 | `sample_rate` | 応答のサンプルレート |
+| --- | --- | --- | --- |
+| `irodori-tts` | `voice: "none"` と `voice_caption` | `48000` | 48 kHz |
+| `irodori-tts-v5-small` | `voice: "custom"` と `instruction` | 省略 | 24 kHz |
 
 ```json
 {
@@ -37,10 +42,10 @@ bash voice/setup-irodori.sh
 }
 ```
 
-- ボットの `custom` は `voice: "none"` と [voice/description.txt](../../voice/description.txt) の内容を使います。`voice_caption` と `seed` は JSON の最上位に渡します。声の説明文は 1〜500 文字で、読み上げる本文とは区別します。
-- `voice1`、`voice2`、`voice3` はあらかじめサーバーに登録した名前を `voice` に指定し、`voice_caption` を省きます。使う声だけを登録してください。
+- ボットの `custom` は [voice/description.txt](../../voice/description.txt) の内容を使います。声の説明文（1〜500 文字）と `seed` は JSON の最上位に渡します。
+- `voice1`、`voice2`、`voice3` はあらかじめサーバーに登録した名前を `voice` に指定し、声の説明文を省きます。使う声だけを登録してください。
 - ボットは `input` を[発話タグ](https://github.com/Aratako/Irodori-TTS/blob/main/docs/inference.md#tags)込みで 100 文字以内に区切ります。文字数は Unicode コードポイント単位です。irodori-cpu の HTTP API に `voice: "none"` で直接送る場合は 1 文ずつにします。
-- ボットが受け取れる音声は 1 回につき最大 30 秒（2,880,000 バイト）です。空、奇数バイト、完全な無音、不正なサンプルレートの応答は再生しません。モデル一覧の取得期限は 45 秒、合成リクエストは 180 秒です。
+- ボットが受け取れる音声は 1 回につき最大 30 秒（48 kHz で 2,880,000 バイト、24 kHz で 1,440,000 バイト）です。空、奇数バイト、完全な無音、不正なサンプルレートの応答は再生しません。モデル一覧の取得期限は 45 秒、合成リクエストは 180 秒です。
 
 ## 疎通確認
 

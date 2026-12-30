@@ -12,9 +12,8 @@ from urllib.parse import urlsplit
 
 
 TTS = "irodori-tts"
+TTS_SMALL = "irodori-tts-v5-small"
 ASR = "haas-ja-v1.5"
-SAMPLE_RATE = 48_000
-MAX_PCM_BYTES = SAMPLE_RATE * 2 * 30
 
 
 def check(ok, message):
@@ -58,7 +57,8 @@ def main():
     # 直接接続し、環境変数のプロキシやリダイレクト先にはキーを送らない。
     connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
 
-    def request(path, body=None, *, mime="application/json"):
+    def request(path, body=None, *, pcm_rate=None):
+        mime = "audio/pcm" if pcm_rate else "application/json"
         headers = {"Accept": mime}
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -73,10 +73,10 @@ def main():
             with client.getresponse() as res:
                 check(res.status == 200, f"{path} は HTTP {res.status}（期待値 200）")
                 check(res.headers.get_content_type() == mime, f"{path} の Content-Type が不正です")
-                if mime == "audio/pcm":
+                if pcm_rate:
                     rate = res.getheader("X-Sample-Rate") or res.headers.get_param("rate")
-                    check(rate is None or rate == str(SAMPLE_RATE), "PCM のサンプルレートが不正です")
-                limit = MAX_PCM_BYTES if mime == "audio/pcm" else 16_384
+                    check(rate is None or rate == str(pcm_rate), "PCM のサンプルレートが不正です")
+                limit = pcm_rate * 2 * 30 if pcm_rate else 16_384
                 data = res.read(limit + 1)
                 check(len(data) <= limit, f"{path} の応答が大きすぎます")
                 length = res.getheader("Content-Length")
@@ -84,21 +84,27 @@ def main():
                 return json.loads(data) if mime == "application/json" else data
 
     models = {m["id"] for m in request("/v1/models")["data"]}
-    check(TTS in models, "irodori-tts がモデル一覧にありません")
-    print("OK　Irodori-TTS モデル一覧")
+    check(TTS in models or TTS_SMALL in models, "モデル一覧に irodori-tts または irodori-tts-v5-small が必要です")
+    model, rate = (TTS, 48_000) if TTS in models else (TTS_SMALL, 24_000)
+    print(f"OK　Irodori-TTS モデル一覧（{model} を使用）")
 
     params = {
-        "model": TTS, "voice": args.voice, "language": "ja", "seed": 42,
+        "model": model, "voice": args.voice, "language": "ja", "seed": 42,
         "input": "[calm] こんにちは、今日はいい天気ですね。",
-        "response_format": "pcm", "sample_rate": SAMPLE_RATE,
+        "response_format": "pcm",
     }
+    if model == TTS:
+        params["sample_rate"] = rate
     if args.voice == "custom":
-        params["voice"] = "none"
-        params["voice_caption"] = "柔らかく澄んだ中音域の声。自然な日本語の標準語。"
-    raw = request("/v1/audio/speech", params, mime="audio/pcm")
+        caption = "柔らかく澄んだ中音域の声。自然な日本語の標準語。"
+        if model == TTS:
+            params.update(voice="none", voice_caption=caption)
+        else:
+            params["instruction"] = caption
+    raw = request("/v1/audio/speech", params, pcm_rate=rate)
     check(len(raw) % 2 == 0 and any(raw) and not raw.startswith((b"RIFF", b"OggS", b"ID3", b"fLaC")),
           "PCM の長さ・無音・ヘッダー")
-    print(f"OK　PCM 合成（{args.voice}、48 kHz 換算で {len(raw) / (2 * SAMPLE_RATE):.2f} 秒）")
+    print(f"OK　PCM 合成（{args.voice}、{rate // 1000} kHz 換算で {len(raw) / (2 * rate):.2f} 秒）")
 
     if args.asr:
         check(ASR in models, "Haas がモデル一覧にありません")

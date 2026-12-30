@@ -53,28 +53,27 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
 }
 
 function remoteSynthesis(base: string, env: NodeJS.ProcessEnv, root: string) {
-  // The bot removes the key from its environment immediately after startup.
-  const apiKey = env.VOICE_API_KEY;
-  const clients = new Map<ApiVoice, RemoteTTS>();
+  function preset(voice: ApiVoice) {
+    return voice === 'custom'
+      ? { voice, caption: readFileSync(path.join(root, 'voice/description.txt'), 'utf8').trim() } as const
+      : { voice } as const;
+  }
+  const remoteVoice = apiVoice.parse(env.VOICE_API_VOICE ?? 'custom');
+  const tts = new RemoteTTS(base, env.VOICE_API_KEY, preset(remoteVoice));
+  const clients = new Map<ApiVoice, Pick<Speech, 'synthesize'>>([[remoteVoice, tts]]);
   function forVoice(voice: ApiVoice) {
     let client = clients.get(voice);
     if (!client) {
-      client = new RemoteTTS(base, apiKey, voice === 'custom'
-        ? { voice, caption: readFileSync(path.join(root, 'voice/description.txt'), 'utf8').trim() }
-        : { voice });
+      client = tts.forVoice(preset(voice));
       clients.set(voice, client);
     }
     return client;
   }
-  const remoteVoice = apiVoice.parse(env.VOICE_API_VOICE ?? 'custom');
-  const tts = forVoice(remoteVoice);
   return {
     remoteVoice, forVoice,
     ready: (signal: AbortSignal) => tts.ready(signal),
-    synthesize: (text: string, signal: AbortSignal) => tts.synthesize(text, signal),
-    close() {
-      for (const client of clients.values()) client.close();
-    },
+    synthesize: tts.synthesize,
+    close: () => tts.close(),
   };
 }
 

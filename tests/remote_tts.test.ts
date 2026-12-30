@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RemoteTTS } from '../src/discord/voice/remote_tts.js';
-import { createSpeech } from '../src/discord/voice/speech.js';
+import { createSpeech, LocalASR } from '../src/discord/voice/speech.js';
 
 const base = 'https://voice.example:8001/v1';
+const small = 'irodori-tts-v5-small';
 const caption = '明るく自然な声で話してください。';
 const custom = { voice: 'custom', caption } as const;
 const signal = new AbortController().signal;
@@ -65,11 +66,11 @@ test('a missing custom description leaves presets usable and closing cancels eve
   assert.equal(createSpeech({}).forVoice, undefined);
 });
 
-test('remote TTS sends an Irodori caption and duplicates 48 kHz mono PCM into stereo frames', async () => {
+test('remote TTS prefers irodori-tts and duplicates 48 kHz mono PCM into stereo frames', async () => {
   const calls: Request[] = [];
   const remote = new RemoteTTS(base, 'test-key', custom, async (url, options) => {
     calls.push(new Request(url, options));
-    if (calls.length === 1) return Response.json({ object: 'list', data: [{ id: 'irodori-tts' }] });
+    if (calls.length === 1) return Response.json({ data: [{ id: small }, { id: 'irodori-tts' }] });
     // Split mid-sample, including both extremes of signed 16-bit PCM.
     return new Response(new ReadableStream({
       start(controller) {
@@ -98,6 +99,71 @@ test('remote TTS sends an Irodori caption and duplicates 48 kHz mono PCM into st
   assert.deepEqual(Array.from({ length: output.length / 2 }, (_, i) => output.readInt16LE(i * 2)), [
     -32768, -32768, 32767, 32767, -3, -3,
   ]);
+});
+
+test('v5-small sends the custom instruction and interpolates 24 kHz PCM into 48 kHz stereo', async () => {
+  const bodies: unknown[] = [];
+  const remote = new RemoteTTS(base, undefined, custom, async (_, options) => {
+    if (options!.method === 'GET') return Response.json({ data: [{ id: small }] });
+    bodies.push(JSON.parse(options!.body as string));
+    return new Response(Uint8Array.of(255, 127, 0, 128, 3, 0, 2, 0),
+      { headers: { 'Content-Type': 'audio/pcm; rate=24000' } });
+  });
+  await remote.ready(signal);
+  const input = '[calm] こんにちは。';
+  const output = await remote.synthesize(input, signal);
+  assert.deepEqual(bodies, [{
+    model: small, input, voice: 'custom', instruction: caption, language: 'ja', seed: 42, response_format: 'pcm',
+  }]);
+  assert.deepEqual(Array.from({ length: output.length / 2 }, (_, i) => output.readInt16LE(i * 2)), [
+    32767, 32767, 0, 0, -32768, -32768, -16382, -16382, 3, 3, 2, 2, 2, 2, 2, 2,
+  ]);
+});
+
+test('voices selected before and after ready share the negotiated model per bot and refresh on rejoin', async t => {
+  let model = small;
+  const bodies: unknown[] = [];
+  t.mock.method(LocalASR.prototype, 'ready', async () => {});
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (options.method === 'GET') return Response.json({ data: [{ id: url === base + '/models' ? model : 'irodori-tts' }] });
+    bodies.push(JSON.parse(options.body as string));
+    return pcm([1, 0]);
+  });
+  const speech = createSpeech({ VOICE_API_BASE_URL: base, VOICE_API_VOICE: 'voice1' });
+  const other = createSpeech({ VOICE_API_BASE_URL: 'https://other.example/v1', VOICE_API_VOICE: 'voice2' });
+  t.after(() => { speech.close(); other.close(); });
+  const before = speech.forVoice!('voice2');
+  await speech.ready(signal);
+  const after = speech.forVoice!('voice3');
+  await other.ready(signal);
+  const fields = { input: 'こんにちは。', language: 'ja', seed: 42, response_format: 'pcm' };
+  const standard = { ...fields, model: 'irodori-tts', sample_rate: 48_000 };
+  for (const source of [speech, before, after]) assert.equal((await source.synthesize(fields.input, signal)).length, 8);
+  assert.equal((await other.synthesize(fields.input, signal)).length, 4);
+  assert.deepEqual(bodies.splice(0), [
+    ...['voice1', 'voice2', 'voice3'].map(voice => ({ ...fields, model: small, voice })),
+    { ...standard, voice: 'voice2' },
+  ]);
+  speech.close();
+  model = 'irodori-tts';
+  await speech.ready(signal);
+  for (const source of [before, after]) assert.equal((await source.synthesize(fields.input, signal)).length, 4);
+  assert.deepEqual(bodies, ['voice2', 'voice3'].map(voice => ({ ...standard, voice })));
+});
+
+test('v5-small caps mono PCM at 30 seconds at 24 kHz and rejects a conflicting rate', async () => {
+  const limit = 30 * 24_000 * 2;
+  const responses = [
+    Response.json({ data: [{ id: small }] }),
+    new Response(new Uint8Array(limit).fill(1), { headers: { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '24000' } }),
+    new Response(new Uint8Array(limit + 2).fill(1), { headers: { 'Content-Type': 'audio/pcm' } }),
+    new Response(Uint8Array.of(1, 0), { headers: { 'Content-Type': 'audio/pcm', 'X-Sample-Rate': '48000' } }),
+  ];
+  const remote = new RemoteTTS(base, undefined, custom, async () => responses.shift()!);
+  await remote.ready(signal);
+  assert.equal((await remote.synthesize('こんにちは。', signal)).length, 30 * 48_000 * 4);
+  await assert.rejects(remote.synthesize('長すぎる。', signal));
+  await assert.rejects(remote.synthesize('異なるレート。', signal));
 });
 
 test('remote TTS rejects incorrect types, incomplete, oversized and silent responses without retries or disclosure', async () => {

@@ -22,7 +22,7 @@ paths:
       summary: 音声合成に使えるモデル名を確認する
       responses:
         '200':
-          description: irodori-tts をモデル名または別名として含む
+          description: irodori-tts または irodori-tts-v5-small を含む。両方があれば irodori-tts を優先する。
           content:
             application/json:
               schema:
@@ -38,7 +38,7 @@ paths:
                         id: { type: string }
                     contains:
                       properties:
-                        id: { const: irodori-tts }
+                        id: { enum: [irodori-tts, irodori-tts-v5-small] }
               example:
                 object: list
                 data:
@@ -67,6 +67,15 @@ paths:
                   seed: 42
                   response_format: pcm
                   sample_rate: 48000
+              smallCustom:
+                value:
+                  model: irodori-tts-v5-small
+                  voice: custom
+                  instruction: 柔らかく澄んだ中音域の声。自然な日本語の標準語。
+                  input: '[calm] こんにちは、今日はいい天気ですね。'
+                  language: ja
+                  seed: 42
+                  response_format: pcm
               registered:
                 value:
                   model: irodori-tts
@@ -78,17 +87,17 @@ paths:
                   sample_rate: 48000
       responses:
         '200':
-          description: 48 kHz モノラル。kaede が受け取れる音声は最大 30 秒。
+          description: irodori-tts は 48 kHz、irodori-tts-v5-small は 24 kHz。どちらもモノラルで最大 30 秒。
           headers:
             X-Sample-Rate:
               description: サンプルレートを返すサーバーの場合
-              schema: { type: integer, const: 48000 }
+              schema: { type: integer, enum: [48000, 24000] }
           content:
             audio/pcm:
               schema:
                 type: string
                 format: binary
-                description: ヘッダーなしの符号付き PCM16LE。2〜2880000 バイトの偶数長で、完全な無音を除く。
+                description: ヘッダーなしの符号付き PCM16LE。2 バイト以上の偶数長で、48 kHz は最大 2880000 バイト、24 kHz は最大 1440000 バイト。完全な無音を除く。
         default: { $ref: '#/components/responses/Error' }
   /v1/audio/transcriptions:
     post:
@@ -122,23 +131,25 @@ components:
       scheme: bearer
       description: サービス専用の API キーを設定した場合のみ使用
   schemas:
+    VoiceDescription:
+      type: string
+      minLength: 1
+      maxLength: 500
+      pattern: '\S'
+      not: { pattern: '\u0000' }
+      description: 合成する声の説明文。読み上げる本文には含めない。
     SpeechRequest:
       type: object
       additionalProperties: false
-      required: [model, voice, input, language, seed, response_format, sample_rate]
+      required: [model, voice, input, language, seed, response_format]
       properties:
-        model: { type: string, const: irodori-tts }
+        model: { type: string, enum: [irodori-tts, irodori-tts-v5-small] }
         voice:
           type: string
-          enum: [none, voice1, voice2, voice3]
-          description: kaede の custom は none と声の説明文を組み合わせる。ほかは登録済みの声の名前。
-        voice_caption:
-          type: string
-          minLength: 1
-          maxLength: 500
-          pattern: '\S'
-          not: { pattern: '\u0000' }
-          description: 合成する声の説明文。読み上げる本文には含めない。
+          enum: [none, custom, voice1, voice2, voice3]
+          description: 声の説明文を使う場合はモデルに応じて none または custom を指定。ほかは登録済みの声の名前。
+        voice_caption: { $ref: '#/components/schemas/VoiceDescription' }
+        instruction: { $ref: '#/components/schemas/VoiceDescription' }
         input:
           type: string
           minLength: 1
@@ -152,11 +163,27 @@ components:
         sample_rate: { type: integer, const: 48000 }
       if:
         properties:
-          voice: { const: none }
+          model: { const: irodori-tts }
       then:
-        required: [voice_caption]
+        required: [sample_rate]
+        properties:
+          voice: { not: { const: custom } }
+          instruction: false
+        if:
+          properties:
+            voice: { const: none }
+        then: { required: [voice_caption] }
+        else: { not: { required: [voice_caption] } }
       else:
-        not: { required: [voice_caption] }
+        properties:
+          voice: { not: { const: none } }
+          sample_rate: false
+          voice_caption: false
+        if:
+          properties:
+            voice: { const: custom }
+        then: { required: [instruction] }
+        else: { not: { required: [instruction] } }
     TranscriptionRequest:
       type: object
       additionalProperties: false
