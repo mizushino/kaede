@@ -7,7 +7,7 @@ export const command = new SlashCommandBuilder()
   .setName('voice')
   .setDescription('ボイスチャットで会話する')
   .setContexts(InteractionContextType.Guild)
-  .addSubcommand(sub => sub.setName('join').setDescription('文字起こし・AI送信・履歴の保存・チャットと同じツールの利用と返信・GROWTH有効時の学習に同意して参加'))
+  .addSubcommand(sub => sub.setName('join').setDescription('文字起こし・AI送信・履歴の保存と共有（/scope で範囲を確認）・ツール利用・GROWTH有効時の学習に同意して参加'))
   .addSubcommand(sub => sub.setName('leave').setDescription('自分の音声認識を終了。履歴は継続し、最後の一人ならBotも退出'))
   .addSubcommand(sub => sub.setName('status').setDescription('読み上げの声・音量と通話での音声認識・応答の状態を確認'))
   .addSubcommand(sub => sub.setName('set').setDescription('管理者がこのサーバーの読み上げの声を変更（外部音声合成 API 専用）')
@@ -21,6 +21,12 @@ export const command = new SlashCommandBuilder()
   .addSubcommand(sub => sub.setName('stop').setDescription('管理者がこのサーバーの通話を終了'));
 
 const timestamp = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', dateStyle: 'short', timeStyle: 'short' });
+
+function sharingNotice(scope: ReturnType<Commands['sessionScope']>) {
+  if (scope === 'global') return 'この通話の内容は、同じ Bot で global を使う別のサーバーの返信や通話にも使われます。';
+  if (scope === 'server') return 'この通話の内容は、このサーバーのほかのチャンネルでの返信にも使われます。';
+  return 'この通話の履歴は、ボイスチャンネル内のチャットと共有します。';
+}
 
 function historyPage(entries: ReturnType<NonNullable<Commands['voiceHistory']>>, page: number) {
   if (!entries.length) return 'このボイスチャンネルには、あなたの音声履歴がまだありません。';
@@ -69,7 +75,7 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
   } else if (sub === 'status') {
     const current = voice.currentVoice(guild.id);
     const source = current ? `\`${current}\`` : 'ローカル合成';
-    const summary = `このサーバーの読み上げは ${source}、音量は ${voice.currentVolume(guild.id)}% です。`;
+    const summary = `このサーバーの読み上げは ${source}、音量は ${voice.currentVolume(guild.id)}% です。\n` + sharingNotice(ctx.sessionScope(i));
     await reply(channel?.type === ChannelType.GuildVoice ? summary + '\n' + voice.status(channel, id) : summary);
   } else if (sub === 'stop' || sub === 'set' || sub === 'volume') {
     if (!canManageChannel(id, !!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild))) {
@@ -88,7 +94,9 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
   } else if (channel?.type !== ChannelType.GuildVoice) {
     await reply('先に通常のボイスチャンネルに参加してください。');
   } else if (sub === 'join') {
-    const [, result] = await Promise.all([i.deferReply({ flags: MessageFlags.Ephemeral }), voice.join(channel, id)]);
+    const [, result] = await Promise.all([
+      i.deferReply({ flags: MessageFlags.Ephemeral }), voice.join(channel, id, sharingNotice(ctx.sessionScope(i))),
+    ]);
     await i.editReply(result);
   }
 }

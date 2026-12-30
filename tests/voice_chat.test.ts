@@ -59,7 +59,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
     process.env = previous;
     fs.rmSync(workspace, { recursive: true, force: true });
   });
-  const ctx = { voice, promptLoader: new PromptLoader(workspace) } as Commands;
+  const ctx = { voice, promptLoader: new PromptLoader(workspace), sessionScope: () => 'server' } as Commands;
   async function command(sub: string, id = '1', server = guild, origin?: VoiceChannel, value?: number | string) {
     let output = '';
     const check = ({ flags }: { flags: number }) => assert.equal(flags, MessageFlags.Ephemeral);
@@ -229,6 +229,17 @@ test('joining and rejoining are silent and the first utterance gets a reply imme
   await setImmediate();
   assert.equal(synthesize.mock.callCount(), 1);
   assert.deepEqual(f.played, ['返事最初。']);
+});
+
+test('joining a call explains where voice history is shared', async t => {
+  const f = fixture(t);
+  f.ctx.sessionScope = () => 'global';
+  assert.match(await f.command('join'), /global.*別のサーバー/);
+  assert.match(await f.command('status'), /global.*別のサーバー/);
+  f.ctx.sessionScope = () => 'server';
+  assert.match(await f.command('join'), /このサーバーのほかのチャンネル/);
+  f.ctx.sessionScope = () => 'channel';
+  assert.match(await f.command('join'), /ボイスチャンネル内のチャット/);
 });
 
 test('voice prepares the actual channel once per participant without waiting or creating a turn', async t => {
