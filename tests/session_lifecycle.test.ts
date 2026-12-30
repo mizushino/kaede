@@ -166,6 +166,107 @@ test('voice Copilot refreshes changed workspace instructions on the next turn wi
   await provider.dispose();
 });
 
+test('voice prefill uses a disposable copy with the real prefix, one output token and inert tools', async t => {
+  const source = 'session_test_2';
+  const fork = t.mock.fn(async () => ({ sessionId: 'temporary' }));
+  const deleted: string[] = [];
+  let prepared: any;
+  let usage!: () => void;
+  const abort = t.mock.fn(async () => {});
+  const disconnect = t.mock.fn(async () => {});
+  const sendAndWait = t.mock.fn(async ({ source }: { source: string }) => {
+    assert.equal(source, 'system');
+    usage();
+    throw new Error('aborted after usage');
+  });
+  const { provider, workspaceDir } = copilot(t, {
+    rpc: { sessions: { fork } },
+    getSessionMetadata: async (id: string) => { assert.equal(id, source); return {}; },
+    async resumeSession(id: string, config: unknown) {
+      assert.equal(id, 'temporary');
+      prepared = config;
+      return { abort, disconnect, sendAndWait, on(type: string, cb: () => void) {
+        assert.equal(type, 'assistant.usage');
+        usage = cb;
+      } };
+    },
+    async deleteSession(id: string) { deleted.push(id); },
+  }, true);
+  fs.mkdirSync(workspaceDir);
+  fs.writeFileSync(path.join(workspaceDir, 'config.json'), '{"language":"ja","replyStyle":"natural"}');
+  fs.writeFileSync(path.join(workspaceDir, 'personality.md'), 'テスト');
+  const signal = new AbortController().signal;
+  await provider.warmVoice(signal, 'mock', '');
+  assert.equal(fork.mock.callCount(), 0);
+  process.env.COPILOT_PROVIDER_BASE_URL = 'http://localhost:1234/v1';
+  await provider.warmVoice(signal, 'selected', 'low');
+  assert.deepEqual(fork.mock.calls[0].arguments, [{ sessionId: source }]);
+  assert.equal(prepared.provider.maxOutputTokens, 1);
+  assert.equal(prepared.model, 'selected');
+  assert.equal(prepared.reasoningEffort, 'low');
+  assert.equal(prepared.continuePendingWork, false);
+  assert.equal(prepared.systemMessage.content, provider['systemInstructions']());
+  const folder = prepared.systemMessage.sections.runtime_instructions.action;
+  assert.equal(folder('session-state/temporary/files'), 'session-state/' + source + '/files');
+  assert.equal(prepared.onPermissionRequest().kind, 'reject');
+  assert.equal(prepared.hooks.onPreToolUse({ toolName: 'bash' }).permissionDecision, 'deny');
+  assert.equal((await prepared.onElicitationRequest()).action, 'cancel');
+  await assert.rejects(prepared.onUserInputRequest());
+  const send = prepared.tools.find((t: { name: string }) => t.name === 'send_message');
+  assert.throws(() => send.handler({ content: 'unwanted' }), /Warmup only/);
+  assert.equal(sendAndWait.mock.callCount(), 1);
+  assert.equal(abort.mock.callCount(), 1);
+  assert.equal(disconnect.mock.callCount(), 1);
+  assert.deepEqual(deleted, ['temporary']);
+  await provider.dispose();
+});
+
+test('a real message preempts a cold voice warmup without waiting on it or cancelling the real session', async t => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const abort = t.mock.fn(async () => {});
+  const deleted: string[] = [], sent: string[] = [];
+  let temporary = '';
+  const { provider, workspaceDir } = copilot(t, {
+    getSessionMetadata: async () => undefined,
+    async createSession({ sessionId, provider }: { sessionId: string; provider: { maxOutputTokens?: number } }) {
+      if (sessionId !== 'session_test_2') {
+        assert.ok(!temporary);
+        temporary = sessionId;
+        return {
+          async sendAndWait() { started.resolve(); await finish.promise; },
+          abort, on() {}, async disconnect() {},
+        };
+      }
+      assert.equal(provider.maxOutputTokens, undefined);
+      let notify: (event: { type: string }) => void;
+      return {
+        on(listener: string | typeof notify) {
+          if (typeof listener === 'function') notify = listener;
+          return () => {};
+        },
+        async send({ prompt }: { prompt: string }) { sent.push(prompt); notify({ type: 'session.idle' }); },
+        async disconnect() {},
+      };
+    },
+    async deleteSession(id: string) { deleted.push(id); },
+  }, true);
+  fs.mkdirSync(workspaceDir);
+  process.env.COPILOT_PROVIDER_BASE_URL = 'http://localhost:1234/v1';
+  const controller = new AbortController();
+  const pending = provider.warmVoice(controller.signal, 'mock', '');
+  await started.promise;
+  await provider.warmVoice(controller.signal, 'mock', '');
+  await provider.sendPrompt('real speech');
+  assert.deepEqual(sent, ['real speech']);
+  assert.equal(abort.mock.callCount(), 1);
+  finish.reject(new Error('interrupted'));
+  await pending;
+  assert.deepEqual(deleted, [temporary]);
+  assert.ok(!controller.signal.aborted);
+  await provider.dispose();
+});
+
 test('Copilot loads function tools once per live session and reloads them on resume', async t => {
   const prompts: string[] = [];
   const session = () => {

@@ -27,6 +27,7 @@ export interface Agent {
   model: string;
   reasoningEffort?: ReasoningEffort | '';
   messenger: Messenger;
+  warmVoice?(signal: AbortSignal): Promise<void>;
   setModel(model: string, reasoningEffort?: ReasoningEffort | ''): Promise<void>;
   processMessage(message: IncomingMessage, attachments: string[], files?: string[], prepare?: QueuedMessage['prepare']): Promise<void>;
   getContextUsage(): Promise<ContextUsageInfo | null>;

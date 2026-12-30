@@ -252,6 +252,10 @@ export class CopilotAgent extends BaseAgent {
 		return this.activeModel;
 	}
 
+	async warmVoice(signal: AbortSignal): Promise<void> {
+		if (!this.processingPromise) await this.provider.warmVoice(signal, this.model, this.reasoningEffort);
+	}
+
 	protected buildPrompt(items: QueuedMessage[]): string {
 		return buildIncomingMessagePrompt(items, {
 			workspaceDir: this.workspaceDir,

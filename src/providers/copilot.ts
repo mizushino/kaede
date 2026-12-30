@@ -9,6 +9,7 @@ import { createPermissionHandler, type PermissionConfig } from '../core/permissi
 import { logger } from '../core/logger.js';
 import { discordInstructions, voiceSessionInstructions } from '../core/prompt_helpers.js';
 import { hasDiscordOutcome, type ActiveRequest } from '../core/queue_state.js';
+import { prefillVoice } from './copilot_warmup.js';
 import { asJsonObject, BaseProvider } from './provider.js';
 import type { ContextUsageInfo, ProviderContext, ProviderOptions, ReasoningEffort as BaseReasoningEffort } from './provider.js';
 
@@ -50,6 +51,8 @@ export class CopilotCodeProvider extends BaseProvider {
 		? (process.env.VOICE_API_BASE_URL ? 'irodori' : 'plain') : undefined;
 
 	private currentSession: { session: CopilotSession; instructions: string } | null = null;
+	private warming?: { cancel: AbortController; done: Promise<void> };
+	private disposed = false;
 	private disconnecting?: Promise<void>;
 	private cancelTurn?: () => void;
 	private lastUsageInfo: {
@@ -70,7 +73,34 @@ export class CopilotCodeProvider extends BaseProvider {
 	}
 
 	async setModel(): Promise<void> {
+		this.warming?.cancel.abort();
 		await this.disconnectCurrentSession();
+	}
+
+	async warmVoice(signal: AbortSignal, model: string, effort: ReasoningEffort | '') {
+		if (this.disposed || signal.aborted || !this.sessionVoice || this.context.messenger.activeRequest ||
+			!process.env.COPILOT_PROVIDER_BASE_URL || this.warming) return;
+
+		const cancel = new AbortController();
+		const deadline = AbortSignal.any([signal, cancel.signal, AbortSignal.timeout(30_000)]);
+		const start = performance.now();
+		const done = (async () => {
+			const { config } = await this.buildSessionConfig();
+			deadline.throwIfAborted();
+			const client = await this.context.clientManager.getClient();
+			await prefillVoice(client, this.getSessionId(), {
+				...config, model, reasoningEffort: effort || undefined,
+			}, deadline);
+			if (!deadline.aborted) logger.log(`[Voice] AI 履歴の先読み完了 (${Math.round(performance.now() - start)} ms)。`);
+		})();
+		this.warming = { cancel, done };
+		try {
+			await done;
+		} catch (error) {
+			if (!signal.aborted && !cancel.signal.aborted) throw error;
+		} finally {
+			this.warming = undefined;
+		}
 	}
 
 	override async getContextUsage(): Promise<ContextUsageInfo | null> {
@@ -90,6 +120,8 @@ export class CopilotCodeProvider extends BaseProvider {
 	}
 
 	async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
+		// A real message always takes priority over speculative work.
+		this.warming?.cancel.abort();
 		const session = await this.ensureSession();
 
 		const imageAttachments = (options?.attachments ?? []).map(filePath => ({ type: 'file' as const, path: filePath }));
@@ -182,7 +214,10 @@ export class CopilotCodeProvider extends BaseProvider {
 	}
 
 	async dispose(): Promise<void> {
+		this.disposed = true;
+		this.warming?.cancel.abort();
 		this.cancelTurn?.();
+		await this.warming?.done.catch(() => {});
 		await this.disconnectCurrentSession();
 		super.dispose();
 	}
