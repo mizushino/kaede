@@ -88,7 +88,7 @@ test('spoken input answers only the current question for that participant, never
   const target = { channelId: '100', requesterId: '101', voice: { signal, sourceId: '12', speak, clarification, failed() {} } };
   const reply = askDiscordQuestion(client, target, { question: '地域は？' });
   assert.equal(fetch.mock.callCount(), 0);
-  assert.deepEqual(speak.mock.calls[0].arguments, ['地域は？']);
+  assert.deepEqual(speak.mock.calls[0].arguments.slice(0, 2), ['地域は？', 'prompt']);
   assert.equal(consumeQuestionReply(post('東京')), false);
   const now = performance.now();
   assert.equal(consumeVoiceAnswer('100', '101', signal, 0, '古い発話'), false);
@@ -101,7 +101,7 @@ test('spoken input answers only the current question for that participant, never
   const approval = askDiscordQuestion(client, target, { question: 'private operation' }, { mode: 'confirm' });
   await waiting;
   assert.equal(fetch.mock.callCount(), 1);
-  assert.deepEqual(speak.mock.calls[1].arguments, ['承認が必要です。通話のチャットを確認してください。']);
+  assert.deepEqual(speak.mock.calls[1].arguments, ['承認が必要です。通話のチャットを確認してください。', 'prompt']);
   assert.equal(consumeVoiceAnswer('100', '101', signal, performance.now(), '許可'), false);
   assert.doesNotMatch(JSON.stringify(speak.mock.calls.map(c => c.arguments)), /private operation/);
   react('999', '❌');
@@ -118,7 +118,7 @@ test('only the spoken question carries Irodori tags, leaving choices and history
   const pending = askDiscordQuestion(client, { channelId: '100', requesterId: '101', voice }, {
     question, options: [{ label: '東京' }, { label: '大阪' }], allowFreeform: false,
   });
-  assert.deepEqual(speak.mock.calls[0].arguments, [question + ' 東京 大阪']);
+  assert.deepEqual(speak.mock.calls[0].arguments.slice(0, 2), [question + ' 東京 大阪', 'prompt']);
   assert.equal(consumeVoiceAnswer('100', '101', signal, performance.now(), '東京。'), true);
   assert.equal((await pending).answer, '東京');
   assert.deepEqual(clarification.mock.calls[0].arguments, ['どの地域ですか？', '東京']);
@@ -134,7 +134,7 @@ test('spoken choices wait for playback and cannot overlap or take an answer from
     question: '地域は？', options: [{ label: '大阪' }, { label: '東京' }], allowFreeform: false,
   });
   await assert.rejects(askDiscordQuestion(client, target, { question: 'いつ？' }), /Already waiting/);
-  assert.deepEqual(speak.mock.calls.map(c => c.arguments), [['地域は？ 大阪 東京']]);
+  assert.deepEqual(speak.mock.calls.map(c => c.arguments.slice(0, 2)), [['地域は？ 大阪 東京', 'prompt']]);
   const early = performance.now();
   assert.equal(consumeVoiceAnswer('100', '101', signal, early, '東京'), false);
   playback.resolve(true);

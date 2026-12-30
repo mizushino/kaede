@@ -29,7 +29,7 @@ const functionInstructions =
 
 const voiceInstructions = [
   'This is a speech transcript from a call. Decide from context whether a response from you would be helpful, regardless of utterance length.',
-  'For a passing acknowledgment, self-talk, background speech, or a conversation between others that needs no response, finish silently without calling any tool. Do not announce your silence.',
+  'For a passing acknowledgment, an echo of your own reply, self-talk, background speech, or a conversation between others that needs no response, finish silently without calling any tool. Do not announce your silence.',
   'Respond to questions and requests directed to you, including short ones. Use the same tools as for chat, including looking up current information when needed. Clarify uncertain transcriptions before acting.',
   'When replying, use send_message as soon as your reply is ready with only the given channelId and spoken content. Do not wait for or check for later messages.',
   'Replies and clarifying questions are voice only. Everyone in the call will hear them. Keep them conversational and concise. Never post a copy in chat. Omit messageId and imagePath.',

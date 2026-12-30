@@ -47,7 +47,7 @@ function present(channel: VoiceChannel, userId: string) {
 
 const volumePercent = z.int().min(1).max(100);
 
-const listening = 'あなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。共有範囲は /scope で確認できます。AI が会話の流れを見て、必要なときだけ通話で返事をします。返事は音声のみです。操作の承認にはチャットを使います。終了は /voice leave です。終了後も履歴は残ります。'
+const listening = 'ボットの読み上げ中もあなたの発話を文字にして、通話のチャットと同じ AI・履歴・ツールを使います。共有範囲は /scope で確認できます。AI が会話の流れを見て、必要なときだけ通話で返事をします。返事は音声のみです。操作の承認にはチャットを使います。終了は /voice leave です。終了後も履歴は残ります。'
   + ' GROWTH が有効な場合、文字起こしと返事を保存して学習に使います。AI で振り返る設定では学習用 AI にも送信します。自分の履歴は /voice history で確認できます。';
 
 // Record only the first occurrence of each fixed diagnostic per call.
@@ -278,7 +278,7 @@ export class VoiceChat {
   }
 
   // Play in order. Questions and history need to know when playback finishes.
-  private speak(room: Room, userId: string, speaker: Speaker, text: string) {
+  private speak(room: Room, userId: string, speaker: Speaker, text: string, onStart?: () => void) {
     const { signal } = speaker.controller;
     if (signal.aborted || !present(room.channel, userId)) return Promise.resolve(false);
     room.pending++;
@@ -305,7 +305,8 @@ export class VoiceChat {
             return false;
           }
           report(room, speaker, '返事を再生中です。');
-          await room.transport!.play(audio, signal);
+          await room.transport!.play(audio, signal, onStart);
+          onStart = undefined;
         }
         if (signal.aborted || !present(room.channel, userId)) return false;
         room.problem = undefined;
@@ -337,7 +338,7 @@ export class VoiceChat {
       author: member.user.username, content: heard,
       voice: {
         irodori: !!this.speech.remoteVoice,
-        signal, speak: text => this.speak(room, userId, speaker, text), failed,
+        signal, speak: (text, _kind, onStart) => this.speak(room, userId, speaker, text, onStart), failed,
         silent: () => {
           if (!signal.aborted) report(room, speaker, '今回は返事を見送りました。聞き取りを続けています。');
         },

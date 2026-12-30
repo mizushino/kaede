@@ -118,13 +118,15 @@ function askSpokenQuestion(target: Target, voice: NonNullable<Target['voice']>, 
     }
     spoken.set(voice.signal, current);
     signal.addEventListener('abort', cancel, { once: true });
-    // Ignore clips captured before the question has actually played.
+    // An answer can arrive while the options are still being read. Ignore
+    // speech from before this question, including its time in the queue.
     const prompt = [question.question, ...(question.options ?? []).map(o => o.label)].join(' ');
+    const started = () => { if (current.since === Infinity) current.since = performance.now(); };
     try {
-      const playback = voice.speak(prompt);
-      if (!playback) current.since = performance.now();
+      const playback = voice.speak(prompt, 'prompt', started);
+      if (!playback) started();
       else void playback.then(played => {
-        if (played) current.since = performance.now();
+        if (played) started();
         else cancel();
       }, cancel);
     } catch { cancel(); }
@@ -200,7 +202,7 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
     });
     if (signal?.aborted) { cancel(); return; }
     signal?.addEventListener('abort', cancel, { once: true });
-    if (approval) target.voice?.speak('承認が必要です。通話のチャットを確認してください。');
+    if (approval) target.voice?.speak('承認が必要です。通話のチャットを確認してください。', 'prompt');
     collector?.on('collect', reaction => {
       const index = indexOf(reaction.emoji.name);
       const answer = confirm ? reactions[index] : options[index].label;

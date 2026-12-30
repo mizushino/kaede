@@ -10,7 +10,7 @@ import type { Recognition } from './speech.js';
 export interface VoiceTransport {
   ready(signal: AbortSignal): Promise<void>;
   resumeListening(): void;
-  play(pcm: Buffer, signal: AbortSignal): Promise<void>;
+  play(pcm: Buffer, signal: AbortSignal, onStart?: () => void): Promise<void>;
   stopUser(userId: string): void;
   destroy(): void;
 }
@@ -255,8 +255,7 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
   }
   function start(userId: string) {
     if (closed.signal.aborted || connection.state.status !== VoiceConnectionStatus.Ready ||
-        player.state.status !== AudioPlayerStatus.Idle || !hooks.allowed(userId) ||
-        receiver.subscriptions.has(userId) || receiver.subscriptions.size >= 8) return;
+        !hooks.allowed(userId) || receiver.subscriptions.has(userId) || receiver.subscriptions.size >= 8) return;
     const stream = receiver.subscribe(userId);
     const stats = { received: 0, decoded: 0, silence: 0 };
     reception.set(stream, stats);
@@ -270,7 +269,7 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
     catch { stream.destroy(); hooks.error(); }
   }
   // A continuous talker only emits 'start' once, even if that packet arrived
-  // before consent, during the handshake, or while the bot was playing audio.
+  // before consent or during the handshake.
   function resumeTalkers() {
     for (const userId of receiver.speaking.users.keys()) start(userId);
   }
@@ -341,19 +340,21 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
       sources.delete(userId);
       syncSources();
     },
-    async play(pcm, signal) {
+    async play(pcm, signal, onStart) {
       if (!pcm.length || pcm.length % 4 || pcm.length > 30 * 48_000 * 4) throw new Error('Invalid voice output');
       await ready(signal);
       const wait = AbortSignal.any([signal, closed.signal, AbortSignal.timeout(45_000)]);
       wait.throwIfAborted();
       if (player.state.status !== AudioPlayerStatus.Idle) throw new Error('Voice player busy');
-      stopListening();
-      player.play(createAudioResource(Readable.from(packets(pcm, hooks)), { inputType: StreamType.Opus }));
+      // A participant's utterance can span playback, including an interrupted reply.
+      if (onStart) player.once(AudioPlayerStatus.Playing, onStart);
       try {
+        player.play(createAudioResource(Readable.from(packets(pcm, hooks)), { inputType: StreamType.Opus }));
         await entersState(player, AudioPlayerStatus.Idle, wait);
+        wait.throwIfAborted();
       } finally {
+        if (onStart) player.off(AudioPlayerStatus.Playing, onStart);
         player.stop(true);
-        resumeListening();
       }
     },
   };

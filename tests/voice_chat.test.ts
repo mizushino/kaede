@@ -42,7 +42,10 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const transport = {
     ready: t.mock.fn(async () => {}),
     resumeListening: t.mock.fn(),
-    play: t.mock.fn(async (audio: Buffer) => { played.push(audio.toString()); }),
+    play: t.mock.fn(async (audio: Buffer, _signal: AbortSignal, onStart?: () => void) => {
+      onStart?.();
+      played.push(audio.toString());
+    }),
     destroy: t.mock.fn(), stopUser: t.mock.fn(),
   };
   let hooks!: Parameters<typeof connectVoice>[1];
@@ -59,7 +62,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
     process.env = previous;
     fs.rmSync(workspace, { recursive: true, force: true });
   });
-  const ctx = { voice, promptLoader: new PromptLoader(workspace), sessionScope: () => 'server' } as Commands;
+  const ctx = { voice, promptLoader: new PromptLoader(workspace), sessionScope: () => 'server' } as unknown as Commands;
   async function command(sub: string, id = '1', server = guild, origin?: VoiceChannel, value?: number | string) {
     let output = '';
     const check = ({ flags }: { flags: number }) => assert.equal(flags, MessageFlags.Ephemeral);
@@ -672,6 +675,64 @@ test('voice reports playback success only after every sentence plays, with no ch
   await setImmediate();
   assert.deepEqual(outcomes, [false, false, true]);
   assert.deepEqual(f.played, ['もう一度。']);
+});
+
+test('speech reaches the agent during playback and a silent turn lets the current reply finish', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  const playing = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(async audio => {
+    f.played.push(audio.toString());
+    await playing.promise;
+  });
+  f.conversation.mock.mockImplementationOnce(async message => {
+    void message.voice.speak(message.content);
+  });
+  f.conversation.mock.mockImplementationOnce(async message => message.voice.silent!(), 1);
+  f.talk('一文目。二文目。');
+  await setImmediate();
+  f.talk('うん');
+  await setImmediate();
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['一文目。二文目。', 'うん']);
+  assert.deepEqual(f.played, ['一文目。']);
+  assert.ok(!f.transport.play.mock.calls[0].arguments[1].aborted);
+  playing.resolve();
+  await setImmediate();
+  assert.deepEqual(f.played, ['一文目。', '二文目。']);
+});
+
+test('a caller can answer during the question but not during the reply ahead of it', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  const first = Promise.withResolvers<void>();
+  const question = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(() => first.promise);
+  f.transport.play.mock.mockImplementationOnce(async (_, _signal, onStart) => {
+    onStart!();
+    await question.promise;
+  }, 1);
+  let answer: string | undefined;
+  f.conversation.mock.mockImplementation(async () => {});
+  f.conversation.mock.mockImplementationOnce(async message => {
+    void message.voice.speak('先の返事。');
+    const result = await askDiscordQuestion(f.client as unknown as Client, {
+      channelId: message.channelId, requesterId: message.requesterId,
+      voice: { ...message.voice, sourceId: message.id },
+    }, { question: 'どの地域ですか？' });
+    answer = result.answer;
+  });
+  f.talk('天気は？');
+  await setImmediate();
+  f.talk('別の発話');
+  await setImmediate();
+  assert.equal(answer, undefined);
+  first.resolve();
+  await setImmediate();
+  f.talk('東京。');
+  await setImmediate();
+  assert.equal(answer, '東京');
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['天気は？', '別の発話']);
+  question.resolve();
 });
 
 test('late replies cannot speak after a participant leaves and rejoins', async t => {
