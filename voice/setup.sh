@@ -5,6 +5,10 @@ if [[ $# -gt 1 || ( $# -eq 1 && $1 != --asr-only ) ]]; then
   echo "Usage: npm run voice:setup [-- --asr-only]" >&2
   exit 1
 fi
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+  echo "音声セットアップには Python 3.10 以上と venv が必要です。python3 --version で確認してください。" >&2
+  exit 1
+fi
 umask 077
 python3 -m venv .voice/venv
 .voice/venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir -r voice/requirements.txt
