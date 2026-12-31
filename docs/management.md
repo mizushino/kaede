@@ -63,7 +63,9 @@ Bot 管理者を指定するには、自分の Discord ユーザー ID を入力
 
 ### AI とモデルの選択
 
-Copilot、Claude、Codex では `cli` と `key` を選べます。Copilot は独自の接続先を使う `byok` にも対応します。Antigravity と汎用 ACP では使用する CLI を別途インストールしてください。
+AI プロバイダーは `1` Codex、`2` Claude、`3` Antigravity、`4` Copilot、`5` 汎用 ACP の順に表示されます。新規作成時に Enter を押すと、既定の Copilot が選ばれます。
+
+Codex、Claude、Copilot では `cli` と `key` を選べます。Copilot は独自の接続先を使う `byok` にも対応します。Antigravity と汎用 ACP では使用する CLI を別途インストールしてください。
 
 通常会話と成長の振り返りで使うモデルは、接続先に応じた候補から選べます。候補は Kaede に同梱されているため、ログイン前でも表示できます。契約や接続先によって利用可能なモデルは異なります。候補にないモデルは「その他（手入力）」で名前を指定します。Codex の候補は `policy.json` の `CODEX_MODELS` にモデル名をカンマ区切りで指定すると変更できます。
 

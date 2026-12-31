@@ -84,8 +84,8 @@ type Questions = ReturnType<typeof questions>;
 async function configureAI(q: Questions, start: 'provider' | 'auth' = 'provider') {
   const { ask, policy, secrets, field, secret, clearCredentials } = q;
   const previous = { ...policy };
-  const current = policy.AGENT_PROVIDER || providers[0];
-  const provider = start === 'auth' ? current : await ask('AI プロバイダー', { choices: providers, initial: current });
+  const current = policy.AGENT_PROVIDER || 'copilot';
+  const provider = start === 'auth' ? current : await ask('AI プロバイダー', { choices: providers, initial: current, compact: true });
   policy.AGENT_PROVIDER = provider;
   let changed = provider !== current;
   const key = ({ copilot: 'GITHUB_TOKEN', claude: 'ANTHROPIC_API_KEY', codex: 'CODEX_API_KEY' } as Values)[provider];

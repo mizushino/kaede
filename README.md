@@ -33,10 +33,10 @@ npm ci
 
 | `AGENT_PROVIDER` | 認証とオプション |
 | --- | --- |
-| `copilot`（既定） | [GitHub Copilot](#github-copilot) |
-| `claude` | [Claude](#claude) |
 | `codex` | [Codex](#codex) |
+| `claude` | [Claude](#claude) |
 | `antigravity` | [Antigravity CLI](#antigravity-cli) |
+| `copilot`（既定） | [GitHub Copilot](#github-copilot) |
 | `acp` | [汎用 ACP](#汎用-acp) |
 
 ### 3. 対話形式でボットを作成する

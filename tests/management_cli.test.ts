@@ -471,6 +471,7 @@ test('default setup creates a local history and only requires the Discord token 
   assert.equal(network.mock.callCount(), 0);
   const [confirmation, ...labels] = prompts.mock.calls.map(c => c.arguments[0]);
   assert.match(confirmation, /sakura.*新規作成.*\[n\]/);
+  assert.match(labels[0], /AI プロバイダー.*\[4\]$/);
   assert.deepEqual(labels.filter(s => !s.includes('（番号）') && !s.includes('(y/n)')).map(s => s.split('（')[0]),
     ['Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID']);
   assert.deepEqual(labels.map(label => label.split('（')[0]), [
@@ -480,7 +481,7 @@ test('default setup creates a local history and only requires the Discord token 
   ]);
   assert.ok(labels.at(-1)?.endsWith('[4]'));
   const output = log.mock.calls.map(call => call.arguments[0]).join('\n');
-  assert.match(output, /【1\/4 AI】/);
+  assert.ok(output.includes('【1/4 AI】\n  1) codex\n  2) claude\n  3) antigravity\n  4) copilot\n  5) acp'));
   assert.match(output, /【4\/4 機能】/);
   assert.match(output, /管理者を登録しない場合.*\/restart.*\/function.*\/schedule/);
   assert.match(output, /Bot 以外の人なら誰でも/);
@@ -641,8 +642,9 @@ test('setup can edit one section, go back from custom entry and keep unrelated f
   fs.appendFileSync(chatFile, '\n');
   const chatBefore = read(chatFile);
   // Select AI only, switch to Codex, then back out of manual model entry.
-  await saveWizard(input(['2', '3', '1', '4', ':back', '3', '1']), root, p.id);
+  await saveWizard(input(['2', '1', '1', '4', ':back', '3', '1']), root, p.id);
   const current = () => resolveBotEnv(p.id, {}, root);
+  assert.equal(current().AGENT_PROVIDER, 'codex');
   assert.equal(current().AGENT_MODEL, 'custom/B');
   await saveWizard(input(['2', '', '', '4', '1234', '1']), root, p.id);
   assert.equal(current().AGENT_MODEL, '1234');

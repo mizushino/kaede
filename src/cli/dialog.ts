@@ -54,6 +54,7 @@ type Options = {
   initial?: string;
   hidden?: boolean;
   choices?: readonly Choice[];
+  compact?: boolean;
   yesNo?: boolean;
   custom?: boolean;
   check?: (value: string) => boolean;
@@ -80,13 +81,16 @@ export async function dialog<T>(io: ConsoleIO, collect: (ask: Ask, print: Consol
   for (;;) {
     let cursor = 0;
     const print = (message: string) => { if (cursor >= answers.length) io.print(message); };
-    const read = async (label: string, { initial = '', choices, check, hidden, clearable, yesNo, custom }: Options): Promise<Answer> => {
+    const read = async (label: string, { initial = '', choices, compact, check, hidden, clearable, yesNo, custom }: Options): Promise<Answer> => {
       if (cursor < answers.length) return answers[cursor++];
       const items = choices?.map<readonly [Answer, string]>(item => typeof item === 'string' ? [item, item] : item);
       if (items && initial && !items.some(([id]) => id === initial)) items.push([initial, '現在の設定を維持']);
       if (custom) items?.push([manual, 'その他（手入力）']);
       const index = items?.findIndex(([id]) => id === initial) ?? -1;
-      if (items) io.print('\n' + items.map(([, caption], i) => '  ' + (i + 1) + ') ' + displayValue(caption)).join('\n'));
+      if (items) {
+        const list = items.map(([, caption], i) => '  ' + (i + 1) + ') ' + displayValue(caption)).join('\n');
+        io.print(compact ? list : '\n' + list);
+      }
       const current = index >= 0 ? ' [' + (index + 1) + ']' : initial && !hidden ? ' [' + displayValue(initial) + ']' : '';
       const hint = hidden ? (initial ? '（非表示、空欄で維持）' : '（非表示）') : '';
       const text = label + (yesNo ? ' (y/n)' : items ? '（番号）' : '') + current + hint +
