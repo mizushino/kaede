@@ -1,7 +1,7 @@
 import type { Client, Guild, VoiceChannel, VoiceState } from 'discord.js';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { apiVoice, type ApiVoice } from '../../core/config.js';
+import { apiVoice, localVoiceName } from '../../core/config.js';
 import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
 import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
@@ -61,6 +61,20 @@ function present(channel: VoiceChannel, userId: string) {
 const volumePercent = z.int().min(1).max(100);
 const interrupted = '返事の読み上げを中断しました。';
 
+function voiceLabel(name: string) {
+  return `\`${name.replaceAll('`', '｀').replaceAll('@', '＠')}\``;
+}
+
+function voiceList(names: readonly string[]) {
+  let list = '';
+  for (const [index, name] of names.entries()) {
+    const label = voiceLabel(name);
+    if (list.length + label.length > 1000) return list + ` ほか ${names.length - index} 件（/voice set で検索）`;
+    list += (list ? '、' : '') + label;
+  }
+  return list || 'なし';
+}
+
 const listening = '**この通話では音声認識が有効です。** 途中参加者も含め、Bot と以前の停止設定が残っている人を除く全員が対象です。'
   + '\n自分の声を送信したくない場合はマイクをミュートするか、通話から退出してください。認識状態は `/voice status` で確認できます。'
   + '\n管理者は `/voice leave` でこのサーバーの通話から Bot を退出させられます。'
@@ -81,7 +95,8 @@ function report(room: Room, speaker: Speaker, status: string) {
 
 export class VoiceChat {
   private readonly rooms = new Map<string, Room>();
-  private readonly voices = new GuildOverrides('voices.json', apiVoice);
+  private readonly voiceFile: string;
+  private readonly voices: GuildOverrides<string>;
   private readonly volumes = new GuildOverrides('volumes.json', volumePercent);
   // Honor preferences saved by the old personal leave command until the user explicitly joins.
   private readonly legacyOptOuts = new GuildOverrides<string[] | null>('voice-opt-outs.json', z.array(z.string().regex(/^\d{1,20}$/)));
@@ -94,6 +109,9 @@ export class VoiceChat {
     private readonly connect = connectVoice,
     private readonly warmup?: (channelId: string, guildId: string, userId: string, signal: AbortSignal) => Promise<void>,
   ) {
+    // Identically named local recordings and API presets can be different voices.
+    this.voiceFile = speech.remoteVoice ? 'voices.json' : 'local-voices.json';
+    this.voices = new GuildOverrides<string>(this.voiceFile, speech.remoteVoice ? apiVoice : localVoiceName);
     client.on('voiceStateUpdate', this.changed);
     client.on('guildDelete', this.removed);
     client.on('guildUnavailable', this.removed);
@@ -148,28 +166,42 @@ export class VoiceChat {
   }
 
   currentVoice(guildId: string) {
-    return this.speech.remoteVoice && (this.voices.get(guildId) ?? this.speech.remoteVoice);
+    const selected = this.voices.get(guildId);
+    if (this.speech.remoteVoice) return selected ?? this.speech.remoteVoice;
+    // A removed reference must not prevent playback or erase the saved preference.
+    return selected && this.speech.localVoices?.includes(selected) ? selected : 'custom';
   }
 
-  get localDevice() {
-    return this.speech.localDevice;
+  get voiceChoices(): readonly string[] {
+    return this.speech.remoteVoice ? apiVoice.options : ['custom', ...(this.speech.localVoices ?? [])];
   }
 
-  setVoice(guildId: string, voice: ApiVoice) {
-    if (!this.speech.remoteVoice || !this.speech.forVoice) {
-      return 'ローカル合成では声を切り替えられません。外部の音声合成 API を設定してください。';
+  settingsSummary(guildId: string, admin: boolean) {
+    const current = voiceLabel(this.currentVoice(guildId));
+    const source = this.speech.remoteVoice ? current
+      : `ローカル合成（Irodori-TTS v5 / ${this.speech.localDevice ?? 'GPU・CPU 自動選択'}）の ${current}`;
+    const summary = `このサーバーの読み上げは ${source}、音量は ${this.currentVolume(guildId)}% です。`;
+    return admin && !this.speech.remoteVoice
+      ? summary + '\n登録済みの参照音声　' + voiceList(this.speech.localVoices ?? []) : summary;
+  }
+
+  setVoice(guildId: string, input: string) {
+    const voice = input.normalize('NFC');
+    if (!this.voiceChoices.includes(voice)) {
+      if (this.speech.remoteVoice) return '候補から声を選んでください。';
+      return '指定したローカルの参照音声は未登録です。`.voice/references/あおい.m4a` のように配置して Bot を再起動し、拡張子を除いた名前を指定してください。';
     }
     try {
-      this.speech.forVoice(voice);
+      this.speech.forVoice?.(voice);
     } catch {
       return '声を準備できませんでした。custom の場合は voice/description.txt を確認してください。';
     }
     try {
-      this.voices.set(guildId, voice === this.speech.remoteVoice ? undefined : voice);
+      this.voices.set(guildId, voice === (this.speech.remoteVoice ?? 'custom') ? undefined : voice);
     } catch {
-      return '声の設定を保存できませんでした。voices.json と保存先の権限を確認してください。';
+      return `声の設定を保存できませんでした。${this.voiceFile} と保存先の権限を確認してください。`;
     }
-    return `このサーバーでの読み上げを \`${voice}\` に設定しました。次の返事から反映されます。`;
+    return `このサーバーでの読み上げを ${voiceLabel(voice)} に設定しました。次の返事から反映されます。`;
   }
 
   currentVolume(guildId: string) {
@@ -437,8 +469,7 @@ export class VoiceChat {
       try {
         if (signal.aborted || !present(room.channel, userId)) continue;
         // A change during playback takes effect at the next reply boundary.
-        const voice = this.currentVoice(room.channel.guild.id);
-        const tts = voice && this.speech.forVoice ? this.speech.forVoice(voice) : this.speech;
+        const tts = this.speech.forVoice?.(this.currentVoice(room.channel.guild.id)) ?? this.speech;
         report(room, speaker, '返事の音声を合成中です。');
         const checkChannel = () => {
           if (!room.channel.speakable) this.end(room);

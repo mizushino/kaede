@@ -63,9 +63,13 @@ export function allowed(i: AutocompleteInteraction | ChatInputCommandInteraction
 
 export async function complete(ctx: Commands, i: AutocompleteInteraction) {
   if (!enabled(i.commandName, ctx) || !allowed(i)) return i.respond([]);
-  const focused = i.options.getFocused().toLowerCase();
+  const query = i.options.getFocused().toLowerCase();
+  const focused = i.commandName === 'voice' ? query.normalize('NFC') : query;
   const choices: {name: string; value: string}[] = [];
   switch (i.commandName) {
+    case 'voice':
+      for (const value of (await optional.voice()).choices(ctx, i)) choices.push({ name: value, value });
+      break;
     case 'model':
       if (!canChangeSession(ctx.sessionScope(i), i)) return i.respond([]);
       for (const m of (await ctx.models()).models) choices.push({ name: m.autocompleteLabel, value: m.id });
