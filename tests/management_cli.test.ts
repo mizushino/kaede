@@ -517,7 +517,7 @@ test('review edits just the selected questions, keeping answers and synchronizin
   }
   assert.equal(labels.filter(p => p.startsWith('保存前の操作')).length, 7);
   const env = resolveBotEnv(p.id, {}, root);
-  assert.equal(env.AGENT_MODEL, 'gpt-5.5');
+  assert.equal(env.AGENT_MODEL, 'gpt-6.3-astra');
   assert.equal(env.DISCORD_BOT_TOKEN, token);
   assert.equal(env.BOT_ADMIN_IDS, '123,456');
   assert.equal(env.GROWTH_ADMIN_IDS, env.BOT_ADMIN_IDS);

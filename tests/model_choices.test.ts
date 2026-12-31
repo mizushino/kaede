@@ -19,7 +19,7 @@ test('Codex setup uses the shared list and respects only the selected bot’s ov
   const policy = { AGENT_PROVIDER: 'codex', CODEX_MODELS: ' custom/a, ,custom/b,custom/a,unsafe\x1b[2J' };
   assert.deepEqual(modelChoices(policy), ['custom/a', 'custom/b']);
   assert.deepEqual(modelChoices({ AGENT_PROVIDER: 'codex' }), codexModelIds());
-  assert.ok(codexModelIds('  ').includes('gpt-5.3-codex'));
+  assert.deepEqual(codexModelIds('  '), ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']);
   assert.deepEqual(modelChoices({ ...policy, AGENT_PROVIDER: 'claude' }), modelChoices({ AGENT_PROVIDER: 'claude' }));
 });
 
