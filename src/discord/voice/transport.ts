@@ -72,6 +72,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
   let recognition: Recognition | undefined;
   let sent = 0, sentBytes = 0, previewed = false;
   let gap: NodeJS.Timeout | undefined;
+  let utteranceEnd: NodeJS.Timeout | undefined;
   function send(preview = false) {
     if (!recognition || previewed) return;
     if (bytes > sentBytes || preview) {
@@ -87,7 +88,9 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     if (!stream.destroyed && hooks.allowed(userId)) send(true);
   }
   function flush() {
-    if (!voiced) return;
+    if (!voiced || stream.destroyed) return;
+    clearTimeout(utteranceEnd);
+    utteranceEnd = undefined;
     clearTimeout(gap);
     gap = undefined;
     segmented = true;
@@ -120,6 +123,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
   }, SILENCE_MS);
   stream.once('close', () => {
     clearTimeout(idle);
+    clearTimeout(utteranceEnd);
     clearTimeout(gap);
     recognition?.cancel();
     decoder.delete();
@@ -150,6 +154,10 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     // Keep the gate low on quiet microphones, but let ordinary background
     // noise count as silence after a louder voice. Preserve soft consonants.
     if (rms > Math.max(MIN_RMS, Math.min(100, peakRms * 0.05))) {
+      // A few quiet packets can precede a gap. They keep the subscription
+      // alive but must not restart the silence wait for this utterance.
+      if (utteranceEnd) utteranceEnd.refresh();
+      else utteranceEnd = setTimeout(flush, SILENCE_MS);
       const before = voiced;
       voiced += frame.length;
       if (before < MIN_VOICE_BYTES && voiced >= MIN_VOICE_BYTES) {

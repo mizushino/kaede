@@ -295,16 +295,89 @@ test('streaming ASR keeps 200 ms of pre-roll and previews a packet gap before co
   assert.equal(stream.cancel.mock.callCount(), 0);
 });
 
+function mockDecodedFrames(t: TestContext) {
+  // Control the exact 20 ms frames without residual sound from the Opus decoder.
+  const voiced = pcm.subarray(0, 320 * 4), quiet = Buffer.alloc(320 * 4);
+  t.mock.method(OpusScript.prototype, 'decode', (packet: Buffer) => packet.equals(silence) ? quiet : voiced);
+}
+
+function mockRefreshableTimers(t: TestContext) {
+  // Node's mocked Timeout.refresh() is a no-op. Reschedule on the same fake
+  // clock so the idle, preview and utterance deadlines can move independently.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const schedule = setTimeout, cancel = clearTimeout;
+  const pending = new Map<NodeJS.Timeout, NodeJS.Timeout>();
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay: number) => {
+    const handle = schedule(callback, delay);
+    handle.refresh = () => {
+      cancel(pending.get(handle) ?? handle);
+      pending.set(handle, schedule(callback, delay));
+      return handle;
+    };
+    return handle;
+  });
+  t.mock.method(globalThis, 'clearTimeout', (handle: NodeJS.Timeout) => cancel(pending.get(handle) ?? handle));
+}
+
+test('trailing silence counts towards the 400 ms deadline even when packets stop', async t => {
+  mockRefreshableTimers(t);
+  mockDecodedFrames(t);
+  const stream = recognition(t);
+  const { online, start, incoming } = fixture(t, undefined, () => stream);
+  online();
+  const user = start('speaker')!;
+  await setImmediate();
+  for (let n = 0; n < 10; n++) user.push(tone);
+  for (let n = 0; n < 5; n++) {
+    t.mock.timers.tick(20);
+    user.push(silence);
+  }
+  t.mock.timers.tick(20);
+  assert.deepEqual(stream.previews, [15]);
+  t.mock.timers.tick(279);
+  assert.equal(incoming.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(incoming.length, 1);
+  assert.equal(incoming[0][2], stream);
+  assert.deepEqual(incoming[0][1], stream.audio());
+  // The subscription expires 400 ms after the last packet, independently of the turn.
+  assert.equal(user.destroyed, false);
+  t.mock.timers.tick(100);
+  await setImmediate();
+  assert.equal(user.destroyed, true);
+  assert.equal(stream.cancel.mock.callCount(), 0);
+  assert.equal(incoming.length, 1);
+});
+
+test('resuming after a short pause restarts the silence deadline without streaming ASR', async t => {
+  mockRefreshableTimers(t);
+  mockDecodedFrames(t);
+  const { online, start, incoming } = fixture(t);
+  online();
+  const user = start('speaker')!;
+  await setImmediate();
+  for (let n = 0; n < 5; n++) user.push(tone);
+  t.mock.timers.tick(20);
+  user.push(silence);
+  t.mock.timers.tick(379);
+  user.push(tone);
+  t.mock.timers.tick(20);
+  user.push(silence);
+  t.mock.timers.tick(379);
+  assert.equal(incoming.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(incoming.length, 1);
+  assert.equal(incoming[0][1].length, 8 * 640);
+});
+
 test('voice segments after 400 ms of decoded silence and keeps shorter pauses in the same turn', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  mockDecodedFrames(t);
   const stream = recognition(t), open = t.mock.fn(() => stream);
   const { online, start, incoming } = fixture(t, undefined, open);
   online();
   const user = start('speaker')!;
   await setImmediate();
-  // Control the exact 20 ms frames without residual sound from the Opus decoder.
-  const voiced = pcm.subarray(0, 320 * 4), quiet = Buffer.alloc(320 * 4);
-  t.mock.method(OpusScript.prototype, 'decode', (packet: Buffer) => packet.equals(silence) ? quiet : voiced);
   for (let n = 0; n < 10; n++) user.push(tone);
   for (let n = 0; n < 5; n++) user.push(silence);
   assert.deepEqual(stream.previews, []);
