@@ -58,7 +58,7 @@ export function voiceApiBaseUrl(value: string): string {
 
 export function voiceSilenceMs(env: NodeJS.ProcessEnv = process.env) {
   const value = env.VOICE_SILENCE_MS;
-  if (value === undefined) return 400;
+  if (value === undefined) return 300;
   const ms = Number(value);
   if (!/^\d+$/.test(value) || ms < 100 || ms > 5000) {
     throw new Error('Invalid VOICE_SILENCE_MS (expected 100–5000)');

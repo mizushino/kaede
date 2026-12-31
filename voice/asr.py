@@ -89,9 +89,9 @@ class ASR:
             weights = self.model._native_dec
             shared = {id(self.model): self.model, id(weights): weights}
             snapshot = copy.deepcopy(session, shared)
-            # Supply the rest of the 400 ms pause to avoid clipping final
-            # syllables. Fold the padding into the last encoder pass without
-            # changing the attention mask or advancing the actual stream.
+            # Pad the snapshot to avoid clipping final syllables. This adds
+            # context for the encoder without extending the silence timer
+            # or advancing the actual stream.
             padding = np.zeros(4480, dtype=np.float32)  # 280 ms at 16 kHz
             snapshot.right_samples += padding.size
             snapshot.push(padding)

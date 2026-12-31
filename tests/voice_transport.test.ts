@@ -161,7 +161,7 @@ test('voice picks up an ongoing utterance when the speaker becomes eligible', as
   assert.ok(stream);
   for (let n = 0; n < 12; n++) stream.push(tone);
   await setImmediate();
-  t.mock.timers.tick(399);
+  t.mock.timers.tick(299);
   assert.equal(incoming.length, 0);
   t.mock.timers.tick(1);
   assert.equal(incoming.length, 1);
@@ -262,11 +262,11 @@ test('voice decodes per speaker into 16 kHz mono, segments on inactivity and dro
   await setImmediate();
   voice.stopUser('stopped');
   blocked.add('revoked');
-  t.mock.timers.tick(399);
+  t.mock.timers.tick(299);
   assert.equal(incoming.length, 0);
   assert.equal(start('speaker'), user);
   user.push(tone);
-  t.mock.timers.tick(400);
+  t.mock.timers.tick(300);
   await setImmediate();
   assert.equal(incoming.length, 1);
   const [name, samples] = incoming[0];
@@ -306,7 +306,7 @@ test('streaming ASR keeps 200 ms of pre-roll and previews a packet gap before co
   assert.deepEqual(stream.previews, []);
   t.mock.timers.tick(1);
   assert.deepEqual(stream.previews, [16]);
-  t.mock.timers.tick(279);
+  t.mock.timers.tick(179);
   assert.equal(incoming.length, 0);
   assert.equal(stream.finish.mock.callCount(), 0);
   t.mock.timers.tick(1);
@@ -343,7 +343,7 @@ test('streaming ASR sends the first frame past each Haas window and resets at th
   assert.ok(batches.length <= 20_000 / 160);
   for (let n = 0; n < 61; n++) user.push(tone);
   assert.equal(second.audio().length, 61 * 640);
-  t.mock.timers.tick(400);
+  t.mock.timers.tick(300);
   await setImmediate();
   assert.equal(incoming.length, 2);
   assert.equal(incoming[1][2], second);
@@ -368,7 +368,7 @@ test('streaming ASR counts pre-roll and resumed audio towards the next Haas wind
   user.push(tone);
   t.mock.timers.tick(120);
   assert.deepEqual(stream.previews, [56, 90]);
-  t.mock.timers.tick(280);
+  t.mock.timers.tick(180);
   await setImmediate();
   assert.equal(incoming.length, 1);
   assert.deepEqual(stream.audio(), incoming[0][1]);
@@ -394,7 +394,7 @@ function mockRefreshableTimers(t: TestContext) {
 
 test('VOICE_SILENCE_MS applies to decoded silence, packet gaps and idle cleanup', async t => {
   const previous = process.env;
-  process.env = { ...previous, VOICE_SILENCE_MS: '300' };
+  process.env = { ...previous, VOICE_SILENCE_MS: '400' };
   t.after(() => { process.env = previous; });
   mockRefreshableTimers(t);
   mockDecodedFrames(t);
@@ -407,14 +407,14 @@ test('VOICE_SILENCE_MS applies to decoded silence, packet gaps and idle cleanup'
     gap.push(tone);
   }
   // Decode 20 ms frames without advancing the clock to isolate the sample count.
-  for (let n = 0; n < 14; n++) packets.push(silence);
+  for (let n = 0; n < 19; n++) packets.push(silence);
   assert.equal(incoming.length, 0);
   packets.push(silence);
   assert.deepEqual(incoming.map(([id]) => id), ['speaker']);
 
   t.mock.timers.tick(20);
   gap.push(silence);
-  t.mock.timers.tick(279);
+  t.mock.timers.tick(379);
   assert.equal(incoming.length, 1);
   assert.equal(packets.destroyed, false);
   t.mock.timers.tick(1);
@@ -426,7 +426,7 @@ test('VOICE_SILENCE_MS applies to decoded silence, packet gaps and idle cleanup'
   assert.equal(incoming.length, 2);
 });
 
-test('trailing silence counts towards the 400 ms deadline even when packets stop', async t => {
+test('trailing silence counts towards the default 300 ms deadline even when packets stop', async t => {
   mockRefreshableTimers(t);
   mockDecodedFrames(t);
   const stream = recognition(t);
@@ -441,13 +441,13 @@ test('trailing silence counts towards the 400 ms deadline even when packets stop
   }
   t.mock.timers.tick(20);
   assert.deepEqual(stream.previews, [15]);
-  t.mock.timers.tick(279);
+  t.mock.timers.tick(179);
   assert.equal(incoming.length, 0);
   t.mock.timers.tick(1);
   assert.equal(incoming.length, 1);
   assert.equal(incoming[0][2], stream);
   assert.deepEqual(incoming[0][1], stream.audio());
-  // The subscription expires 400 ms after the last packet, independently of the turn.
+  // The subscription expires 300 ms after the last packet, independently of the turn.
   assert.equal(user.destroyed, false);
   t.mock.timers.tick(100);
   await setImmediate();
@@ -466,18 +466,18 @@ test('resuming after a short pause restarts the silence deadline without streami
   for (let n = 0; n < 5; n++) user.push(tone);
   t.mock.timers.tick(20);
   user.push(silence);
-  t.mock.timers.tick(379);
+  t.mock.timers.tick(279);
   user.push(tone);
   t.mock.timers.tick(20);
   user.push(silence);
-  t.mock.timers.tick(379);
+  t.mock.timers.tick(279);
   assert.equal(incoming.length, 0);
   t.mock.timers.tick(1);
   assert.equal(incoming.length, 1);
   assert.equal(incoming[0][1].length, 8 * 640);
 });
 
-test('voice segments after 400 ms of decoded silence and keeps shorter pauses in the same turn', async t => {
+test('voice segments after 300 ms of decoded silence and keeps shorter pauses in the same turn', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   mockDecodedFrames(t);
   const stream = recognition(t), open = t.mock.fn(() => stream);
@@ -490,20 +490,20 @@ test('voice segments after 400 ms of decoded silence and keeps shorter pauses in
   assert.deepEqual(stream.previews, []);
   user.push(silence);
   assert.deepEqual(stream.previews, [16]);
-  for (let n = 0; n < 13; n++) user.push(silence);
+  for (let n = 0; n < 8; n++) user.push(silence);
   user.push(tone);
-  assert.equal(stream.audio().length, 30 * 640);
-  for (let n = 0; n < 19; n++) user.push(silence);
+  assert.equal(stream.audio().length, 25 * 640);
+  for (let n = 0; n < 14; n++) user.push(silence);
   assert.equal(incoming.length, 0);
   user.push(silence);
   assert.equal(incoming.length, 1);
-  assert.equal(incoming[0][1].length, 50 * 320 * 2);
+  assert.equal(incoming[0][1].length, 40 * 320 * 2);
   assert.equal(open.mock.callCount(), 1);
-  assert.deepEqual(stream.previews, [16, 36]);
+  assert.deepEqual(stream.previews, [16, 31]);
   // The resumed turn includes the intervening silence exactly once, up to the new preview.
-  assert.deepEqual(stream.audio(), incoming[0][1].subarray(0, 36 * 640));
+  assert.deepEqual(stream.audio(), incoming[0][1].subarray(0, 31 * 640));
   assert.equal(incoming[0][2], stream);
-  t.mock.timers.tick(400);
+  t.mock.timers.tick(300);
   assert.equal(incoming.length, 1);
 });
 
@@ -526,7 +526,7 @@ test('revocation and disconnection cancel pending recognition without submitting
   assert.equal(other.cancel.mock.callCount(), 0);
   connection.state = initial;
   await setImmediate();
-  t.mock.timers.tick(400);
+  t.mock.timers.tick(300);
   assert.equal(other.cancel.mock.callCount(), 1);
   assert.equal(incoming.length, 0);
 });
@@ -566,7 +566,7 @@ test('voice preserves quiet input below the old gate and distinguishes silent st
     }
   } finally { encoder.delete(); }
   await setImmediate();
-  t.mock.timers.tick(400);
+  t.mock.timers.tick(300);
   await setImmediate();
   assert.deepEqual(incoming.map(([id]) => id), ['speaker']);
   assert.ok(incoming[0][1].length <= 600 * 32);
@@ -594,7 +594,7 @@ test('voice preserves a stereo microphone with inverted channels that cancel in 
     }
   } finally { encoder.delete(); original.delete(); }
   await setImmediate();
-  t.mock.timers.tick(400);
+  t.mock.timers.tick(300);
   await setImmediate();
   assert.ok(Math.sqrt(energy / (20 * 320)) < 8);
   assert.ok(input.mock.calls.some(({ arguments: [, state] }) => state === 'singleChannel'));
@@ -625,7 +625,7 @@ test('voice distinguishes lost media followed by silence from silence transmitte
     for (let i = 0; i < 10; i++) quiet.push(encoder.encode(Buffer.alloc(1920), 960));
   } finally { encoder.delete(); }
   await setImmediate();
-  t.mock.timers.tick(400);
+  t.mock.timers.tick(300);
   await setImmediate();
   assert.equal(incoming.length, 0);
   assert.ok(input.mock.calls.some(({ arguments: [id, state] }) => id === 'speaker' && state === 'unreadable'));

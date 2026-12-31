@@ -87,9 +87,9 @@ test('voice startup passes the silence setting to both modes and registers recor
     return result.stdout;
   }
   assert.equal(start({}), '');
-  const voice = { VOICE_ENABLED: '1', VOICE_SILENCE_MS: '300' };
-  assert.equal(start({ VOICE_ENABLED: '0', VOICE_SILENCE_MS: '300' }), '');
-  assert.equal(start({ ...voice, VOICE_API_BASE_URL: 'https://voice.invalid/v1' }), '300\n');
+  const voice = { VOICE_ENABLED: '1', VOICE_SILENCE_MS: '400' };
+  assert.equal(start({ ...voice, VOICE_ENABLED: '0' }), '');
+  assert.equal(start({ ...voice, VOICE_API_BASE_URL: 'https://voice.invalid/v1' }), '400\n');
   assert.ok(!fs.existsSync(path.join(model, 'references')));
-  assert.match(start(voice), /^300\n春の声 GGUFtest$/m);
+  assert.match(start(voice), /^400\n春の声 GGUFtest$/m);
 });

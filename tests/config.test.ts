@@ -62,9 +62,9 @@ test('unsupported settings cannot be silently dropped', () => {
   }
 });
 
-test('voice silence defaults to 400 ms and accepts whole milliseconds in the supported range', () => {
-  assert.equal(voiceSilenceMs(validatePolicy({})), 400);
-  for (const ms of [100, 300, 5000]) {
+test('voice silence defaults to 300 ms and accepts whole milliseconds in the supported range', () => {
+  assert.equal(voiceSilenceMs(validatePolicy({})), 300);
+  for (const ms of [100, 300, 400, 5000]) {
     assert.equal(voiceSilenceMs(validatePolicy({ VOICE_SILENCE_MS: String(ms) })), ms);
   }
   for (const value of ['', '0', '-1', '99', '5001', '300.5', '300ms', '3e2']) {
