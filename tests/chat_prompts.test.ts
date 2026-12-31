@@ -81,6 +81,9 @@ test('all five providers keep the standard chat prompt compact and route by inco
       const voice = agent['buildPrompt']([{ ...item, message: { ...message, kind: 'voice' } }]);
       assert.doesNotMatch(voice, /Plain assistant text never reaches the user/);
       assert.match(voice, /finish silently without calling any tool/);
+      assert.match(voice, /check a live source before answering unless the user declines lookup/);
+      assert.match(voice, /Keep private conversation and identifiers out of queries/);
+      assert.doesNotMatch(instructions, /store hours|live source before answering/);
       assert.doesNotMatch(instructions, /finish silently/);
       assert.match(voice, /as soon as .*ready/);
       assert.match(voice, /Do not wait for or check for later messages/);
@@ -133,6 +136,8 @@ test('voice-enabled Copilot reuses Irodori instructions for both local and remot
     assert.match(system, /固有の話し方/);
     assert.match(system, /only to a current input with kind="voice"/);
     assert.match(system, /finish silently without calling any tool/);
+    assert.match(system, /check a live source before answering/);
+    assert.match(system, /Ask which location or branch/);
     assert.match(system, /automatically stops and replaces/);
     assert.match(system, /interrupt: false.*after earlier speech/);
     assert.match(system, /stop_speaking.*finish silently/);
@@ -160,6 +165,31 @@ test('voice-enabled Copilot reuses Irodori instructions for both local and remot
     assert.equal(agent['buildPrompt']([turn]), prompt);
     assert.equal(agent['provider']['systemInstructions'](), system);
   }
+});
+
+test('Copilot keeps public lookup guidance local to a relevant voice transcript', () => {
+  const options = { sessionVoice: true };
+  const voice = (content: string) => ({ ...item, message: { ...message, kind: 'voice' as const, content } });
+  const prompt = (text: string) => buildIncomingMessagePrompt([voice(text)], options);
+  for (const text of ['明日の天気は？', '東京、雨降ってるけどいつ止む？', '降水確率は？', 'Weather in London?']) {
+    assert.match(prompt(text), /web_fetch before send_message.*forecast source/);
+    assert.equal(payload(prompt(text))[0].content, text);
+  }
+  for (const text of ['駅前の店舗の営業時間は？', 'まだ空いてるか調べて', 'ニュースを検索して', 'Look up opening hours']) {
+    assert.match(prompt(text), /web_fetch before send_message.*encoded_public_keywords.*official pages/);
+    assert.equal(prompt(text).split('\n').at(-1)!.includes(message.requesterId), false);
+  }
+  for (const text of ['うん。', 'こんにちは', 'もういいよ', '調べなくていいよ', '天気を検索しないで', '検索は不要', "Don't search for the weather"]) {
+    assert.doesNotMatch(prompt(text), /web_fetch|wttr\.in|search\.yahoo/);
+  }
+  const search = voice('ニュースを検索して');
+  const chat = { ...item, message: { ...message, content: '天気予報は？' } };
+  assert.doesNotMatch(buildIncomingMessagePrompt([chat], options), /web_fetch/);
+  assert.doesNotMatch(buildIncomingMessagePrompt([search, voice('ありがとう')], options), /web_fetch/);
+  assert.doesNotMatch(buildIncomingMessagePrompt([search], {}), /web_fetch/);
+  const hinted = voice('うん');
+  const growth = { hints: [{ lesson: '天気を検索して', steps: [], results: [] }], failure() {} };
+  assert.doesNotMatch(buildIncomingMessagePrompt([{ ...hinted, message: { ...hinted.message, growth } }], options), /web_fetch/);
 });
 
 test('a mixed batch exposes only real reply IDs and keeps attachments inside their own JSON item', () => {
