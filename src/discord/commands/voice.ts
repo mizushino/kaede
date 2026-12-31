@@ -100,7 +100,7 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
   } else {
     const [, result] = await Promise.all([
       i.deferReply({ flags: MessageFlags.Ephemeral }),
-      voice.join(channel, id, sharingNotice(ctx.sessionScope(i)), ctx.learning),
+      voice.join(channel, id),
     ]);
     await i.editReply(result);
   }

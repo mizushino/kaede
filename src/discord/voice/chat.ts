@@ -75,6 +75,7 @@ function voiceList(names: readonly string[]) {
   return list || 'なし';
 }
 
+const joined = '🎙️ **通話に参加しました**';
 const listening = '**この通話では音声認識が有効です。** 途中参加者も含め、Bot と以前の停止設定が残っている人を除く全員が対象です。'
   + '\n自分の声を送信したくない場合はマイクをミュートするか、通話から退出してください。認識状態は `/voice status` で確認できます。'
   + '\n管理者は `/voice leave` でこのサーバーの通話から Bot を退出させられます。'
@@ -240,16 +241,10 @@ export class VoiceChat {
     }
   }
 
-  async join(channel: VoiceChannel, userId: string, sharingNotice = '履歴の共有範囲は `/scope` で確認できます。', learning = false) {
+  async join(channel: VoiceChannel, userId: string) {
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
     const guildId = channel.guild.id;
-    const notice = (title: string) => [
-      `🎙️ **${title}**`,
-      '参加者の声を文字にして AI に送ります。返事は音声のみ' + (this.speech.remoteVoice ? '（外部の音声合成 API）。' : 'です。'),
-      '-# ' + sharingNotice + (learning ? 'GROWTH は会話を保存して学習に使います。' : ''),
-      '-# ミュートで送信停止。管理者は `/voice leave` で Bot を退出させられます。',
-    ].join('\n');
     const settingsError = '音声認識の停止設定を確認・更新できません。管理者は voice-opt-outs.json と保存先の権限を確認してください。';
     const existing = this.rooms.get(guildId);
     const speaker = newSpeaker();
@@ -262,7 +257,7 @@ export class VoiceChat {
       existing.transport!.resumeListening();
       existing.idle.refresh();
       if (added) void this.prepareSession(channel, userId, speaker.controller.signal);
-      return notice(added ? '音声認識を再開しました' : '通話に参加中です');
+      return joined;
     }
     if (!channel.joinable || !channel.speakable) return 'チャンネルの空きと、Bot の閲覧・接続・発言権限を確認してください。';
     // A corrupt preference file must not silently opt everyone back in.
@@ -327,7 +322,7 @@ export class VoiceChat {
     void this.prepareSession(channel, userId, signal);
     const muted = channel.guild.voiceStates.cache.get(userId)?.mute;
     if (muted) logger.log('[Voice] 参加者のマイクがミュートされています。');
-    return [notice('通話に参加しました'), room.problem, muted && 'マイクがミュートされています。'].filter(Boolean).join('\n');
+    return joined;
   }
 
   status(channel: VoiceChannel, userId: string) {

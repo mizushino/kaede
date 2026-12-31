@@ -22,6 +22,8 @@ import { askDiscordQuestion } from '../src/discord/questions.js';
 
 type Warmup = NonNullable<ConstructorParameters<typeof VoiceChat>[4]>;
 
+const joined = '🎙️ **通話に参加しました**';
+
 function fixture(t: TestContext, warmup?: Warmup) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-chat-'));
   fs.writeFileSync(path.join(workspace, 'config.json'), '{"language":"ja","replyStyle":"natural"}');
@@ -148,7 +150,7 @@ test('voice is optional, guild-only, checks permissions and listens to the human
   assert.match(await f.command('join', '99'), /先に/);
   assert.match(await f.voice.join({ ...f.channel, speakable: false } as VoiceChannel, '1'), /権限/);
   assert.equal(f.connect.mock.callCount(), 0);
-  assert.match(await f.command('join'), /AI.*返事は音声のみ/);
+  assert.equal(await f.command('join'), joined);
   assert.equal(f.hooks.allowed('1'), true);
   assert.equal(f.hooks.allowed('2'), true);
   assert.equal(f.hooks.allowed('3'), true);
@@ -188,26 +190,18 @@ test('voice waits for the connection and enrolls whoever is present when it beco
   f.move('3', null);
   f.move('4');
   ready.resolve();
-  assert.match(await joining, /返事は音声のみ/);
+  assert.equal(await joining, joined);
   assert.deepEqual([...f.hooks.participants()].sort(), ['1', '2', '4']);
   assert.equal(start.mock.callCount(), 0);
   assert.equal(f.conversation.mock.callCount(), 0);
   assert.equal(f.send.mock.callCount(), 0);
 });
 
-test('voice join discloses recognition privately and needs no permission to post in the call chat', async t => {
+test('voice join confirms privately without posting in the call chat', async t => {
   const f = fixture(t);
   f.ctx.learning = true;
   f.send.mock.mockImplementation(async () => { throw new Error('Missing permissions'); });
-  const content = await f.command('join');
-  assert.match(content, /^🎙️ \*\*通話に参加しました\*\*\n/);
-  assert.equal(content.split('\n').length, 4);
-  assert.match(content, /AI/);
-  assert.match(content, /文字/);
-  assert.match(content, /管理者.*\/voice leave.*Bot.*退出/);
-  assert.match(content, /ミュート/);
-  assert.match(content, /このサーバーのほかのチャンネル/);
-  assert.match(content, /GROWTH/);
+  assert.equal(await f.command('join'), joined);
   assert.equal(f.hooks.allowed('2'), true);
   f.talk('こんにちは', '2');
   await setImmediate();
@@ -215,14 +209,12 @@ test('voice join discloses recognition privately and needs no permission to post
   assert.equal(f.send.mock.callCount(), 0);
 });
 
-test('join only mentions enabled services and shows a muted mic separately', async t => {
+test('a muted mic is reported in status without extending the join confirmation', async t => {
   const f = fixture(t);
-  f.ctx.learning = false;
   f.move('1', f.channel, { mute: true });
-  const message = await f.command('join');
-  assert.doesNotMatch(message, /GROWTH|外部の音声合成 API/);
-  assert.match(message, /\nマイクがミュートされています。$/);
-  assert.match(await f.command('join', '2'), /通話に参加中です/);
+  assert.equal(await f.command('join'), joined);
+  assert.match(await f.command('status'), /ミュート/);
+  assert.equal(await f.command('join', '2'), joined);
   assert.equal(f.send.mock.callCount(), 0);
 });
 
@@ -334,7 +326,7 @@ test('a legacy opt-out survives mute changes, re-entry and a restart until that 
   f.talk('認識オフ', '2');
   await setImmediate();
   assert.equal(f.conversation.mock.callCount(), 0);
-  assert.match(await f.command('join', '2'), /音声認識を再開しました/);
+  assert.equal(await f.command('join', '2'), joined);
   assert.equal(f.hooks.allowed('2'), true);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
   f.talk('再開', '2');
@@ -464,7 +456,7 @@ test('local Irodori sends tagged speech without remote notices or changes to sto
   const synthesis = t.mock.method(f.speech, 'synthesize');
   assert.match(await f.command('status'), /GPU・CPU 自動選択/);
   Object.assign(f.speech, { localDevice: 'GPU' });
-  assert.doesNotMatch(await f.command('join'), /外部の音声合成 API/);
+  assert.equal(await f.command('join'), joined);
   assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 \/ GPU）/);
   Object.assign(f.speech, { localDevice: 'CPU' });
   assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 \/ CPU）/);
@@ -517,7 +509,7 @@ test('local references are selected per guild, separately from API presets, and 
   f.restart();
   assert.match(await f.command('status'), /CPU.*あおい.*100%/);
   assert.match(await f.command('status', '1', other), /CPU.*custom.*100%/);
-  assert.doesNotMatch(await f.command('join'), /外部の音声合成 API/);
+  assert.equal(await f.command('join'), joined);
   for (const voice of ['あおい', 'voice2', 'custom']) {
     if (voice !== 'あおい') assert.match(await f.setVoice(voice), /設定しました/);
     f.talk(voice);
@@ -570,11 +562,11 @@ test('a removed reference falls back to custom until the voice returns or the ad
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
 });
 
-test('remote synthesis is disclosed in private join responses and in notices for later arrivals', async t => {
+test('remote synthesis is disclosed to later arrivals and keeps the same private join confirmation', async t => {
   const f = fixture(t);
   Object.assign(f.speech, { remoteVoice: 'custom' });
-  assert.match(await f.command('join'), /外部の音声合成 API/);
-  assert.match(await f.command('join', '2'), /外部の音声合成 API/);
+  assert.equal(await f.command('join'), joined);
+  assert.equal(await f.command('join', '2'), joined);
   assert.equal(f.send.mock.callCount(), 0);
   f.move('4');
   await setImmediate();
@@ -618,15 +610,15 @@ test('joining and rejoining are silent and the first utterance gets a reply imme
   assert.deepEqual(f.played, ['返事最初。']);
 });
 
-test('joining a call explains where voice history is shared', async t => {
+test('voice status shows the sharing scope while join stays the same', async t => {
   const f = fixture(t);
   f.ctx.sessionScope = () => 'global';
-  assert.match(await f.command('join'), /global.*別のサーバー/);
+  assert.equal(await f.command('join'), joined);
   assert.match(await f.command('status'), /global.*別のサーバー/);
   f.ctx.sessionScope = () => 'server';
-  assert.match(await f.command('join'), /このサーバーのほかのチャンネル/);
+  assert.match(await f.command('status'), /このサーバーのほかのチャンネル/);
   f.ctx.sessionScope = () => 'channel';
-  assert.match(await f.command('join'), /ボイスチャンネル内のチャット/);
+  assert.match(await f.command('status'), /ボイスチャンネル内のチャット/);
 });
 
 test('voice warms the actual channel only on call start and explicit re-enrollment', async t => {
@@ -676,7 +668,7 @@ test('voice warmup errors stay private and do not interrupt joining or speaking'
   });
   seedLegacyOptOut(f, '2');
   for (const user of ['1', '2']) {
-    assert.match(await f.command('join', user), /返事は音声のみ/);
+    assert.equal(await f.command('join', user), joined);
     assert.doesNotMatch(await f.command('status', user), /失敗|private/);
     f.talk('テスト', user);
     await setImmediate();
