@@ -123,7 +123,7 @@ export async function saveWizard(io: ConsoleIO, root: string, name?: string) {
       io.print('⚠️ 自己改修の対象を確認できません。npm run doctor -- ' + p.id + ' で Git 履歴を確認してください。');
     }
   }
-  io.print('起動するには AGENT=' + p.id + ' npm start');
+  io.print('起動するには npm run start -- ' + p.id);
   if (policy.GROWTH_REPOSITORY) io.print('接続先と全履歴を確認し、管理者が growth connect で接続してください。');
 }
 

@@ -68,7 +68,7 @@ npm run setup
 ```sh
 npm run login -- sakura  # CLI 認証の場合のみ
 npm run doctor -- sakura
-AGENT=sakura npm start
+npm run start -- sakura
 ```
 
 [専用ホームでのログイン](#linux-での-cli-ログイン)はボットごとに行います。`doctor` はオフラインで設定と実行環境を確認します。起動後は Discord で `/stats` を実行し、ボットにメンションを付けて話しかけてください。
@@ -940,7 +940,9 @@ Discord が操作を受け付けると、呼び出し元に `{ success: true }` 
 
 ### ボットの切り替え
 
-`AGENT` に `npm run list` で確認したボット名を指定します。`AGENT=sakura` では `.kaede/sakura/policy.json` と `.kaede/sakura/.env` を読み込み、`workspace/sakura/` を使用します。シェルや別のボットの認証情報は引き継ぎません。
+`npm run list` でボット名を確認し、`npm run start -- sakura` のように指定します。引数を省略すると環境変数 `AGENT` の値を使います。どちらも未指定の場合は起動方法を表示して終了します。
+
+`sakura` を起動すると、`.kaede/sakura/policy.json` と `.kaede/sakura/.env` を読み込み、`workspace/sakura/` を使用します。シェルや別のボットの認証情報は引き継ぎません。
 
 ```sh
 AGENT=sakura npm start

@@ -143,10 +143,10 @@ Codex、Claude、Copilot では `cli` と `key` を選べます。Copilot は独
 ```sh
 npm run login -- sakura  # CLI 認証の場合のみ
 npm run doctor -- sakura
-AGENT=sakura npm start
+npm run start -- sakura
 ```
 
-`AGENT` は起動する Bot を選びます。PM2 を使う場合はアプリごとに `env.AGENT` を設定します。
+Bot 名を引数で指定しない場合は `AGENT=sakura npm start` でも起動できます。PM2 を使う場合はアプリごとに `env.AGENT` を設定します。
 
 ### 設定を変更する
 

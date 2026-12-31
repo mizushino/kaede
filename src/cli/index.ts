@@ -9,6 +9,7 @@ const help = [
   'npm run list',
   'npm run login [-- Bot名]',
   'npm run doctor [-- Bot名]',
+  'npm run start -- Bot名',
   'npm run backup -- Bot名',
   'npm run restore -- Bot名 [バックアップID]',
 ].join('\n');

@@ -86,6 +86,7 @@ test('first setup skips the menu, creates a bot without echoing secrets and work
   ].join('\n')));
   assert.doesNotMatch(output, /\n{3,}/);
   assert.match(output, /設定を保存しました/);
+  assert.match(output, /npm run start -- sakura/);
   assert.match(output, /Git ローカルに作成/);
   assert.match(output, /成長機能の利用レベル/);
   assert.doesNotMatch(output, /GROWTH/);
@@ -185,6 +186,7 @@ test('setup is the only bot configuration command and defaults to cancelling an 
   const before = fs.readdirSync(root);
   const help = cli(['setup', '--help']);
   assert.match(help, /npm run setup \[-- Bot名\]/);
+  assert.match(help, /npm run start -- Bot名/);
   assert.doesNotMatch(help, /npm run init/);
   assert.match(cli(['init', p.id], [], 1), /npm run setup/);
   assert.match(cli(['list']), /npm run setup/);
