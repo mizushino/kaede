@@ -97,4 +97,6 @@ class ASR:
             snapshot.push(padding)
             cached = snapshot.flush()
         self._streams[key] = session, size, audible, cached
+        if preview:
+            return cached.strip() if audible else ""
         return None

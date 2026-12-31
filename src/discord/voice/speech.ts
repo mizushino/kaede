@@ -149,39 +149,47 @@ export class LocalASR extends SpeechWorker {
   startRecognition(signal: AbortSignal): Recognition | undefined {
     const worker = this.worker;
     if (!worker || !this.streaming || signal.aborted) return;
-    let closed = false, pending = 0;
+    let closed = false, finishing = false, pending = 0;
+    let latestPreview: Promise<string> | undefined;
     const id = String(++this.nextId);
     const current = () => this.worker === worker;
     const stream = { id, valid: () => !closed && current() };
-    const cancel = () => {
+    const close = (discard: boolean) => {
       if (closed) return;
       closed = true;
+      latestPreview = undefined;
       signal.removeEventListener('abort', cancel);
       // Discard only this speaker's state. Never launch a worker for cleanup.
-      if (current()) void this.request('asr_cancel', new AbortController().signal, undefined,
+      if (discard && current()) void this.request('asr_cancel', new AbortController().signal, undefined,
         { id, valid: current }).catch(() => {});
     };
+    const cancel = () => close(true);
     signal.addEventListener('abort', cancel, { once: true });
     return {
       push: (pcm, preview = false) => {
-        if (closed) return;
+        if (closed || finishing) return;
         // Shed speculative work rather than letting slow inference block all callers.
         if (++pending > 8) return cancel();
-        void this.request(preview ? 'asr_preview' : 'asr_push', signal, pcm.toString('base64'), stream)
-          .then(result => { if (result !== 'ok') cancel(); }, cancel)
+        const request = this.request(preview ? 'asr_preview' : 'asr_push', signal, pcm.toString('base64'), stream);
+        // Replace the promise on push so a late preview cannot overwrite resumed speech.
+        latestPreview = preview ? request : undefined;
+        void request.then(result => { if (!preview && result !== 'ok') cancel(); }, cancel)
           .finally(() => { pending--; });
       },
       finish: async () => {
-        if (closed) return;
+        if (closed || finishing) return;
+        finishing = true;
+        const preview = latestPreview;
         try {
-          const text = await this.request('asr_finish', signal, '', stream);
-          if (!closed) return text;
+          // A preview already includes the end padding. Don't queue its result
+          // behind another speaker's inference. Only cleanup needs the worker.
+          const text = await (preview ?? this.request('asr_finish', signal, '', stream));
+          if (!closed && current()) return text;
         } catch {
           // The caller still has all the PCM for one offline attempt.
           cancel();
         } finally {
-          signal.removeEventListener('abort', cancel);
-          closed = true;
+          close(!!preview);
         }
       },
       cancel,

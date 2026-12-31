@@ -75,23 +75,29 @@ class PreviewSession:
 # A confirmed pause reuses the preview. Both a push and a final packet
 # after a preview must continue the unflushed original stream.
 model.make_stream_session.side_effect = lambda **kwargs: PreviewSession()
-assert call("asr_push") == call("asr_preview", pcm=b"") == "ok"
+assert call("asr_push") == "ok"
+assert call("asr_preview", pcm=b"") == "1"
 np.zeros.assert_called_with(4480, dtype=np.float32)
-assert call("asr_preview", pcm=b"") == "ok"
+assert call("asr_preview", pcm=b"") == "1"
 assert call("asr_finish", pcm=b"") == "1"
 assert flushed == [1]
-assert call("asr_preview") == call("asr_push") == "ok"
+assert call("asr_preview") == "1"
+assert call("asr_push") == "ok"
 assert call("asr_finish", pcm=b"") == "2"
-assert call("asr_push") == call("asr_preview") == "ok"
+assert call("asr_push") == "ok"
+assert call("asr_preview") == "2"
 assert call("asr_finish") == "3"
 assert flushed == [1, 1, 2, 2, 3]
-assert call("asr_preview") == call("asr_cancel") == "ok"
+assert call("asr_preview", pcm=bytes(32)) == ""
+assert call("asr_preview") == "2"
+assert call("asr_cancel") == "ok"
 assert not asr._streams
 
 # Cancellation, malformed audio, and decoder errors must free the slot.
 model.make_stream_session.side_effect = None
 session = model.make_stream_session.return_value
 session.per_frame = 1280
+session.right_samples = 8 * session.per_frame
 session.ready.return_value = False
 assert call("asr_push") == call("asr_cancel") == call("asr_cancel") == "ok"
 session.flush.assert_not_called()
@@ -107,11 +113,15 @@ with raises(ValueError):
     call("asr_finish", pcm=bytes(MAX_PCM_BYTES))
 assert not asr._streams
 session.flush.side_effect = RuntimeError()
-call("asr_push")
-with raises(RuntimeError):
-    call("asr_finish", pcm=b"")
-assert not asr._streams
+for op in ("asr_finish", "asr_preview"):
+    call("asr_push")
+    with raises(RuntimeError):
+        call(op, pcm=b"")
+    assert not asr._streams
 session.flush.side_effect = None
+session.flush.return_value = " あ" + "い" * 1000
+assert call("asr_preview") == "あ" + "い" * 999
+assert call("asr_cancel") == "ok"
 session.flush.return_value = "word"
 assert call("asr_finish", pcm=bytes(32)) == ""
 for index in range(MAX_STREAMS):

@@ -8,12 +8,13 @@ function fixture(t: TestContext, streaming = true) {
   const launch = t.mock.fn(() => spawn(process.execPath, ['-e', `
     const lines = require('node:readline').createInterface({ input: process.stdin });
     const streams = new Map();
+    let cancelled = 0;
     lines.on('line', line => {
       const { op, data, id } = JSON.parse(line);
       if (op === 'ready') return console.log('"ready"');
       if (op === 'asr_stream_ready') return console.log(${streaming} ? '"ready"' : '"unavailable"');
       if (op === 'asr_cancel') {
-        streams.delete(id);
+        if (streams.delete(id)) cancelled++;
         return console.log('"ok"');
       }
       if (op === 'asr_finish') {
@@ -25,10 +26,11 @@ function fixture(t: TestContext, streaming = true) {
         const text = Buffer.from(data, 'base64').toString();
         if (text === 'fail') return console.log('null');
         streams.set(id, (streams.get(id) ?? '') + text);
-        return console.log('"ok"');
+        return console.log(JSON.stringify(op === 'asr_preview' ? streams.get(id).trim().slice(0, 1000) : 'ok'));
       }
       if (op === 'asr') {
         const text = Buffer.from(data, 'base64').toString();
+        if (text === 'cancelled') return console.log(JSON.stringify(String(cancelled)));
         if (text === 'crash') process.exit(1);
         if (text === 'wait') return;
         if (text === 'fail') return console.log('null');
@@ -61,6 +63,76 @@ test('streamed speakers stay isolated through resumed speech, a failed push and 
   assert.equal(await left.finish(), undefined);
   assert.equal(await active.finish(), '途中から');
   assert.equal(launch.mock.callCount(), 1);
+});
+
+test('finished and pending previews bypass later work for another speaker', async t => {
+  const { speech, signal } = fixture(t);
+  await speech.ready(signal);
+  const ready = speech.startRecognition(signal)!;
+  ready.push(Buffer.from('先に完了'), true);
+  await speech.transcribe(Buffer.from('同期'), signal);
+  const pending = speech.startRecognition(signal)!;
+  pending.push(Buffer.from('計算中'), true);
+  // This request occupies the worker until aborted. A second round trip
+  // for either finish would leave it stuck behind the other speaker.
+  const controller = new AbortController();
+  const blocked = assert.rejects(speech.transcribe(Buffer.from('wait'), controller.signal), { name: 'AbortError' });
+  try {
+    assert.equal(await pending.finish(), '計算中');
+    assert.equal(await ready.finish(), '先に完了');
+  } finally {
+    controller.abort();
+    await blocked;
+  }
+});
+
+test('a confirmed preview can contain empty text and releases its worker state exactly once', async t => {
+  const { speech, signal } = fixture(t);
+  await speech.ready(signal);
+  for (const text of [' ', 'ok']) {
+    const stream = speech.startRecognition(signal)!;
+    stream.push(Buffer.from(text), true);
+    assert.equal(await stream.finish(), text.trim());
+    assert.equal(await stream.finish(), undefined);
+    stream.cancel();
+  }
+  assert.equal(await speech.transcribe(Buffer.from('cancelled'), signal), '2');
+});
+
+test('resumed speech invalidates a preview even when the previous result arrives late', async t => {
+  const { speech, signal } = fixture(t);
+  await speech.ready(signal);
+  for (const completed of [true, false]) {
+    const stream = speech.startRecognition(signal)!;
+    stream.push(Buffer.from('前半'), true);
+    if (completed) await speech.transcribe(Buffer.from('同期'), signal);
+    stream.push(Buffer.from('後半'));
+    assert.equal(await stream.finish(), '前半後半');
+  }
+});
+
+test('failed, cancelled and stale previews never release a transcript', async t => {
+  const { speech, signal, launch } = fixture(t);
+  await speech.ready(signal);
+  const failed = speech.startRecognition(signal)!;
+  failed.push(Buffer.from('fail'), true);
+  assert.equal(await failed.finish(), undefined);
+  const controller = new AbortController();
+  const left = speech.startRecognition(controller.signal)!;
+  left.push(Buffer.from('退出'), true);
+  const finishing = left.finish();
+  await Promise.resolve();
+  controller.abort();
+  assert.equal(await finishing, undefined);
+  const stale = speech.startRecognition(signal)!;
+  stale.push(Buffer.from('前の通話'), true);
+  await speech.transcribe(Buffer.from('同期'), signal);
+  assert.equal(launch.mock.callCount(), 1);
+  speech.close();
+  await speech.ready(signal);
+  assert.equal(await stale.finish(), undefined);
+  assert.equal(await speech.transcribe(Buffer.from('新しい通話'), signal), '新しい通話');
+  assert.equal(launch.mock.callCount(), 2);
 });
 
 test('missing streaming graph, backpressure and worker restart allow full-clip fallback', async t => {
