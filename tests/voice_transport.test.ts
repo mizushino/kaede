@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import { AudioPlayerStatus, getVoiceConnection, NetworkingStatusCode, VoiceConnectionStatus, type Networking } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
 import OpusScript from 'opusscript';
+import { logger } from '../src/core/logger.js';
 import type { Recognition } from '../src/discord/voice/speech.js';
 import { connectVoice } from '../src/discord/voice/transport.js';
 
@@ -577,12 +578,14 @@ test('voice distinguishes lost media followed by silence from silence transmitte
 });
 
 test('voice plays 48 kHz stereo Opus in 20 ms frames, pads the tail and rejects invalid output', async t => {
+  const log = t.mock.method(logger, 'log', () => {});
   const { voice, online, outgoing } = fixture(t);
   const normal = new AbortController();
   online();
   await voice.play(Buffer.concat([pcm, pcm, pcm.subarray(0, 128)]), normal.signal);
   const frames = outgoing.filter(packet => !packet.equals(silence));
   assert.equal(frames.length, 3);
+  assert.ok(!log.mock.calls.some(call => /無音挿入 [1-9]/.test(String(call.arguments[0]))));
   const decoder = new OpusScript(48_000, 2);
   try {
     const output = decoder.decode(frames[0]);
@@ -595,6 +598,7 @@ test('voice plays 48 kHz stereo Opus in 20 ms frames, pads the tail and rejects 
 test('voice sends a complete frame before synthesis ends and resumes across a long gap without padding chunks', {
   timeout: 5_000,
 }, async t => {
+  const log = t.mock.method(logger, 'log', () => {});
   const { voice, online, connection, outgoing } = fixture(t);
   online();
   assert.equal(connection.state.status, VoiceConnectionStatus.Ready);
@@ -629,6 +633,12 @@ test('voice sends a complete frame before synthesis ends and resumes across a lo
   await playing;
   assert.equal(started.mock.callCount(), 1);
   assert.equal(outgoing.filter(packet => !packet.equals(silence)).length, 3);
+  const resumed = outgoing.findIndex((packet, index) => index > 0 && !packet.equals(silence));
+  const ms = (resumed - 1) * 20;
+  const reports = log.mock.calls.map(call => String(call.arguments[0])).filter(line => line.includes('無音挿入'));
+  assert.equal(reports.length, 1);
+  assert.ok(reports[0].includes(`無音挿入 1 回、計 ${ms} ms、最長 ${ms} ms`));
+  assert.match(reports[0], /Opus 生成間隔は最大 \d+ ms。$/);
   assert.deepEqual(encode.mock.calls.map(call => call.arguments[0]), [
     pcm, pcm, Buffer.concat([pcm.subarray(0, 128), Buffer.alloc(pcm.length - 128)]),
   ]);

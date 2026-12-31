@@ -5,6 +5,7 @@ import {
 } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
 import OpusScript from 'opusscript';
+import { logger } from '../../core/logger.js';
 import { bufferedPlaybackFrames, MAX_PCM_BYTES } from './pcm.js';
 import type { Recognition } from './speech.js';
 
@@ -194,6 +195,8 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
 async function* packets(pcm: Output, hooks: Hooks, signal: AbortSignal, idle: NodeJS.Timeout, missedFrames: () => number) {
   const encoder = new OpusScript(48_000, 2);
   let previous: number | undefined;
+  let lastPacketAt: number | undefined, maxInterval = 0;
+  let gaps = 0, missing = 0, longest = 0;
   try {
     for await (const frame of bufferedPlaybackFrames(pcm, signal, () => missedFrames() > 0)) {
       signal.throwIfAborted();
@@ -210,10 +213,27 @@ async function* packets(pcm: Output, hooks: Hooks, signal: AbortSignal, idle: No
         }
       }
       previous = target;
-      yield encoder.encode(frame, 960);
+      const packet = encoder.encode(frame, 960);
+      const now = performance.now();
+      if (lastPacketAt !== undefined) {
+        maxInterval = Math.max(maxInterval, now - lastPacketAt);
+        // The player clears missedFrames on the next successful read. Sample
+        // just before resuming, excluding start-up and normal end padding.
+        const missed = missedFrames();
+        if (missed > 0) {
+          gaps++;
+          missing += missed;
+          longest = Math.max(longest, missed);
+        }
+      }
+      lastPacketAt = now;
+      yield packet;
     }
   } finally {
     encoder.delete();
+    if (gaps || maxInterval >= 60) {
+      logger.log(`[Voice] 再生中の無音挿入 ${gaps} 回、計 ${missing * 20} ms、最長 ${longest * 20} ms。Opus 生成間隔は最大 ${Math.round(maxInterval)} ms。`);
+    }
   }
 }
 
