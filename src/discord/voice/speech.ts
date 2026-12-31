@@ -14,6 +14,7 @@ export interface Recognition {
 
 export interface Speech {
   readonly remoteVoice?: ApiVoice;
+  readonly localDevice?: 'CPU' | 'GPU';
   forVoice?(voice: ApiVoice): Pick<Speech, 'synthesize'>;
   ready(signal: AbortSignal): Promise<void>;
   startRecognition?(signal: AbortSignal): Recognition | undefined;
@@ -39,6 +40,7 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
     : new IrodoriTTS(root);
   return {
     ...('remoteVoice' in tts && { remoteVoice: tts.remoteVoice, forVoice: tts.forVoice }),
+    get localDevice() { return tts instanceof IrodoriTTS ? tts.device : undefined; },
     async ready(signal) {
       await Promise.all([asr.ready(signal), tts.ready(signal)]);
     },

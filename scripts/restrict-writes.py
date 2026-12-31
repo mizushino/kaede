@@ -3,6 +3,7 @@ import ctypes as c
 import json
 import os
 import platform
+import stat
 import sys
 
 # Linux UAPI numbers on the supported architectures. ABI 3 covers truncate.
@@ -37,15 +38,70 @@ mask = c.c_uint64(writes | READ_FILE | READ_DIR | (EXECUTE if growth_test else 0
 ruleset = check(libc.syscall(CREATE_RULESET, c.byref(mask), c.sizeof(mask), 0))
 
 
-def allow(target, access):
+def allow(target, access, *, device=None):
     fd = os.open(target, os.O_PATH | os.O_NOFOLLOW)
     try:
         if os.path.realpath("/proc/self/fd/" + str(fd)) != target:
-            sys.exit("Refusing redirected filesystem rule")
+            raise PermissionError("Refusing redirected filesystem rule")
+        if device is not None:
+            info = os.fstat(fd)
+            if not stat.S_ISCHR(info.st_mode) or info.st_rdev != device:
+                raise PermissionError("Unexpected GPU device")
         rule = PathRule(access, fd)
         check(libc.syscall(ADD_RULE, ruleset, PATH_BENEATH, c.byref(rule), 0))
     finally:
         os.close(fd)
+
+
+def allow_voice_gpu():
+    """Allow Vulkan discovery and compute for the local voice runtime and TTS worker."""
+    import glob
+
+    def optional(target, access, device=None):
+        try:
+            allow(target, access, device=device)
+            return True
+        except OSError:
+            # A missing driver or unplugged device must not prevent CPU startup.
+            return False
+
+    # Enumerating /dev/dri does not grant access to display or control nodes.
+    optional("/etc/vulkan/icd.d", READ_FILE | READ_DIR)
+    optional("/sys/class/drm", READ_DIR)
+    optional("/dev/dri", READ_DIR)
+    for node in glob.iglob("/dev/dri/renderD*"):
+        number = node.removeprefix("/dev/dri/renderD")
+        minor = int(number) if number.isdecimal() else 0
+        if not 128 <= minor < (1 << 20) or number != str(minor):
+            continue
+        if not optional(node, READ_FILE | WRITE_FILE, os.makedev(226, minor)):
+            continue
+        # libdrm follows sysfs links from the render node to the GPU's PCI ID.
+        gpu = os.path.realpath(f"/sys/dev/char/226:{number}/device")
+        if gpu.startswith("/sys/devices/"):
+            optional(gpu + "/drm", READ_FILE | READ_DIR)
+            for field in ("uevent", "vendor", "device", "subsystem_vendor", "subsystem_device", "revision", "class"):
+                optional(gpu + "/" + field, READ_FILE)
+
+    # No /dev enumeration or modesetting access is needed for headless Vulkan.
+    if optional("/dev/nvidiactl", READ_FILE | WRITE_FILE, os.makedev(195, 255)):
+        for index in range(254):
+            optional(f"/dev/nvidia{index}", READ_FILE | WRITE_FILE, os.makedev(195, index))
+        optional("/proc/driver/nvidia/gpus", READ_FILE | READ_DIR)
+        optional("/proc/driver/nvidia/version", READ_FILE)
+        optional("/proc/driver/nvidia/params", READ_FILE)
+        # UVM has a dynamically assigned character-device major number.
+        if not os.path.exists("/dev/nvidia-uvm") or not optional("/proc/devices", READ_FILE):
+            return
+        try:
+            with open("/proc/devices", encoding="ascii") as devices:
+                for line in devices:
+                    fields = line.split()
+                    if len(fields) == 2 and fields[1] == "nvidia-uvm":
+                        optional("/dev/nvidia-uvm", READ_FILE | WRITE_FILE, os.makedev(int(fields[0]), 0))
+                        break
+        except (OSError, ValueError):
+            pass
 
 
 def limit_growth_test():
@@ -138,6 +194,8 @@ else:
         allow(root, writes | READ_FILE | READ_DIR)
     for device in ["/dev/null", "/dev/tty"]:
         allow(device, WRITE_FILE | READ_FILE)
+    if policy.get("voiceGpu") is True and platform.machine() == "x86_64":
+        allow_voice_gpu()
     for target in policy["read"]:
         allow(target, READ_FILE | (READ_DIR if os.path.isdir(target) else 0))
 for target in [os.path.realpath(p) for p in system if os.path.exists(p)]:

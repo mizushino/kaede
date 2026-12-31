@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { IrodoriTTS } from '../src/discord/voice/irodori_tts.js';
-import { createSpeech } from '../src/discord/voice/speech.js';
+import { createSpeech, LocalASR } from '../src/discord/voice/speech.js';
 
 const ready = { type: 'ready', protocol: 4, model: { name: 'irodori-tts-v5-pdd4', sample_rate: 48_000 } };
+const gpuReady = { ...ready, model: { name: 'Irodori-TTS-v5-Small-PDD-4step', sample_rate: 48_000, device: 'Vulkan0' } };
 
 // Run the real launchers and sandbox with tiny stand-ins for both models.
 test('without an API, Irodori runs offline alongside ASR and a TTS interrupt preserves active speakers',
@@ -52,6 +53,7 @@ for line in sys.stdin:
     assert.equal(speech.remoteVoice, undefined);
     assert.equal(speech.forVoice, undefined);
     await speech.ready(signal);
+    assert.equal(speech.localDevice, 'CPU');
     const stream = speech.startRecognition!(signal)!;
     const controller = new AbortController();
     const pending = speech.synthesize('wait', controller.signal);
@@ -65,7 +67,48 @@ for line in sys.stdin:
     assert.equal(fetch.mock.callCount(), 0);
   });
 
-function fixture(t: TestContext, greeting = ready) {
+test('a detected Vulkan worker uses the shared model, recognizes progress and returns long stereo chunks',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' }, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'irodori-gpu-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    for (const dir of ['voice', 'scripts', '.voice/irodori/vulkan']) {
+      fs.mkdirSync(path.join(root, dir), { recursive: true });
+    }
+    fs.copyFileSync('scripts/restrict-writes.py', path.join(root, 'scripts/restrict-writes.py'));
+    fs.writeFileSync(path.join(root, 'voice/description.txt'), '柔らかい声。');
+    fs.writeFileSync(path.join(root, '.voice/irodori/vulkan/speech'), `#!/usr/bin/python3 -IB
+import base64, json, os, sys
+assert sys.argv[1] == 'worker' and os.path.isabs(sys.argv[2])
+assert sys.argv[2].endswith('/irodori/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf')
+assert sys.argv[3:] == ['--codec-decoder', 'w768-48k', '--device', 'gpu']
+assert 'VOICE_API_KEY' not in os.environ and 'DISCORD_BOT_TOKEN' not in os.environ
+print('${JSON.stringify(gpuReady)}', flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    assert req['voice_caption'] == '柔らかい声。' and req['text'] == '[calm] こんにちは。'
+    key = req['id']
+    print(json.dumps(dict(type='progress', id=key, done=0.5)))
+    pcm = base64.b64encode(bytes([3, 0]) * 92160).decode()
+    print(json.dumps(dict(type='chunk', id=key, seq=0, pcm=pcm)))
+    print(json.dumps(dict(type='end', id=key, samples=92160, stop='complete')), flush=True)
+`, { mode: 0o700 });
+    const exists = fs.existsSync;
+    t.mock.method(fs, 'existsSync', (file: fs.PathLike) => file === '/dev/dri' || exists(file));
+    t.mock.method(LocalASR.prototype, 'ready', async () => {});
+    const speech = createSpeech({ VOICE_ENABLED: '1' }, root);
+    t.after(() => speech.close());
+    const signal = AbortSignal.timeout(10_000);
+    assert.equal(speech.localDevice, undefined);
+    await speech.ready(signal);
+    assert.equal(speech.localDevice, 'GPU');
+    const audio = await speech.synthesize('[calm] こんにちは。', signal);
+    assert.equal(audio.length, 92160 * 4);
+    assert.equal(audio.readInt16LE(2), 3);
+    speech.close();
+    assert.equal(speech.localDevice, undefined);
+  });
+
+function fixture(t: TestContext, greeting = ready, gpu?: () => ReturnType<typeof launchStandIn>) {
   const launch = t.mock.fn(() => spawn(process.execPath, ['-e', `
     console.log('${JSON.stringify(greeting)}');
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -80,10 +123,69 @@ function fixture(t: TestContext, greeting = ready) {
       send({ type: 'end', samples: text === 'short' ? 2 : 1, stop: text === 'cut' ? 'limit' : 'complete' });
     });
   `], { stdio: ['pipe', 'pipe', 'ignore'] }));
-  const tts = new IrodoriTTS(process.cwd(), launch);
+  const tts = new IrodoriTTS(process.cwd(), launch, gpu);
   t.after(() => tts.close());
   return { launch, tts, signal: AbortSignal.timeout(10_000) };
 }
+
+function launchStandIn(greeting: object) {
+  return spawn(process.execPath, ['-e', `
+    console.log('${JSON.stringify(greeting)}');
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, text } = JSON.parse(line);
+      if (text === 'wait') return console.log(JSON.stringify({ type: 'progress', id, done: 0.1 }));
+      console.log(JSON.stringify({ type: 'chunk', id, seq: 0, pcm: 'YwA=' }));
+      process.exit(1);
+    });
+  `], { stdio: ['pipe', 'pipe', 'ignore'] });
+}
+
+test('incompatible or unavailable Vulkan falls back once per session and rechecks after close', async t => {
+  const launchGpu = t.mock.fn(() => launchStandIn({ ...gpuReady, model: { ...gpuReady.model, device: 'CPU' } }));
+  const { tts, launch, signal } = fixture(t, ready, launchGpu);
+  await Promise.all([tts.ready(signal), tts.ready(signal)]);
+  assert.equal(tts.device, 'CPU');
+  assert.equal(launchGpu.mock.callCount(), 1);
+  assert.equal(launch.mock.callCount(), 1);
+  await assert.rejects(tts.synthesize('fail', signal));
+  await tts.ready(signal);
+  assert.equal(launchGpu.mock.callCount(), 1);
+  tts.close();
+  launchGpu.mock.mockImplementation(() => launchStandIn(gpuReady));
+  await tts.ready(signal);
+  assert.equal(tts.device, 'GPU');
+  assert.equal(launchGpu.mock.callCount(), 2);
+});
+
+test('a failed Vulkan synthesis discards partial samples and retries the same turn on CPU before queued turns', async t => {
+  const gpu = t.mock.fn(() => launchStandIn(gpuReady));
+  const { tts, launch, signal } = fixture(t, ready, gpu);
+  await tts.ready(signal);
+  assert.equal(tts.device, 'GPU');
+  const outputs = await Promise.all(['先', '次'].map(text => tts.synthesize(text, signal)));
+  assert.deepEqual(outputs.map(audio => [audio.length, audio.readInt16LE()]), [[4, 2], [4, 3]]);
+  assert.equal(tts.device, 'CPU');
+  assert.equal(gpu.mock.callCount(), 1);
+  assert.equal(launch.mock.callCount(), 1);
+});
+
+test('interrupting Vulkan or shutting down does not trigger a CPU retry', async t => {
+  const gpu = t.mock.fn(() => launchStandIn(gpuReady));
+  const { tts, launch, signal } = fixture(t, ready, gpu);
+  for (const close of [false, true]) {
+    await tts.ready(signal);
+    assert.equal(tts.device, 'GPU');
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    gpu.mock.calls.at(-1)!.result!.stdout.once('data', () => started.resolve());
+    const pending = tts.synthesize('wait', AbortSignal.any([signal, controller.signal]));
+    await started.promise;
+    if (close) tts.close();
+    else controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(launch.mock.callCount(), 0);
+  }
+});
 
 test('Irodori loads once, serializes concurrent callers, and restarts after close', async t => {
   const { tts, launch, signal } = fixture(t);

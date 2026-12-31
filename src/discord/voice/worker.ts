@@ -4,9 +4,9 @@ import { createInterface } from 'node:readline';
 
 // Drop the bot's environment and reapply Landlock with no writable roots.
 // execv replaces the guard, so cancellation kills the inference process itself.
-export function launchWorker(root: string, read: string[], command: string[]) {
+export function launchWorker(root: string, read: string[], command: string[], voiceGpu = false) {
   return spawn('/usr/bin/python3', [
-    '-I', '-S', path.resolve(root, 'scripts/restrict-writes.py'), JSON.stringify({ roots: [], read }),
+    '-I', '-S', path.resolve(root, 'scripts/restrict-writes.py'), JSON.stringify({ roots: [], read, voiceGpu }),
     ...command,
   ], {
     cwd: root, stdio: ['pipe', 'pipe', 'ignore'],
@@ -27,6 +27,8 @@ export class SpeechWorker {
   protected worker?: WorkerPipe & { close(): void };
 
   constructor(private readonly launch: () => ReturnType<typeof launchWorker>) {}
+
+  protected switchToFallback() { return false; }
 
   private open() {
     const child = this.launch();
@@ -59,7 +61,7 @@ export class SpeechWorker {
   protected run<T>(signal: AbortSignal, timeoutMs: number,
     exchange: (pipe: WorkerPipe, fresh: boolean) => Promise<T>, stream?: { valid(): boolean }) {
     const session = this.session.signal;
-    const next = this.tail.then(async () => {
+    const attempt = async () => {
       session.throwIfAborted();
       signal.throwIfAborted();
       // A restarted worker cannot recognize just the tail of a previous stream.
@@ -85,6 +87,16 @@ export class SpeechWorker {
         throw error;
       } finally {
         deadline.removeEventListener('abort', worker.close);
+      }
+    };
+    const next = this.tail.then(async () => {
+      try {
+        return await attempt();
+      } catch (error) {
+        // Keep the retry in this queue position. Interrupts and shutdown must
+        // never start a replacement process or change the selected device.
+        if (session.aborted || signal.aborted || !this.switchToFallback()) throw error;
+        return attempt();
       }
     });
     this.tail = next.then(() => {}, () => {});

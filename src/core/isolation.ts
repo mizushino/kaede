@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { providerRunner } from '../security/provider.js';
 import { runtimeConfig } from './config.js';
+import { hasVulkanWorker } from './voice_gpu.js';
 import { functionsPath, storageRoot } from './workspace_paths.js';
 
 const guardScript = fileURLToPath(new URL('../../scripts/restrict-writes.py', import.meta.url));
@@ -26,6 +27,7 @@ export function launchRestricted(entry: string, args: string[] = []): never {
     guardScript, providerRunner, 'templates/default', path.resolve(process.execPath, '../../lib/node_modules/npm')];
   if (env.AGENT_PROVIDER === 'antigravity') reads.push('.kaede/bin/agy');
   const voice = env.VOICE_ENABLED === '1' && /^runtime\.(ts|js)$/.test(path.basename(entry));
+  const voiceGpu = voice && !env.VOICE_API_BASE_URL && hasVulkanWorker(process.cwd());
   if (voice) reads.push('voice', '.voice');
   for (const key of ['COPILOT_CLI_PATH', 'CODEX_PATH', 'CLAUDE_COMMAND', 'ANTIGRAVITY_COMMAND', 'ACP_COMMAND']) {
     const binary = env[key];
@@ -53,7 +55,7 @@ export function launchRestricted(entry: string, args: string[] = []): never {
           ((name === 'VOICE_API_KEY' || name === 'VOICE_API_VOICE') && env.VOICE_API_BASE_URL))) ||
         (env.GROWTH_PUSH === '1' && name === 'GH_TOKEN')) scoped[name] = value;
   }
-  process.execve(python, [python, '-I', '-S', guardScript, JSON.stringify({ roots, read }), process.execPath, ...launch, ...args],
+  process.execve(python, [python, '-I', '-S', guardScript, JSON.stringify({ roots, read, voiceGpu }), process.execPath, ...launch, ...args],
     { ...scoped, KAEDE_RESTRICTED: '1', HOME: home, CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
       GH_CONFIG_DIR: path.join(home, '.config/gh'), TMPDIR: temp, TMP: temp, TEMP: temp });
   throw new Error('Could not apply workspace isolation');
