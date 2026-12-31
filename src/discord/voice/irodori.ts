@@ -32,6 +32,7 @@ export function irodoriTranscript(raw: string) {
 }
 
 const defaultTag = '[calm] ';
+const SHORT_SENTENCE = 5;
 
 // Work on the untagged code points. Keep repeated punctuation and closing
 // quotes with the sentence. A decimal point or a comma never starts a request.
@@ -92,8 +93,19 @@ function render({ text, marks }: ReturnType<typeof parseLine>, cut?: number) {
     return { input: (lead || initial) + body, scopes, index, lead };
   }
 
+  // A short acknowledgement can finish playing before the next synthesis
+  // arrives. Pair it with exactly one whole sentence if both fit with tags.
+  function requestEnd() {
+    const end = sentenceEnd(chars, start);
+    if (end === chars.length || end - start >= MAX_INPUT) return end;
+    const length = chars.slice(start, end).filter(char => /[\p{L}\p{N}]/u.test(char)).length;
+    if (!length || length > SHORT_SENTENCE) return end;
+    const pair = sentenceEnd(chars, end);
+    return pair - start <= MAX_INPUT && Array.from(format(pair).input).length <= MAX_INPUT ? pair : end;
+  }
+
   while (start < chars.length) {
-    if (start === stop) stop = cut === undefined ? sentenceEnd(chars, start) : chars.length;
+    if (start === stop) stop = cut === undefined ? requestEnd() : chars.length;
     let limit = Math.min(start + MAX_INPUT, stop);
     // Extending a phrase only adds text or tags. A closing tag already
     // counted at a trial cut simply moves inside the extended phrase.

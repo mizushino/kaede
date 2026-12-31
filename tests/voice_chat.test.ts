@@ -612,6 +612,16 @@ test('Irodori sends each tagged sentence separately and plays the whole reply on
   assert.equal(f.transport.play.mock.callCount(), 2);
 });
 
+test('Irodori synthesizes a short opening and the next sentence in one request', async t => {
+  const f = fixture(t);
+  const bodies = useRemoteSpeech(t, f);
+  await f.command('join');
+  f.talk('はい。いますよ。');
+  await setImmediate();
+  assert.deepEqual(bodies.map(body => body.input), ['[calm] はい。いますよ。']);
+  assert.equal(f.played.length, 1);
+});
+
 test('voice sends a single request for 100 code points including delivery and scope tags', async t => {
   const f = fixture(t);
   const bodies = useRemoteSpeech(t, f);

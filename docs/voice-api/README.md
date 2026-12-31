@@ -44,7 +44,7 @@ bash voice/setup-irodori.sh
 
 - ボットの `custom` は [voice/description.txt](../../voice/description.txt) の内容を使います。声の説明文（1〜500 文字）と `seed` は JSON の最上位に渡します。
 - `voice1`、`voice2`、`voice3` はあらかじめサーバーに登録した名前を `voice` に指定し、声の説明文を省きます。使う声だけを登録してください。
-- ボットは句点（`。` または `｡`）ごとに合成をリクエストします。長い文は `input` が[発話タグ](https://github.com/Aratako/Irodori-TTS/blob/main/docs/inference.md#tags)込みで 100 文字以内になるように区切ります。文字数は Unicode コードポイント単位です。irodori-cpu の HTTP API に `voice: "none"` で直接送る場合は 1 文ずつにします。
+- ボットは句点（`。` または `｡`）で区切り、先頭の文が 5 文字以下（タグ・句読点・空白などを除く）なら次の 1 文もまとめてリクエストします。2 文をまとめるのは `input` が[発話タグ](https://github.com/Aratako/Irodori-TTS/blob/main/docs/inference.md#tags)込みで 100 文字以内に収まる場合だけです。1 文で上限を超える場合も分割します。文字数は Unicode コードポイント単位です。irodori-cpu の HTTP API に `voice: "none"` で直接送る場合は 1 文ずつにします。
 - ボットが受け取れる音声は 1 回につき最大 30 秒（48 kHz で 2,880,000 バイト、24 kHz で 1,440,000 バイト）です。空、奇数バイト、完全な無音、不正なサンプルレートの応答は再生しません。モデル一覧の取得期限は 45 秒、合成リクエストは 180 秒です。
 
 ## 疎通確認

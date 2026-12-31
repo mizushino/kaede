@@ -22,7 +22,7 @@ test('Irodori supplies one leading tag, excludes emoji and invalid annotations, 
   assert.deepEqual(irodoriChunks('🌱 ありがとう👩🏻‍💻！🇯🇵❤️1️⃣ <:thanks:123>'), ['[calm] ありがとう！']);
   assert.deepEqual(irodoriChunks('[shy] [happy] ただいま。'), ['[shy] ただいま。']);
   assert.deepEqual(irodoriChunks('[優しく] <loud>待って</loud>。<slow>本当に？</fast>'), [
-    '[calm] 待って。', '[calm] <slow>本当に？</slow>',
+    '[calm] 待って。<slow>本当に？</slow>',
   ]);
   assert.deepEqual(irodoriChunks('[pause] <whisper>😊</whisper>'), []);
   assert.deepEqual(irodoriChunks('[calm] <think>秘密</think><@123></検索:123>https://example.org/'), []);
@@ -50,12 +50,12 @@ test('Irodori splits on spoken words, closing and reopening scopes without trunc
   assert.equal(irodoriChunks('<whisper>' + longWord + '</whisper>').map(part => irodoriTranscript(part)).join(''), longWord);
 });
 
-test('tagged greetings split at Japanese full stops, including short continuations', () => {
+test('tagged greetings split at Japanese full stops after a longer opening', () => {
   const greeting = 'こんにちは！ ふふ、聞こえてるよ。次の文。';
   const parts = ['[calm] こんにちは！ ふふ、聞こえてるよ。', '[calm] 次の文。'];
   assert.deepEqual(irodoriChunks(greeting), parts);
   assert.deepEqual(irodoriChunks('こんにちは！'), ['[calm] こんにちは！']);
-  assert.deepEqual(irodoriChunks('こんばんは。\n聞こえてる？'), ['[calm] こんばんは。', '[calm] 聞こえてる？']);
+  assert.deepEqual(irodoriChunks('こんばんは。\n聞こえてる？'), ['[calm] こんばんは。\n聞こえてる？']);
   assert.deepEqual(irodoriChunks('聞こえる？ はい！'), ['[calm] 聞こえる？ はい！']);
   const long = 'あ'.repeat(86) + '。';
   assert.deepEqual(irodoriChunks('こんにちは！' + long), ['[calm] こんにちは！' + long]);
@@ -64,13 +64,32 @@ test('tagged greetings split at Japanese full stops, including short continuatio
   assert.deepEqual(irodoriChunks('**こんにちは！** ふふ、聞こえてるよ。次の文。'), parts);
 });
 
+test('short sentences pair with exactly one successor, counting spoken letters and digits without tags', () => {
+  assert.deepEqual(irodoriChunks('はい。いますよ。'), ['[calm] はい。いますよ。']);
+  assert.deepEqual(irodoriChunks('はい。いますよ。うん｡聞こえるよ。最後。'), [
+    '[calm] はい。いますよ。', '[calm] うん｡聞こえるよ。', '[calm] 最後。',
+  ]);
+  assert.deepEqual(irodoriChunks('[shy] <soft>「𠮷１２３４。」</soft>[pause] 続き。'), [
+    '[shy] <soft>「𠮷１２３４。」</soft>[pause] 続き。',
+  ]);
+  assert.deepEqual(irodoriChunks('聞こえてます。続き。'), ['[calm] 聞こえてます。', '[calm] 続き。']);
+});
+
+test('a short sentence never causes a fitting successor to be split by the tagged length limit', () => {
+  const follow = '𠮷'.repeat(76) + '。';
+  const pair = '[calm] <soft>はい。' + follow + '</soft>';
+  assert.equal(Array.from(pair).length, 100);
+  assert.deepEqual(irodoriChunks(pair), [pair]);
+  assert.deepEqual(irodoriChunks('<soft>はい。あ' + follow + '</soft>'), [
+    '[calm] <soft>はい。</soft>', '[calm] <soft>あ' + follow + '</soft>',
+  ]);
+});
+
 test('sentence boundaries keep quotes, tags and numbers without sending punctuation alone', () => {
   const raw = '[shy] <soft>「気温は-1.5℃。」次は雨。。</soft>  [pause] 帰ろう｡最後です。';
   assert.deepEqual(irodoriChunks(raw), [
-    '[shy] <soft>「気温は-1.5℃。」</soft>',
-    '[shy] <soft>次は雨。。</soft>',
-    '[pause] 帰ろう｡',
-    '[shy] 最後です。',
+    '[shy] <soft>「気温は-1.5℃。」次は雨。。</soft>',
+    '[pause] 帰ろう｡最後です。',
   ]);
   assert.equal(irodoriTranscript(raw), '「気温は-1.5℃。」次は雨。。  帰ろう｡最後です。');
   assert.deepEqual(irodoriChunks('。。。'), []);
@@ -111,7 +130,7 @@ test('speech keeps every sentence and link label but excludes private reasoning,
   ].join('\n');
   const spoken = 'こんにちは！ 次の文。\n週間予報\n週末は晴れです。\n詳しくは。明日も晴れ！';
   assert.deepEqual(irodoriChunks(raw), [
-    '[calm] こんにちは！ 次の文。', '[calm] 週間予報\n週末は晴れです。', '[calm] 詳しくは。', '[calm] 明日も晴れ！',
+    '[calm] こんにちは！ 次の文。', '[calm] 週間予報\n週末は晴れです。', '[calm] 詳しくは。明日も晴れ！',
   ]);
   assert.equal(irodoriTranscript(raw), spoken);
   assert.deepEqual(irodoriChunks('https://example.org/ <@123> ```code```'), []);
@@ -120,12 +139,13 @@ test('speech keeps every sentence and link label but excludes private reasoning,
 });
 
 test('Irodori receives temperatures, decimals, ranges, fractions and percentages literally', () => {
-  for (const text of [
-    '東京は雨。最低-1.5℃、最高12.3 °C、降水確率30%です。傘を忘れずに！',
-    '−2.5〜8℃、２０～２５度、30-35℃。降水確率５０％。',
-    '1/2 と ３／４ はそれぞれ 50% と 75% です。',
+  for (const parts of [
+    ['東京は雨。最低-1.5℃、最高12.3 °C、降水確率30%です。', '傘を忘れずに！'],
+    ['−2.5〜8℃、２０～２５度、30-35℃。', '降水確率５０％。'],
+    ['1/2 と ３／４ はそれぞれ 50% と 75% です。'],
   ]) {
-    assert.deepEqual(irodoriChunks(text), text.split(/(?<=。)/u).map(sentence => '[calm] ' + sentence));
+    const text = parts.join('');
+    assert.deepEqual(irodoriChunks(text), parts.map(part => '[calm] ' + part));
     assert.equal(irodoriTranscript(text), text);
   }
 });
