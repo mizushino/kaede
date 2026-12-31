@@ -83,36 +83,69 @@ for (const [arch, backend, device, node] of [
       fs.mkdirSync(path.join(root, folder), { recursive: true });
     }
     fs.copyFileSync('scripts/restrict-writes.py', path.join(root, 'scripts/restrict-writes.py'));
-    fs.writeFileSync(path.join(root, 'voice/description.txt'), '柔らかい声。');
     const greeting = { ...gpuReady, model: { ...gpuReady.model, device } };
+    const refs = { 'あおい = 2': path.join(root, '.voice/irodori/a.gguf'), 'none': path.join(root, '.voice/irodori/b.gguf') };
+    for (const file of Object.values(refs)) fs.writeFileSync(file, 'GGUF');
     fs.writeFileSync(path.join(root, dir, 'speech'), `#!/usr/bin/python3 -IB
 import base64, json, os, sys
 assert sys.argv[1] == 'worker' and os.path.isabs(sys.argv[2])
 assert sys.argv[2].endswith('/irodori/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf')
-assert sys.argv[3:] == ['--codec-decoder', 'w768-48k', '--device', 'gpu']
+assert sys.argv[3:7] == ['--codec-decoder', 'w768-48k', '--device', 'gpu']
+assert sys.argv[7:] == ['--add-voice', 'ref0=${refs['あおい = 2']}', '--add-voice', 'ref1=${refs.none}']
 assert 'VOICE_API_KEY' not in os.environ and 'DISCORD_BOT_TOKEN' not in os.environ
 print('${JSON.stringify(greeting)}', flush=True)
 for line in sys.stdin:
     req = json.loads(line)
-    assert req['voice_caption'] == '柔らかい声。' and req['text'] == '[calm] こんにちは。'
+    if req['text'] == 'fallback':
+        sys.exit(1)
+    if req['voice'] == 'none':
+        assert req['voice_caption'] == '柔らかい声。' and req['text'] == '[calm] こんにちは。'
+    else:
+        assert 'voice_caption' not in req and req['voice'] == {'first': 'ref0', 'second': 'ref1'}[req['text']]
     key = req['id']
     print(json.dumps(dict(type='progress', id=key, done=0.5)))
     pcm = base64.b64encode(bytes([3, 0]) * 92160).decode()
     print(json.dumps(dict(type='chunk', id=key, seq=0, pcm=pcm)))
     print(json.dumps(dict(type='end', id=key, samples=92160, stop='complete')), flush=True)
 `, { mode: 0o700 });
+    fs.writeFileSync(path.join(root, '.voice/irodori/irodori-cpu'), `#!/usr/bin/python3 -IB
+import json, sys
+assert sys.argv[3:5] == ['--codec-decoder', 'w768-48k']
+assert sys.argv[5:] == ['--add-voice', 'ref0=${refs['あおい = 2']}', '--add-voice', 'ref1=${refs.none}']
+print('${JSON.stringify(ready)}', flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    assert req['voice'] == 'ref1' and 'voice_caption' not in req
+    print(json.dumps(dict(type='chunk', id=req['id'], seq=0, pcm='YwA=')))
+    print(json.dumps(dict(type='end', id=req['id'], samples=1, stop='complete')), flush=True)
+`, { mode: 0o700 });
     const exists = fs.existsSync;
     t.mock.method(fs, 'existsSync', (file: fs.PathLike) => file === node || exists(file));
     t.mock.method(LocalASR.prototype, 'ready', async () => {});
-    const speech = createSpeech({ VOICE_ENABLED: '1' }, root);
+    const speech = createSpeech({ VOICE_ENABLED: '1', KAEDE_VOICE_REFERENCES: JSON.stringify(refs) }, root);
     t.after(() => speech.close());
     const signal = AbortSignal.timeout(10_000);
     assert.equal(speech.localDevice, undefined);
+    assert.deepEqual(speech.localVoices, Object.keys(refs));
+    assert.equal(speech.remoteVoice, undefined);
+    assert.throws(() => speech.forVoice!('constructor'), /Unknown local voice/);
     await speech.ready(signal);
     assert.equal(speech.localDevice, 'GPU');
-    const audio = await speech.synthesize('[calm] こんにちは。', signal);
+    const first = speech.forVoice!('あおい = 2');
+    const second = speech.forVoice!('none');
+    assert.throws(() => speech.forVoice!('custom'), { code: 'ENOENT' });
+    await first.synthesize('first', signal);
+    fs.writeFileSync(path.join(root, 'voice/description.txt'), '柔らかい声。');
+    const [audio] = await Promise.all([
+      speech.forVoice!('custom').synthesize('[calm] こんにちは。', signal),
+      first.synthesize('first', signal),
+      second.stream('second', signal, () => {}),
+    ]);
     assert.equal(audio.length, 92160 * 4);
     assert.equal(audio.readInt16LE(2), 3);
+    assert.equal(speech.localDevice, 'GPU');
+    assert.equal((await second.synthesize('fallback', signal)).readInt16LE(), 99);
+    assert.equal(speech.localDevice, 'CPU');
     speech.close();
     assert.equal(speech.localDevice, undefined);
   });
@@ -133,7 +166,7 @@ function fixture(t: TestContext, greeting = ready, gpu?: () => ReturnType<typeof
       send({ type: 'end', samples: text === 'short' ? 2 : 1, stop: text === 'cut' ? 'limit' : 'complete' });
     });
   `], { stdio: ['pipe', 'pipe', 'ignore'] }));
-  const tts = new IrodoriTTS(process.cwd(), launch, gpu);
+  const tts = new IrodoriTTS(process.cwd(), {}, launch, gpu);
   t.after(() => tts.close());
   return { launch, tts, signal: AbortSignal.timeout(10_000) };
 }

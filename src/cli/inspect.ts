@@ -84,9 +84,17 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
       await import('@discordjs/voice');
       const codec = new OpusScript(48_000, 2);
       codec.delete();
-      const speech = remote ? createLocalASR(root) : createSpeech(env, root);
+      const { prepareVoiceReferences } = await import('../discord/voice/references.js');
+      const references = remote ? {} : await prepareVoiceReferences(root, message => {
+        ok = false;
+        io.print('⚠️ ' + message);
+      });
+      const speech = remote ? createLocalASR(root) : createSpeech(env, root, references);
       try {
         await speech.ready(AbortSignal.timeout(remote ? 45_000 : 95_000));
+        if ('localVoices' in speech && speech.localVoices) {
+          io.print('  登録済みの参照音声　' + speech.localVoices.join('、'));
+        }
         return 'localDevice' in speech && speech.localDevice ? `合成は ${speech.localDevice}` : true;
       } finally {
         speech.close();

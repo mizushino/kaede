@@ -5,23 +5,18 @@ import { logger } from '../../core/logger.js';
 import { voiceGpuBackend, type VoiceGpu } from '../../core/voice_gpu.js';
 import { MAX_INPUT, validText } from './irodori.js';
 import { DiscordPcm, MAX_PCM_BYTES } from './pcm.js';
+import { IRODORI_MODEL, type VoiceReferences } from './references.js';
+import type { Synthesis } from './speech.js';
 import { launchWorker, SpeechWorker, type WorkerPipe } from './worker.js';
 
-const model = 'Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf';
-
-function launchIrodori(root: string, gpu?: VoiceGpu) {
+function launchIrodori(root: string, voiceArgs: string[], gpu?: VoiceGpu) {
   const dir = path.resolve(root, '.voice/irodori');
   // A file path keeps model downloads out of the read-only worker.
   return launchWorker(root, [dir], [
-    path.join(dir, gpu ? gpu + '/speech' : 'irodori-cpu'), 'worker', path.join(dir, model),
+    path.join(dir, gpu ? gpu + '/speech' : 'irodori-cpu'), 'worker', path.join(dir, IRODORI_MODEL),
     '--codec-decoder', 'w768-48k', ...(gpu ? ['--device', 'gpu'] : []),
+    ...voiceArgs,
   ], !!gpu);
-}
-
-function gpuLauncher(root: string) {
-  // Device nodes are only a hint. Require the worker to warm up the actual model.
-  const backend = voiceGpuBackend(root);
-  if (backend) return () => launchIrodori(root, backend);
 }
 
 // irodori-cpu v0.2.1 and speech.cpp v0.20.3 both speak JSON Lines protocol 4.
@@ -47,10 +42,25 @@ export class IrodoriTTS extends SpeechWorker {
   private fallback = false;
   private active?: 'GPU' | 'CPU';
 
-  constructor(private readonly root: string, launchCpu?: () => ReturnType<typeof launchWorker>,
-    private readonly gpu = launchCpu ? undefined : gpuLauncher(root)) {
-    const cpu = launchCpu ?? (() => launchIrodori(root));
+  private readonly gpu?: () => ReturnType<typeof launchWorker>;
+  private readonly voices: Map<string, string>;
+
+  constructor(private readonly root: string, references: VoiceReferences = {},
+    launchCpu?: () => ReturnType<typeof launchWorker>,
+    launchGpu?: () => ReturnType<typeof launchWorker>) {
+    // Both workers parse NAME=FILE. Keep filenames, Unicode and '=' out of their IDs.
+    const voices = new Map<string, string>();
+    const voiceArgs = Object.entries(references).flatMap(([name, file], index) => {
+      const id = 'ref' + index;
+      voices.set(name, id);
+      return ['--add-voice', id + '=' + file];
+    });
+    const backend = !launchCpu && voiceGpuBackend(root);
+    const gpu = launchGpu ?? (backend ? () => launchIrodori(root, voiceArgs, backend) : undefined);
+    const cpu = launchCpu ?? (() => launchIrodori(root, voiceArgs));
     super(() => !this.fallback && gpu ? gpu() : cpu());
+    this.voices = voices;
+    this.gpu = gpu;
   }
 
   get device() {
@@ -67,18 +77,25 @@ export class IrodoriTTS extends SpeechWorker {
   override close() {
     super.close();
     this.active = undefined;
+    this.caption = undefined;
     this.fallback = false;
+  }
+
+  private description() {
+    if (this.caption) return this.caption;
+    const caption = readFileSync(path.join(this.root, 'voice/description.txt'), 'utf8').trim();
+    if (!validText(caption, 500)) throw new Error('Invalid voice caption');
+    return this.caption = caption;
   }
 
   private async initialize(pipe: WorkerPipe) {
     this.active = undefined;
-    const caption = readFileSync(path.join(this.root, 'voice/description.txt'), 'utf8').trim();
-    if (!validText(caption, 500)) throw new Error('Invalid voice caption');
+    // A damaged custom caption must not block a registered reference.
+    if (!this.voices.size) this.description();
     const gpu = this.gpu && !this.fallback;
     const ready = gpu ? gpuReady : cpuReady;
     if (!ready.safeParse(await pipe.receive()).success) throw new Error('Irodori-TTS v5 unavailable');
     this.active = gpu ? 'GPU' : 'CPU';
-    this.caption = caption;
   }
 
   ready(signal: AbortSignal) {
@@ -87,20 +104,35 @@ export class IrodoriTTS extends SpeechWorker {
     });
   }
 
-  async synthesize(text: string, signal: AbortSignal) {
-    return Buffer.concat(await this.generate(text, signal));
+  // Bind the voice to each request, so concurrent guilds share one worker and queue.
+  forVoice(name: string): Synthesis {
+    if (name === 'custom') {
+      this.description();
+      return this;
+    }
+    const voice = this.voices.get(name);
+    if (!voice) throw new Error('Unknown local voice');
+    return {
+      synthesize: (text, signal) => this.synthesize(text, signal, voice),
+      stream: (text, signal, emit) => this.stream(text, signal, emit, voice),
+    };
   }
 
-  async stream(text: string, signal: AbortSignal, emit: (pcm: Buffer) => void) {
-    await this.generate(text, signal, emit);
+  async synthesize(text: string, signal: AbortSignal, voice = 'custom') {
+    return Buffer.concat(await this.generate(text, signal, voice));
   }
 
-  private async generate(text: string, signal: AbortSignal, emit?: (pcm: Buffer) => void) {
+  async stream(text: string, signal: AbortSignal, emit: (pcm: Buffer) => void, voice = 'custom') {
+    await this.generate(text, signal, voice, emit);
+  }
+
+  private async generate(text: string, signal: AbortSignal, voice: string, emit?: (pcm: Buffer) => void) {
     if (!validText(text, MAX_INPUT)) throw new Error('Invalid speech text');
+    const preset = voice === 'custom' ? { voice: 'none', voice_caption: this.description() } : { voice };
     return this.run(signal, 180_000, async (pipe, fresh, markOutput) => {
       if (fresh) await this.initialize(pipe);
       const id = String(++this.nextId);
-      pipe.send({ type: 'synthesize', id, text, voice: 'none', voice_caption: this.caption, language: 'ja', seed: 42 });
+      pipe.send({ type: 'synthesize', id, text, ...preset, language: 'ja', seed: 42 });
       // Keep buffered output local to this attempt so a retry starts cleanly.
       const chunks: Buffer[] = [];
       const pcm = new DiscordPcm(48_000, data => {

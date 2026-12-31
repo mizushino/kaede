@@ -1,13 +1,34 @@
-import { resolveBotEnv } from '../src/core/config.js';
+import { parseArgs } from 'node:util';
+import { apiVoice, resolveBotEnv } from '../src/core/config.js';
+import { prepareVoiceReferences } from '../src/discord/voice/references.js';
 import { bufferedPlaybackFrames } from '../src/discord/voice/pcm.js';
 import { createLocalASR, createSpeech, streamReply, type Speech } from '../src/discord/voice/speech.js';
 import OpusScript from 'opusscript';
 
 // Check both models and the actual Discord codec without logging in or using a microphone.
-const target = process.argv[2];
-const asrOnly = target === '--asr-only';
-const env = target && !asrOnly ? resolveBotEnv(target, {}) : {};
-const speech = asrOnly ? createLocalASR() : createSpeech(env);
+const { values, positionals } = parseArgs({
+  options: { 'asr-only': { type: 'boolean' }, voice: { type: 'string' } }, allowPositionals: true,
+});
+const asrOnly = values['asr-only'];
+const selected = values.voice?.normalize('NFC');
+if (positionals.length > 1 || selected === '' || (asrOnly && (positionals.length || selected))) {
+  console.error('npm run voice:check -- [Bot名] [--voice 声の名前] または npm run voice:check -- --asr-only');
+  process.exit(1);
+}
+const env = positionals.length ? resolveBotEnv(positionals[0], {}) : {};
+if (env.VOICE_API_BASE_URL && selected && !apiVoice.safeParse(selected).success) {
+  console.error('外部音声合成 API の声は ' + apiVoice.options.join('、') + ' から選んでください。');
+  process.exit(1);
+}
+const references = asrOnly || env.VOICE_API_BASE_URL ? {} : await prepareVoiceReferences();
+const speech = asrOnly ? createLocalASR() : createSpeech(env, process.cwd(), references);
+if ('synthesize' in speech && !speech.remoteVoice) {
+  console.log('登録済みの参照音声　' + (speech.localVoices?.join('、') || 'なし'));
+  if (selected && selected !== 'custom' && !speech.localVoices?.includes(selected)) {
+    console.error('指定された参照音声がありません。.voice/references/ のファイル名を拡張子なしで指定してください。');
+    process.exit(1);
+  }
+}
 const signal = AbortSignal.timeout(240_000);
 const encoder = new OpusScript(48_000, 2);
 const decoder = new OpusScript(16_000, 1);
@@ -49,7 +70,8 @@ try {
 
 async function checkSpeech(speech: Speech) {
   const start = performance.now();
-  const audio = streamReply(speech, ['[calm] こんにちは、今日はいい天気ですね。'], signal);
+  const tts = selected && speech.forVoice ? speech.forVoice(selected) : speech;
+  const audio = streamReply(tts, ['[calm] こんにちは、今日はいい天気ですね。'], signal);
   const frames: Buffer[] = [];
   let first = 0;
   for await (const frame of bufferedPlaybackFrames(audio, signal)) {
@@ -59,8 +81,8 @@ async function checkSpeech(speech: Speech) {
   }
   const at = performance.now();
   const text = await speech.transcribe(Buffer.concat(frames), signal);
-  const voice = speech.remoteVoice;
-  console.log('Irodori-TTS v5（%s）→ Opus → Haas-ja-v1.5', voice ? 'API / ' + voice : `ローカル ${speech.localDevice} / PDD4`);
+  const device = speech.remoteVoice ? 'API' : `ローカル ${speech.localDevice} / PDD4`;
+  console.log('Irodori-TTS v5（%s / %s）→ Opus → Haas-ja-v1.5', device, selected ?? speech.remoteVoice ?? 'custom');
   console.log('最初の Opus フレームまで %d ms / 合成と変換 %d ms / 認識 %d ms',
     Math.round(first - start), Math.round(at - start), Math.round(performance.now() - at));
   if (!/こんにちは|天気/.test(text)) throw new Error('日本語の読み上げと認識を確認できませんでした。');

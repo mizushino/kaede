@@ -17,6 +17,23 @@ fi
 umask 077
 python3 -m venv .voice/venv
 .voice/venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir -r voice/requirements.txt
+
+install_voice_ffmpeg() {
+  .voice/venv/bin/python -m pip install --no-deps --disable-pip-version-check --no-cache-dir \
+    --only-binary=:all: imageio-ffmpeg==0.6.0 || return 1
+  # Only link the wheel's own executable, ignoring IMAGEIO_FFMPEG_EXE and system paths.
+  local bins=(.voice/venv/lib/python*/site-packages/imageio_ffmpeg/binaries/ffmpeg-linux-*)
+  [[ ${#bins[@]} == 1 && -f ${bins[0]} && -x ${bins[0]} && $(realpath "${bins[0]}") == "$PWD/${bins[0]}" ]] &&
+    [[ ! -e .voice/venv/bin/ffmpeg ]] && ln -srfT "${bins[0]}" .voice/venv/bin/ffmpeg
+}
+
+if [[ ${1:-} != --asr-only ]]; then
+  mkdir -p .voice/references
+  if ! command -v ffmpeg >/dev/null && [[ ! -x .voice/venv/bin/ffmpeg ]] && ! install_voice_ffmpeg; then
+    echo "警告　FFmpeg を準備できませんでした。WAV 以外の参照音声を使うには ffmpeg をインストールしてください。" >&2
+  fi
+fi
+
 # Share per-host download preferences across both stages, keeping their
 # working directory and shell variables out of the final check.
 (
