@@ -325,6 +325,8 @@ npm run voice:check
 
 `GROWTH_ADMIN_IDS` に登録した Discord ユーザーが、ボットの全サーバーを対象に以下の管理操作を行えます。Discord のサーバー管理者にも ID の登録が必要です。未設定なら管理用 CLI を使います。管理者も `/growth status` や `/growth memory` で確認できるのは、実行したチャンネルでの自分の記録だけです。
 
+成長の管理用 CLI では、環境変数 `AGENT` で対象のボットを指定します。たとえば `sakura` を診断するには `AGENT=sakura npm run growth -- doctor` を実行します。
+
 | コマンド | 管理用 CLI | 動作 |
 | --- | --- | --- |
 | `/growth progress` | `npm run growth -- progress` | 4 週間の計画、未解決の課題、自己改修レビュー、実験、集計日記を確認 |
@@ -966,14 +968,16 @@ Discord が操作を受け付けると、呼び出し元に `{ success: true }` 
 
 ### ボットの切り替え
 
-`npm run list` でボット名を確認し、`npm run start -- sakura` のように指定します。引数を省略すると環境変数 `AGENT` の値を使います。どちらも未指定の場合は起動方法を表示して終了します。
+`npm run list` で登録済みのボット名を確認し、`--` の後に起動するボット名を指定します。ここでは `sakura` を起動します。
+
+```sh
+npm run list
+npm run start -- sakura
+```
 
 `sakura` を起動すると、`.kaede/sakura/policy.json` と `.kaede/sakura/.env` を読み込み、`workspace/sakura/` を使用します。シェルや別のボットの認証情報は引き継ぎません。
 
-```sh
-AGENT=sakura npm start
-AGENT=sakura npm run growth -- doctor
-```
+ボット名を省略すると環境変数 `AGENT` の値を使います。どちらも未指定の場合は起動方法を表示して終了します。
 
 ### PM2 で常駐させる
 
