@@ -591,11 +591,13 @@ function useRemoteSpeech(t: TestContext, f: ReturnType<typeof fixture>, root?: s
   return bodies;
 }
 
-test('Irodori voice turns send the tagged line intact and add a delivery tag to untagged replies', async t => {
+test('Irodori sends each tagged sentence separately and plays the whole reply once', async t => {
   const f = fixture(t);
   const bodies = useRemoteSpeech(t, f);
   await f.command('join');
-  const line = '[shy] 今日は<emphasis>本当に</emphasis>ありがとう。[pause] <whisper>ここだけの話だけど、すごく嬉しかったんだ。</whisper>';
+  const first = '[shy] 今日は<emphasis>本当に</emphasis>ありがとう。';
+  const second = '[pause] <whisper>ここだけの話だけど、すごく嬉しかったんだ。</whisper>';
+  const line = first + second;
   f.conversation.mock.mockImplementationOnce(async message => { await message.voice.speak(line); });
   f.talk('どうだった？');
   await setImmediate();
@@ -604,9 +606,10 @@ test('Irodori voice turns send the tagged line intact and add a delivery tag to 
   await setImmediate();
   assert.equal(f.conversation.mock.calls[0].arguments[0].voice.irodori, true);
   assert.deepEqual(bodies.map(({ voice, input }) => [voice, input]), [
-    ['voice3', line], ['voice2', '[calm] 次の返事。'],
+    ['voice3', first], ['voice3', second], ['voice2', '[calm] 次の返事。'],
   ]);
-  assert.equal(f.played.length, 2);
+  assert.equal(f.played.length, 3);
+  assert.equal(f.transport.play.mock.callCount(), 2);
 });
 
 test('voice sends a single request for 100 code points including delivery and scope tags', async t => {

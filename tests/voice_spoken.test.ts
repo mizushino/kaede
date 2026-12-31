@@ -22,7 +22,7 @@ test('Irodori supplies one leading tag, excludes emoji and invalid annotations, 
   assert.deepEqual(irodoriChunks('🌱 ありがとう👩🏻‍💻！🇯🇵❤️1️⃣ <:thanks:123>'), ['[calm] ありがとう！']);
   assert.deepEqual(irodoriChunks('[shy] [happy] ただいま。'), ['[shy] ただいま。']);
   assert.deepEqual(irodoriChunks('[優しく] <loud>待って</loud>。<slow>本当に？</fast>'), [
-    '[calm] 待って。<slow>本当に？</slow>',
+    '[calm] 待って。', '[calm] <slow>本当に？</slow>',
   ]);
   assert.deepEqual(irodoriChunks('[pause] <whisper>😊</whisper>'), []);
   assert.deepEqual(irodoriChunks('[calm] <think>秘密</think><@123></検索:123>https://example.org/'), []);
@@ -37,7 +37,7 @@ test('Irodori splits on spoken words, closing and reopening scopes without trunc
   const second = '今日は晴れです。'.repeat(6);
   const line = '[excited] <forceful><fast>' + first + second + '</fast></forceful>';
   const parts = irodoriChunks(line);
-  assert.deepEqual(parts.map(part => Array.from(part).length), [100, 96]);
+  assert.deepEqual(parts.map(part => Array.from(part).length), [100, 48, ...Array(6).fill(52)]);
   for (const part of parts) {
     assert.ok(part.isWellFormed() && Array.from(part).length <= 100);
     assert.match(part, /^\[excited\] <forceful><fast>[^<>]+<\/fast><\/forceful>$/);
@@ -50,17 +50,32 @@ test('Irodori splits on spoken words, closing and reopening scopes without trunc
   assert.equal(irodoriChunks('<whisper>' + longWord + '</whisper>').map(part => irodoriTranscript(part)).join(''), longWord);
 });
 
-test('tagged greetings keep their punctuation and short continuation', () => {
+test('tagged greetings split at Japanese full stops, including short continuations', () => {
   const greeting = 'こんにちは！ ふふ、聞こえてるよ。次の文。';
-  assert.deepEqual(irodoriChunks(greeting), ['[calm] ' + greeting]);
+  const parts = ['[calm] こんにちは！ ふふ、聞こえてるよ。', '[calm] 次の文。'];
+  assert.deepEqual(irodoriChunks(greeting), parts);
   assert.deepEqual(irodoriChunks('こんにちは！'), ['[calm] こんにちは！']);
-  assert.deepEqual(irodoriChunks('こんばんは。\n聞こえてる？'), ['[calm] こんばんは。\n聞こえてる？']);
+  assert.deepEqual(irodoriChunks('こんばんは。\n聞こえてる？'), ['[calm] こんばんは。', '[calm] 聞こえてる？']);
   assert.deepEqual(irodoriChunks('聞こえる？ はい！'), ['[calm] 聞こえる？ はい！']);
   const long = 'あ'.repeat(86) + '。';
   assert.deepEqual(irodoriChunks('こんにちは！' + long), ['[calm] こんにちは！' + long]);
   assert.deepEqual(irodoriChunks('こんにちは！あ' + long), ['[calm] こんにちは！', '[calm] あ' + long]);
   assert.deepEqual(irodoriChunks('<@123>'), []);
-  assert.deepEqual(irodoriChunks('**こんにちは！** ふふ、聞こえてるよ。次の文。'), ['[calm] ' + greeting]);
+  assert.deepEqual(irodoriChunks('**こんにちは！** ふふ、聞こえてるよ。次の文。'), parts);
+});
+
+test('sentence boundaries keep quotes, tags and numbers without sending punctuation alone', () => {
+  const raw = '[shy] <soft>「気温は-1.5℃。」次は雨。。</soft>  [pause] 帰ろう｡最後です。';
+  assert.deepEqual(irodoriChunks(raw), [
+    '[shy] <soft>「気温は-1.5℃。」</soft>',
+    '[shy] <soft>次は雨。。</soft>',
+    '[pause] 帰ろう｡',
+    '[shy] 最後です。',
+  ]);
+  assert.equal(irodoriTranscript(raw), '「気温は-1.5℃。」次は雨。。  帰ろう｡最後です。');
+  assert.deepEqual(irodoriChunks('。。。'), []);
+  const full = 'あ'.repeat(92) + '。';
+  assert.deepEqual(irodoriChunks(full + ' 次です。'), ['[calm] ' + full, '[calm] 次です。']);
 });
 
 test('Irodori budgets the actual leading tag, repaired scopes and supplementary characters', () => {
@@ -95,7 +110,9 @@ test('speech keeps every sentence and link label but excludes private reasoning,
     '<@123> <@!42> <@&321> <#12> <:sun:456> <a:abc:789> @everyone @here',
   ].join('\n');
   const spoken = 'こんにちは！ 次の文。\n週間予報\n週末は晴れです。\n詳しくは。明日も晴れ！';
-  assert.deepEqual(irodoriChunks(raw), ['[calm] ' + spoken]);
+  assert.deepEqual(irodoriChunks(raw), [
+    '[calm] こんにちは！ 次の文。', '[calm] 週間予報\n週末は晴れです。', '[calm] 詳しくは。', '[calm] 明日も晴れ！',
+  ]);
   assert.equal(irodoriTranscript(raw), spoken);
   assert.deepEqual(irodoriChunks('https://example.org/ <@123> ```code```'), []);
   assert.deepEqual(irodoriChunks('<THINK>隠す。'), []);
@@ -108,7 +125,7 @@ test('Irodori receives temperatures, decimals, ranges, fractions and percentages
     '−2.5〜8℃、２０～２５度、30-35℃。降水確率５０％。',
     '1/2 と ３／４ はそれぞれ 50% と 75% です。',
   ]) {
-    assert.deepEqual(irodoriChunks(text), ['[calm] ' + text]);
+    assert.deepEqual(irodoriChunks(text), text.split(/(?<=。)/u).map(sentence => '[calm] ' + sentence));
     assert.equal(irodoriTranscript(text), text);
   }
 });
@@ -118,7 +135,11 @@ test('speech prefers a clause boundary and retains the entire answer across many
   const next = '明日は北部から天気が回復して日中は各地でよく晴れるので洗濯物を外に干すのも良さそうです。';
   const raw = (first + next).repeat(30);
   const parts = irodoriChunks(raw);
-  assert.deepEqual(parts.slice(0, 2), ['[calm] ' + first + next + first, '[calm] ' + next + first]);
+  assert.deepEqual(parts, Array(30).fill('[calm] ' + first + next));
+  const clause = '朝'.repeat(60) + '、';
+  assert.deepEqual(irodoriChunks(clause + next + '明後日です。'), [
+    '[calm] ' + clause, '[calm] ' + next, '[calm] 明後日です。',
+  ]);
   const chunks = parts.map(irodoriTranscript);
   assert.equal(chunks.join(''), raw);
   assert.ok(chunks.every(part => part.length > 0 && Array.from(part).length <= 93));

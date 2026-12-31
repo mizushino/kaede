@@ -33,13 +33,26 @@ export function irodoriTranscript(raw: string) {
 
 const defaultTag = '[calm] ';
 
+// Work on the untagged code points. Keep repeated punctuation and closing
+// quotes with the sentence. A decimal point or a comma never starts a request.
+function sentenceEnd(chars: string[], start: number) {
+  for (let i = start; i < chars.length; i++) {
+    if (chars[i] !== '。' && chars[i] !== '｡') continue;
+    let end = i + 1;
+    while (end < chars.length && /[。｡！？!?」』”’）】〉》｣)]/u.test(chars[end])) end++;
+    return end;
+  }
+  return chars.length;
+}
+
 function render({ text, marks }: ReturnType<typeof parseLine>, cut?: number) {
   const chunks: string[] = [];
   const chars = Array.from(text);
   // The API counts code points, but annotations use JS string indices.
   const offsets = [0];
   for (const char of chars) offsets.push(offsets.at(-1)! + char.length);
-  const midpoint = cut === undefined ? chars.length : offsets.indexOf(cut);
+  // API retries use their requested midpoint instead of splitting anew.
+  let stop = cut === undefined ? 0 : offsets.indexOf(cut);
   let boundary: ReturnType<typeof phraseBoundary> | undefined;
   let open: string[] = [];
   let initial = defaultTag;
@@ -80,7 +93,7 @@ function render({ text, marks }: ReturnType<typeof parseLine>, cut?: number) {
   }
 
   while (start < chars.length) {
-    const stop = start < midpoint ? midpoint : chars.length;
+    if (start === stop) stop = cut === undefined ? sentenceEnd(chars, start) : chars.length;
     let limit = Math.min(start + MAX_INPUT, stop);
     // Extending a phrase only adds text or tags. A closing tag already
     // counted at a trial cut simply moves inside the extended phrase.
@@ -107,6 +120,12 @@ function render({ text, marks }: ReturnType<typeof parseLine>, cut?: number) {
     open = part.scopes;
     next = part.index;
     start = limit;
+    if (start === stop && cut === undefined) {
+      // Whitespace between sentences is already represented by the pause.
+      // Stop at any tags so they stay attached to the following sentence.
+      while (start < chars.length && marks[next]?.at !== offsets[start] && /\s/u.test(chars[start])) start++;
+      stop = start;
+    }
   }
   return chunks;
 }
