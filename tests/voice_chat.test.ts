@@ -609,6 +609,18 @@ test('Irodori voice turns send the tagged line intact and add a delivery tag to 
   assert.equal(f.played.length, 2);
 });
 
+test('voice sends a single request for 100 code points including delivery and scope tags', async t => {
+  const f = fixture(t);
+  const bodies = useRemoteSpeech(t, f);
+  await f.command('join');
+  const input = '[shy] <soft>' + '𠮷'.repeat(80) + '。</soft>';
+  assert.equal(Array.from(input).length, 100);
+  f.talk(input);
+  await setImmediate();
+  assert.deepEqual(bodies.map(body => body.input), [input]);
+  assert.equal(f.played.length, 1);
+});
+
 test('voice set is admin-only, works outside calls and persists per guild without changing the bot default', async t => {
   const f = fixture(t);
   useRemoteSpeech(t, f);
@@ -647,7 +659,7 @@ test('voice changes apply to the next reply, with one preset for all tagged chun
       await playing.promise;
     }
   });
-  const first = 'あ'.repeat(59) + '！';
+  const first = 'あ'.repeat(88) + '！';
   f.talk('[cheerful] ' + first + '聞こえる？');
   await setImmediate();
   assert.equal(bodies.length, 2);
@@ -930,10 +942,10 @@ test('voice automatically leaves an idle room and cleans up the worker', async t
   assert.equal((f.speech.close as any).mock.callCount(), 1);
 });
 
-// Together these exceed Irodori's 60-character phrase budget and split at the sentence boundary.
+// Together these exceed Irodori's 100-character input limit and split at the sentence boundary.
 const forecast = [
   '今日の東京は朝から気持ちのよい青空が広がり、お昼ごろには上着がいらないくらい暖かくなる見込みです。',
-  '夜は冷たい風が吹くので薄手の上着を持っていくと安心です。',
+  '夜は北から冷たい風が吹いて気温が一気に下がるため帰りが遅くなる人は薄手の上着を持っていくと安心です。',
 ];
 const fullForecast = forecast.join('');
 

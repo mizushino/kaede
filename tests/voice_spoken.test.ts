@@ -37,7 +37,7 @@ test('Irodori splits on spoken words, closing and reopening scopes without trunc
   const second = '今日は晴れです。'.repeat(6);
   const line = '[excited] <forceful><fast>' + first + second + '</fast></forceful>';
   const parts = irodoriChunks(line);
-  assert.ok(parts.length > 2);
+  assert.deepEqual(parts.map(part => Array.from(part).length), [100, 96]);
   for (const part of parts) {
     assert.ok(part.isWellFormed() && Array.from(part).length <= 100);
     assert.match(part, /^\[excited\] <forceful><fast>[^<>]+<\/fast><\/forceful>$/);
@@ -46,7 +46,7 @@ test('Irodori splits on spoken words, closing and reopening scopes without trunc
   assert.deepEqual(irodoriChunks('[shy] <soft>' + first + '</soft>[pause] <whisper>次だよ。</whisper>'), [
     '[shy] <soft>' + first + '</soft>', '[pause] <whisper>次だよ。</whisper>',
   ]);
-  const longWord = 'A'.repeat(60) + '。';
+  const longWord = 'A'.repeat(150) + '。';
   assert.equal(irodoriChunks('<whisper>' + longWord + '</whisper>').map(part => irodoriTranscript(part)).join(''), longWord);
 });
 
@@ -56,10 +56,33 @@ test('tagged greetings keep their punctuation and short continuation', () => {
   assert.deepEqual(irodoriChunks('こんにちは！'), ['[calm] こんにちは！']);
   assert.deepEqual(irodoriChunks('こんばんは。\n聞こえてる？'), ['[calm] こんばんは。\n聞こえてる？']);
   assert.deepEqual(irodoriChunks('聞こえる？ はい！'), ['[calm] 聞こえる？ はい！']);
-  const long = 'あ'.repeat(59) + '。';
-  assert.deepEqual(irodoriChunks('こんにちは！' + long), ['[calm] こんにちは！', '[calm] ' + long]);
+  const long = 'あ'.repeat(86) + '。';
+  assert.deepEqual(irodoriChunks('こんにちは！' + long), ['[calm] こんにちは！' + long]);
+  assert.deepEqual(irodoriChunks('こんにちは！あ' + long), ['[calm] こんにちは！', '[calm] あ' + long]);
   assert.deepEqual(irodoriChunks('<@123>'), []);
   assert.deepEqual(irodoriChunks('**こんにちは！** ふふ、聞こえてるよ。次の文。'), ['[calm] ' + greeting]);
+});
+
+test('Irodori budgets the actual leading tag, repaired scopes and supplementary characters', () => {
+  for (const [lead, open, close] of [
+    ['', '', ''], ['[a]', '', ''], ['[shy] ', '<soft>', '</soft>'],
+    ['[calm, matter-of-fact] ', '<fast><emphasis>', '</emphasis></fast>'],
+  ]) {
+    const prefix = (lead || '[calm] ') + open;
+    const text = '𠮷'.repeat(100 - prefix.length - close.length);
+    const full = prefix + text + close;
+    assert.deepEqual(irodoriChunks(lead + open + text), [full]);
+    assert.deepEqual(irodoriChunks(lead + open + text + '次' + close), [full, prefix + '次' + close]);
+  }
+});
+
+test('Irodori packs a long word to the limit and never emits an overlong fallback', () => {
+  const long = 'A'.repeat(200);
+  assert.deepEqual(irodoriChunks(long).map(part => part.length), [100, 100, 21]);
+  const excessive = '<emphasis>'.repeat(6) + long + '</emphasis>'.repeat(6);
+  const chunks = irodoriChunks(excessive);
+  assert.ok(chunks.every(chunk => Array.from(chunk).length <= 100));
+  assert.equal(chunks.map(irodoriTranscript).join(''), long);
 });
 
 test('speech keeps every sentence and link label but excludes private reasoning, code, URLs and mentions', () => {
@@ -95,14 +118,14 @@ test('speech prefers a clause boundary and retains the entire answer across many
   const next = '明日は北部から天気が回復して日中は各地でよく晴れるので洗濯物を外に干すのも良さそうです。';
   const raw = (first + next).repeat(30);
   const parts = irodoriChunks(raw);
-  assert.deepEqual(parts.slice(0, 2), ['[calm] ' + first, '[calm] ' + next]);
+  assert.deepEqual(parts.slice(0, 2), ['[calm] ' + first + next + first, '[calm] ' + next + first]);
   const chunks = parts.map(irodoriTranscript);
   assert.equal(chunks.join(''), raw);
-  assert.ok(chunks.every(part => part.length > 0 && Array.from(part).length <= 60));
+  assert.ok(chunks.every(part => part.length > 0 && Array.from(part).length <= 93));
 });
 
 test('Irodori avoids splitting compound words and quantities near the phrase limit', () => {
-  const forecast = '朝'.repeat(56) + ' ';
+  const forecast = '朝'.repeat(89) + ' ';
   assert.deepEqual(irodoriChunks(forecast + 'OpenWeatherMap forecast.'), [
     '[calm] ' + forecast, '[calm] OpenWeatherMap forecast.',
   ]);
@@ -110,14 +133,14 @@ test('Irodori avoids splitting compound words and quantities near the phrase lim
     'OpenWeatherMap', 'Irodori-TTS', '12.5℃', '-3.5℃', '12.3 °C', '−2.5〜8℃',
     '1/2', '５０％', 'マイナス1.5度', '30パーセント',
   ]) {
-    const prefix = '朝'.repeat(61 - word.length);
+    const prefix = '朝'.repeat(94 - word.length);
     const suffix = word + 'です。';
     assert.deepEqual(irodoriChunks(prefix + suffix), ['[calm] ' + prefix, '[calm] ' + suffix]);
   }
   const huge = '𠮷'.repeat(130) + 'A'.repeat(150);
   const chunks = irodoriChunks(huge).map(irodoriTranscript);
   assert.equal(chunks.join(''), huge);
-  assert.ok(chunks.every(part => part.isWellFormed() && Array.from(part).length <= 60));
+  assert.ok(chunks.every(part => part.isWellFormed() && Array.from(part).length <= 93));
 });
 
 test('Irodori keeps compound names intact when tags push the input over 100 characters', () => {

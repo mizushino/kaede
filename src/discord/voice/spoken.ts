@@ -1,4 +1,3 @@
-const MAX_LENGTH = 60;
 const trailingPunctuation = /[、，,。！？!?.」』）)；;%％℃]/;
 const pause = /[、，,；;。！？!?]/;
 const words = new Intl.Segmenter('ja', { granularity: 'word' });
@@ -36,27 +35,18 @@ function* wordBreaks(text: string) {
 
 // Prefer a pause within a long sentence, then a word boundary. Only split
 // inside a word if that single word exceeds the synthesis budget.
-export function* splitPhrases(text: string) {
-  const chars = Array.from(text);
-  const boundaries = new Set<number>();
-  if (chars.length > MAX_LENGTH) {
-    for (const { offset } of wordBreaks(text)) boundaries.add(offset);
-  }
-  for (let start = 0; start < chars.length;) {
-    let end = Math.min(start + MAX_LENGTH, chars.length);
-    if (end < chars.length) {
-      let fallback: number | undefined;
-      for (let i = end; i > start; --i) {
-        if (!boundaries.has(i)) continue;
-        if (pause.test(chars[i - 1])) { fallback = i; break; }
-        fallback ??= i;
-      }
-      // Even a hard cut through a long word must leave speech with the final punctuation.
-      end = fallback ?? (trailingPunctuation.test(chars[end]) ? end - 1 : end);
+export function phraseBoundary(text: string, chars: string[]) {
+  const boundaries = new Set(Array.from(wordBreaks(text), cut => cut.offset));
+  return (start: number, limit: number) => {
+    let fallback: number | undefined;
+    for (let i = limit; i > start; --i) {
+      if (!boundaries.has(i)) continue;
+      if (pause.test(chars[i - 1])) return i;
+      fallback ??= i;
     }
-    yield chars.slice(start, end).join('');
-    start = end;
-  }
+    // Leave a spoken character with the final punctuation after a hard cut.
+    return fallback ?? (limit > start + 1 && trailingPunctuation.test(chars[limit]) ? limit - 1 : limit);
+  };
 }
 
 export function speechMidpoint(text: string) {

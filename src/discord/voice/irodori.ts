@@ -1,4 +1,4 @@
-import { speechContent, speechMidpoint, splitPhrases } from './spoken.js';
+import { phraseBoundary, speechContent, speechMidpoint } from './spoken.js';
 
 export const MAX_INPUT = 100;
 
@@ -31,72 +31,99 @@ export function irodoriTranscript(raw: string) {
   return parseLine(raw).text;
 }
 
-function render({ text, marks }: ReturnType<typeof parseLine>, phrases: Iterable<string>) {
+const defaultTag = '[calm] ';
+
+function render({ text, marks }: ReturnType<typeof parseLine>, cut?: number) {
   const chunks: string[] = [];
-  const open: string[] = [];
-  let initial = '[calm] ';
+  const chars = Array.from(text);
+  // The API counts code points, but annotations use JS string indices.
+  const offsets = [0];
+  for (const char of chars) offsets.push(offsets.at(-1)! + char.length);
+  const midpoint = cut === undefined ? chars.length : offsets.indexOf(cut);
+  let boundary: ReturnType<typeof phraseBoundary> | undefined;
+  let open: string[] = [];
+  let initial = defaultTag;
   let next = 0;
-  let cursor = 0;
-  for (const phrase of phrases) {
-    const start = cursor;
-    const end = start + phrase.length;
+  let start = 0;
+
+  // Trial cuts must include the closing tags and must not consume annotations
+  // until we have chosen a boundary.
+  function format(stop: number) {
+    const from = offsets[start], end = offsets[stop];
+    const scopes = [...open];
+    let cursor = from, index = next;
     let lead = '';
-    let body = open.join('');
-    while (next < marks.length) {
-      const { at, tag } = marks[next];
+    let body = scopes.join('');
+    while (index < marks.length) {
+      const { at, tag } = marks[index];
       const closing = tag.startsWith('</');
-      // At a cut, finish the preceding scope but reserve new tags for the next line.
       if (at > end || (at === end && end < text.length && !closing)) break;
-      next++;
+      index++;
       body += text.slice(cursor, at);
       cursor = at;
       if (tag.startsWith('[')) {
-        if (at === start) lead ||= tag;
+        if (at === from) lead ||= tag;
         else body += tag;
       } else if (closing) {
-        if (open.at(-1) === '<' + tag.slice(2)) {
-          open.pop();
+        if (scopes.at(-1) === '<' + tag.slice(2)) {
+          scopes.pop();
           body += tag;
         }
       } else {
-        open.push(tag);
+        scopes.push(tag);
         body += tag;
       }
     }
     body += text.slice(cursor, end);
-    cursor = end;
-    if (!/[\p{L}\p{N}]/u.test(phrase)) continue;
-    if (!start && lead) initial = lead;
-    // Each API request is an independent utterance. Reopen continuing scopes
-    // in the next request and repair an omitted closing tag in the last one.
-    for (const tag of open.toReversed()) body += '</' + tag.slice(1);
-    chunks.push((lead || initial) + body);
+    for (const tag of scopes.toReversed()) body += '</' + tag.slice(1);
+    return { input: (lead || initial) + body, scopes, index, lead };
+  }
+
+  while (start < chars.length) {
+    const stop = start < midpoint ? midpoint : chars.length;
+    let limit = Math.min(start + MAX_INPUT, stop);
+    // Extending a phrase only adds text or tags. A closing tag already
+    // counted at a trial cut simply moves inside the extended phrase.
+    if (Array.from(format(limit).input).length > MAX_INPUT) {
+      let low = start, high = limit;
+      while (high - low > 1) {
+        const mid = Math.floor((high + low) / 2);
+        if (Array.from(format(mid).input).length <= MAX_INPUT) low = mid;
+        else high = mid;
+      }
+      limit = low;
+    }
+    // If the annotations alone exhaust the budget, keep the words audible.
+    const plain = limit === start;
+    if (plain) limit = Math.min(start + MAX_INPUT - defaultTag.length, stop);
+    if (limit < stop) {
+      boundary ??= phraseBoundary(text, chars);
+      limit = boundary(start, limit);
+    }
+    const part = format(limit);
+    const phrase = text.slice(offsets[start], offsets[limit]);
+    if (!start && part.lead) initial = part.lead;
+    if (/[\p{L}\p{N}]/u.test(phrase)) chunks.push(plain ? defaultTag + phrase : part.input);
+    open = part.scopes;
+    next = part.index;
+    start = limit;
   }
   return chunks;
 }
 
-// Both the input limit and an audio_too_long retry must split the spoken
-// words, never the English inside a tag. Plain diagnostic requests stay plain.
+// Only a service-requested retry needs a midpoint. Plain diagnostic
+// requests stay plain and tagged requests reopen scopes on both sides.
 export function bisectSpeech(input: string) {
   const line = input.startsWith('[') ? parseLine(input) : undefined;
   const text = line?.text ?? input;
   const cut = speechMidpoint(text);
   if (!cut) return;
-  const parts = [text.slice(0, cut), text.slice(cut)];
-  return line ? render(line, parts) : parts.map(part => part.trim());
-}
-
-function fitInput(input: string): string[] {
-  if (Array.from(input).length <= MAX_INPUT) return [input];
-  const parts = bisectSpeech(input);
-  if (parts) return parts.flatMap(fitInput);
-  // Excessive annotations around one indivisible word. Keep all spoken text.
-  return ['[calm] ' + irodoriTranscript(input)];
+  return line ? render(line, cut) : [text.slice(0, cut).trim(), text.slice(cut).trim()];
 }
 
 export function irodoriChunks(raw: string) {
   const line = parseLine(raw);
   // Keep numeric references audible. The server treats ASCII brackets as tags.
   line.text = line.text.replace(/\[(\p{N}[^\[\]\n]*)\]/gu, '［$1］');
-  return render(line, splitPhrases(line.text)).flatMap(fitInput);
+  return render(line);
 }
