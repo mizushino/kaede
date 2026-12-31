@@ -77,7 +77,7 @@ for path in ("/sys/class/drm", "/etc/vulkan/icd.d"):
 `;
   for (const [parent, worker] of [[false, true], [true, false], [true, true]]) {
     await promisify(execFile)(python, [
-      '-I', '-S', guard, JSON.stringify({ roots: [], read: [guard], voiceGpu: parent }),
+      '-I', '-S', '-W', 'error::DeprecationWarning', guard, JSON.stringify({ roots: [], read: [guard], voiceGpu: parent }),
       python, '-I', '-S', guard, JSON.stringify({ roots: [], read: [], voiceGpu: worker }),
       python, '-I', '-S', '-c', probe, parent && worker && process.arch === 'x64' ? 'yes' : 'no',
     ], { env: {}, timeout: 5000 });

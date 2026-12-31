@@ -25,6 +25,8 @@ def check(code):
 
 
 class PathRule(c.Structure):
+    # ctypes requires explicit "ms" layout for the packed 12-byte Landlock rule.
+    _layout_ = "ms"
     _pack_ = 1
     _fields_ = [("allowed_access", c.c_uint64), ("parent_fd", c.c_int32)]
 
