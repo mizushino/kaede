@@ -6,6 +6,7 @@ import { AudioPlayerStatus, getVoiceConnection, NetworkingStatusCode, VoiceConne
 import type { VoiceChannel } from 'discord.js';
 import OpusScript from 'opusscript';
 import { logger } from '../src/core/logger.js';
+import { OpusCodec } from '../src/discord/voice/opus.js';
 import type { Recognition } from '../src/discord/voice/speech.js';
 import { connectVoice } from '../src/discord/voice/transport.js';
 
@@ -19,6 +20,26 @@ const encoder = new OpusScript(48_000, 2);
 const tone = encoder.encode(pcm, 960);
 encoder.delete();
 const silence = Buffer.from([0xf8, 0xff, 0xfe]);
+
+test('Opus keeps simultaneous speakers and playback independent across 120 ms packets', t => {
+  const playback = new OpusCodec(48_000, 2);
+  t.after(() => playback.delete());
+  const speakers = Array.from({ length: 8 }, () => {
+    const decoder = new OpusCodec(16_000, 2);
+    t.after(() => decoder.delete());
+    return decoder;
+  });
+  // Six 20 ms silence frames in one constant-bitrate Opus packet.
+  const longest = Buffer.concat([Buffer.from([0xfb, 6]), ...Array(6).fill(silence.subarray(1))]);
+  for (const decoder of speakers) {
+    assert.equal(decoder.decode(longest).length, 6 * 320 * 4);
+  }
+  const packet = playback.encode(pcm, 960);
+  assert.deepEqual(packet, tone);
+  const expected = speakers[0].decode(packet);
+  assert.ok(expected.some(byte => byte !== 0));
+  for (const decoder of speakers.slice(1)) assert.deepEqual(decoder.decode(packet), expected);
+});
 
 // Use the actual library for the receiver, Opus streams, and player, but no Discord gateway or UDP.
 function fixture(t: TestContext, volume?: () => number, startRecognition?: (id: string) => Recognition) {
@@ -503,7 +524,7 @@ test('voice preserves quiet input below the old gate and distinguishes silent st
   start('unreadable');
   const quiet = Buffer.from(pcm);
   for (let i = 0; i < quiet.length; i += 2) quiet.writeInt16LE(Math.trunc(pcm.readInt16LE(i) / 240), i);
-  const encoder = new OpusScript(48_000, 2);
+  const encoder = new OpusCodec(48_000, 2);
   try {
     for (let i = 0; i < 50; i++) {
       mic.push(i < 30 ? silence : encoder.encode(quiet, 960));
@@ -527,8 +548,8 @@ test('voice preserves a stereo microphone with inverted channels that cancel in 
   const mic = start('speaker')!;
   const inverted = Buffer.from(pcm);
   for (let i = 0; i < pcm.length; i += 4) inverted.writeInt16LE(-pcm.readInt16LE(i), i + 2);
-  const encoder = new OpusScript(48_000, 2);
-  const original = new OpusScript(16_000, 1);
+  const encoder = new OpusCodec(48_000, 2);
+  const original = new OpusCodec(16_000, 1);
   let energy = 0;
   try {
     for (let i = 0; i < 20; i++) {
@@ -565,7 +586,7 @@ test('voice distinguishes lost media followed by silence from silence transmitte
   const stream = connection.receiver.subscriptions.get('speaker')!;
   stream.push(silence);
   const quiet = start('other')!;
-  const encoder = new OpusScript(48_000, 1, OpusScript.Application.VOIP);
+  const encoder = new OpusCodec(48_000, 1, OpusScript.Application.VOIP);
   try {
     for (let i = 0; i < 10; i++) quiet.push(encoder.encode(Buffer.alloc(1920), 960));
   } finally { encoder.delete(); }
@@ -586,7 +607,7 @@ test('voice plays 48 kHz stereo Opus in 20 ms frames, pads the tail and rejects 
   const frames = outgoing.filter(packet => !packet.equals(silence));
   assert.equal(frames.length, 3);
   assert.ok(!log.mock.calls.some(call => /無音挿入 [1-9]/.test(String(call.arguments[0]))));
-  const decoder = new OpusScript(48_000, 2);
+  const decoder = new OpusCodec(48_000, 2);
   try {
     const output = decoder.decode(frames[0]);
     assert.equal(output.length, pcm.length);

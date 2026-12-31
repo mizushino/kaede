@@ -4,8 +4,8 @@ import {
   NetworkingStatusCode, RTP_OPUS_PAYLOAD_TYPE, StreamType, VoiceConnectionStatus, type AudioReceiveStream, type VoiceUserData,
 } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
-import OpusScript from 'opusscript';
 import { logger } from '../../core/logger.js';
+import { OpusCodec } from './opus.js';
 import { bufferedPlaybackFrames, MAX_PCM_BYTES } from './pcm.js';
 import type { Recognition } from './speech.js';
 
@@ -70,7 +70,7 @@ type Reception = { received: number; decoded: number; silence: number };
 // Discord can send either a gap in packets or a run of encoded silence.
 // Keep the decoder local to one speaker, including across short pauses.
 function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats: Reception) {
-  const decoder = new OpusScript(16_000, 2);
+  const decoder = new OpusCodec(16_000, 2);
   const frames: Buffer[] = [];
   let bytes = 0, voiced = 0, quiet = 0, peakRms = 0;
   let segmented = false, switched = false;
@@ -193,7 +193,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
 
 // Encode on demand so live volume changes affect even a prefetched phrase.
 async function* packets(pcm: Output, hooks: Hooks, signal: AbortSignal, idle: NodeJS.Timeout, missedFrames: () => number) {
-  const encoder = new OpusScript(48_000, 2);
+  const encoder = new OpusCodec(48_000, 2);
   let previous: number | undefined;
   let lastPacketAt: number | undefined, maxInterval = 0;
   let gaps = 0, missing = 0, longest = 0;

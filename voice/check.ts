@@ -1,9 +1,9 @@
 import { parseArgs } from 'node:util';
 import { apiVoice, resolveBotEnv } from '../src/core/config.js';
+import { OpusCodec } from '../src/discord/voice/opus.js';
 import { prepareVoiceReferences } from '../src/discord/voice/references.js';
 import { bufferedPlaybackFrames } from '../src/discord/voice/pcm.js';
 import { createLocalASR, createSpeech, streamReply, type Speech } from '../src/discord/voice/speech.js';
-import OpusScript from 'opusscript';
 
 // Check both models and the actual Discord codec without logging in or using a microphone.
 const { values, positionals } = parseArgs({
@@ -30,8 +30,8 @@ if ('synthesize' in speech && !speech.remoteVoice) {
   }
 }
 const signal = AbortSignal.timeout(240_000);
-const encoder = new OpusScript(48_000, 2);
-const decoder = new OpusScript(16_000, 1);
+const encoder = new OpusCodec(48_000, 2);
+const decoder = new OpusCodec(16_000, 1);
 try {
   await speech.ready(signal);
   if (!('synthesize' in speech)) {

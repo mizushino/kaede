@@ -23,7 +23,7 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "discord.js": "^14.29.0",
     "node-cron": "^4.7.0",
-    "opusscript": "^0.0.8",
+    "opusscript": "^0.1.1",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
@@ -37,5 +37,10 @@
     "@types/node": "^26.6.12",
     "tsx": "^4.23.18",
     "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "prism-media@1.3.5": {
+      "opusscript": "$opusscript"
+    }
   }
 }

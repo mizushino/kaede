@@ -80,9 +80,9 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
       : '音声認識、Irodori-TTS v5 と Opus（npm run voice:setup）';
     await check(label, async () => {
       const { createLocalASR, createSpeech } = await import('../discord/voice/speech.js');
-      const { default: OpusScript } = await import('opusscript');
+      const { OpusCodec } = await import('../discord/voice/opus.js');
       await import('@discordjs/voice');
-      const codec = new OpusScript(48_000, 2);
+      const codec = new OpusCodec(48_000, 2);
       codec.delete();
       const { prepareVoiceReferences } = await import('../discord/voice/references.js');
       const references = remote ? {} : await prepareVoiceReferences(root, message => {
