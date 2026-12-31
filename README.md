@@ -415,7 +415,7 @@ AGENT_MODEL=llama3
 
 | 設定 | 用途 |
 | --- | --- |
-| `CODEX_MODELS` | `/model list` の候補をカンマ区切りで上書き |
+| `CODEX_MODELS` | `setup` と `/model list` のモデル候補をカンマ区切りで上書き |
 | `AGENT_REASONING_EFFORT` | `minimal`、`low`、`medium`、`high`、`xhigh` |
 | `CODEX_BASE_URL` / `CODEX_PATH` | OpenAI 互換の接続先と Codex 実行ファイルのパス |
 | `CODEX_SANDBOX_MODE` | `workspace-write`（既定）または `read-only` |

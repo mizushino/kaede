@@ -189,7 +189,7 @@ test('setup retains credentials and custom files, and never adds existing conten
 test('detailed wizard separates AI credentials and keeps only non-AI execution limits', async t => {
   const { root, p } = fixture(t);
   const detailed = [
-    ...basic.slice(0, 12), 'y', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'local', apiKey, 'n',
+    ...basic.slice(0, 12), 'y', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'その他（手入力）', 'local', apiKey, 'n',
     'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n', '11', '12',
     'y', 'y', '', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '3', '2', '15', '3', 'y',
   ];
@@ -346,7 +346,7 @@ test('incomplete state survives recovery and backup preserves large binary files
 test('credential rotation and choice of provider cover BYOK, Claude, ACP and Antigravity', async t => {
   const { root } = fixture(t);
   for (const [provider, setup] of [
-    ['copilot', ['byok', 'https://api.invalid/v1', 'openai', apiKey, 'my-model']],
+    ['copilot', ['byok', 'https://api.invalid/v1', 'openai', apiKey, 'その他（手入力）', 'my-model']],
     ['claude', ['key', apiKey, '']],
     ['acp', ['example', '--acp', apiKey, '']],
     ['antigravity', ['', '']],
@@ -363,6 +363,10 @@ test('credential rotation and choice of provider cover BYOK, Claude, ACP and Ant
     if (provider === 'copilot') assert.equal(env.COPILOT_PROVIDER_API_KEY, apiKey);
   }
 });
+
+function manual(label: string, value: string) {
+  return { [label + '（手入力）']: value, [label]: 'その他（手入力）' };
+}
 
 // Enter accepts every suggested value except for the named choices. In
 // particular, secrets from another destination must never be suggested.
@@ -586,14 +590,14 @@ test('setup binds the Growth API key and model to the selected endpoint and forg
   const current = () => resolveBotEnv(p.id, {}, root);
   const custom = {
     '振り返り用 AI': 'custom', '振り返り先 URL': 'https://a.invalid/v1/chat/completions',
-    '専用モデル名': 'growth-only', '専用 API キー': apiKey,
+    ...manual('専用モデル名', 'growth-only'), '専用 API キー': apiKey,
   };
-  await saveWizard(choose({ 'Discord Bot': token, 'モデル名': 'chat-only', 'GROWTH を有効化': 'y', ...custom }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, ...manual('モデル名', 'chat-only'), 'GROWTH を有効化': 'y', ...custom }), root, p.id, false);
   await saveWizard(choose({}), root, p.id, true);
   assert.equal(current().GROWTH_API_KEY, apiKey);
   assert.equal(current().GROWTH_MODEL, 'growth-only');
 
-  await saveWizard(choose({ '振り返り先 URL': 'https://b.invalid/v1/chat/completions', '専用モデル名': 'new' }), root, p.id, true);
+  await saveWizard(choose({ '振り返り先 URL': 'https://b.invalid/v1/chat/completions', ...manual('専用モデル名', 'new') }), root, p.id, true);
   assert.equal(current().GROWTH_API_KEY, undefined);
   assert.equal(current().GROWTH_MODEL, 'new');
   for (const mode of ['chat', 'local']) {
@@ -613,12 +617,12 @@ test('BYOK endpoint and API type changes clear saved keys, provider switches cle
   const current = () => resolveBotEnv(p.id, {}, root);
   await saveWizard(choose({
     '認証方式': 'byok', '接続先 URL': 'https://first.invalid', 'API キー': apiKey,
-    'モデル名': 'custom', 'Discord Bot': token,
+    ...manual('モデル名', 'custom'), 'Discord Bot': token,
   }), root, p.id, false);
   await saveWizard(choose({}), root, p.id, true);
   assert.equal(current().COPILOT_PROVIDER_API_KEY, apiKey);
   for (const fields of [{ '接続先 URL': 'https://second.invalid' }, { 'API 形式': 'azure' }]) {
-    await saveWizard(choose({ ...fields, 'モデル名': 'next' }), root, p.id, true);
+    await saveWizard(choose({ ...fields, ...manual('モデル名', 'next') }), root, p.id, true);
     assert.equal(current().COPILOT_PROVIDER_API_KEY, undefined);
     await saveWizard(choose({ 'API キー': apiKey }), root, p.id, true);
     assert.equal(current().COPILOT_PROVIDER_API_KEY, apiKey);
@@ -626,7 +630,7 @@ test('BYOK endpoint and API type changes clear saved keys, provider switches cle
   await saveWizard(choose({ '認証方式': 'cli' }), root, p.id, true);
   assert.equal(current().AGENT_MODEL, '');
   assert.equal(current().COPILOT_PROVIDER_API_KEY, undefined);
-  await saveWizard(choose({ 'モデル名': 'copilot-only' }), root, p.id, true);
+  await saveWizard(choose({ ...manual('モデル名', 'copilot-only') }), root, p.id, true);
   await saveWizard(choose({ 'AI プロバイダー': 'claude' }), root, p.id, true);
   assert.equal(current().AGENT_MODEL, '');
 });
@@ -635,7 +639,7 @@ test('changing an ACP executable or arguments clears all credentials projected i
   const { root, p } = fixture(t);
   await saveWizard(choose({
     'AI プロバイダー': 'acp', 'ACP CLI': 'first', 'CLI に渡す': apiKey,
-    'モデル名': 'custom', 'Discord Bot': token,
+    ...manual('モデル名', 'custom'), 'Discord Bot': token,
   }), root, p.id, false);
   for (const fields of [{ 'ACP CLI': 'second' }, { '起動引数': '--acp --another' }]) {
     fs.appendFileSync(path.join(p.state, '.env'), 'ACP_ENV_PROXY_SECRET=another-secret\n');

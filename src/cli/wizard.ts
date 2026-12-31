@@ -3,8 +3,9 @@ import path from 'node:path';
 import { validate as validCron } from 'node-cron';
 import { apiVoice, providers, sessionScope, validatePolicy, voiceApiBaseUrl } from '../core/config.js';
 import { chatSettings, readConversation } from '../core/customization.js';
+import { modelChoices } from '../core/model_choices.js';
 import { acceptanceRules } from '../growth/review.js';
-import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
+import { Cancelled, dialog, OperatorError, yesNo, type Choice, type ConsoleIO } from './dialog.js';
 import { locations, managementWarning, readSettings, safePath, validName, watchSettings, type Values } from './files.js';
 
 const enabled = (value: string) => /^(1|yes|true|on|enabled)$/i.test(value);
@@ -97,6 +98,17 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       return value;
     };
 
+    const model = async (label: string, key: 'AGENT_MODEL' | 'GROWTH_MODEL', required = false) => {
+      const growth = key === 'GROWTH_MODEL';
+      const choices: Choice[] = modelChoices(policy, growth && !!policy.GROWTH_CHAT_URL);
+      if (policy[key] && !choices.includes(policy[key])) choices.push([policy[key], '現在のモデル（' + policy[key] + '）']);
+      if (!required) choices.unshift(['', growth ? '通常会話と同じ' : 'プロバイダーの既定モデル']);
+      policy[key] = await ask(label, {
+        choices, initial: policy[key], custom: true, clearable: !required,
+        check: v => (!required && !v) || nonempty(v),
+      });
+    };
+
     const provider = await choose('AGENT_PROVIDER', 'AI プロバイダー', [...providers]);
     let changed = provider !== (previous.AGENT_PROVIDER || 'copilot');
     const key = ({ copilot: 'GITHUB_TOKEN', claude: 'ANTHROPIC_API_KEY', codex: 'CODEX_API_KEY' } as Values)[provider];
@@ -144,7 +156,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       if (provider === 'copilot') delete policy.COPILOT_MODEL;
       if (!previous.GROWTH_CHAT_URL) delete policy.GROWTH_MODEL;
     }
-    await field('AGENT_MODEL', 'モデル名' + (byok ? '' : '（空で既定）'), '', byok ? nonempty : undefined);
+    await model('モデル名', 'AGENT_MODEL', byok);
     await secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
     const mode = await choose('RESPONSE_MODE', '応答モード', ['mention', 'keyword', 'all', 'off']);
     if (mode === 'keyword') await field('RESPONSE_KEYWORDS', 'キーワード（カンマ区切り）', '', nonempty);
@@ -178,13 +190,13 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
           clearCredentials('GROWTH_API_KEY');
           delete policy.GROWTH_MODEL;
         }
-        await field('GROWTH_MODEL', '専用モデル名', '', nonempty);
+        await model('専用モデル名', 'GROWTH_MODEL', true);
         await secret('GROWTH_API_KEY', '専用 API キー（任意）', true);
       } else {
         delete policy.GROWTH_CHAT_URL;
         delete secrets.GROWTH_API_KEY;
         if (previous.GROWTH_CHAT_URL) delete policy.GROWTH_MODEL;
-        if (ai === 'chat') await field('GROWTH_MODEL', '振り返り用モデル（空で通常会話と同じ）');
+        if (ai === 'chat') await model('振り返り用モデル', 'GROWTH_MODEL');
       }
       if (curious && ai !== 'local') await toggle('GROWTH_TRAINING_ENABLED', '毎日自主練習する（会話がない日も AI を利用）', true);
       source = await toggle('GROWTH_SOURCE_ENABLED', '自己改修（コミットしたファイルを AI に送信）');

@@ -19,6 +19,7 @@ import {
 import { BaseProvider, asJsonObject } from './provider.js';
 import type { JsonObject, ProviderContext, ProviderOptions, ReasoningEffort } from './provider.js';
 import { logger } from '../core/logger.js';
+import { codexModelIds } from '../core/model_choices.js';
 import { sessionFile, readSessionFile, writeSessionFile, removeSessionFile } from './session_state.js';
 
 const THREAD_STATE_DIRNAME = 'codex-threads';
@@ -53,18 +54,7 @@ export class CodexCodeProvider extends BaseProvider {
    * can be overridden via the `CODEX_MODELS` env var (comma-separated).
    */
   static listModels(): Array<{ id: string; displayName: string; effort: string }> {
-    const raw = (process.env.CODEX_MODELS || '').trim();
-    const ids = raw
-      ? raw.split(',').map(value => value.trim()).filter(Boolean)
-      : [
-          'gpt-5.5',
-          'gpt-5.4',
-          'gpt-5.4-mini',
-          'gpt-5.3-codex',
-          'gpt-5.3-codex-spark',
-          'gpt-5.2',
-        ];
-    return ids.map(id => ({
+    return codexModelIds(process.env.CODEX_MODELS).map(id => ({
       id,
       displayName: id,
       effort: 'minimal/low/medium/high/xhigh',
