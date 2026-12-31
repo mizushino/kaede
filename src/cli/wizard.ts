@@ -416,14 +416,14 @@ function preview(print: ConsoleIO['print'], id: string, policy: Values, config: 
 }
 
 async function selectBot(ask: Ask, bots: string[]) {
-  const selected = await ask('操作を選択してください', {
+  const selected = bots.length ? await ask('操作を選択してください', {
     choices: [
       [':new', '新しい Bot を作成'],
       ...bots.map((id): Choice => [id, id + ' を設定']),
       [':exit', '終了'],
     ],
     initial: ':new',
-  });
+  }) : ':new';
   if (selected === ':exit') throw new Cancelled();
   if (selected !== ':new') return { id: selected, editing: true };
   const id = await ask('Bot 名（英数字、_、-）', { check: validName });

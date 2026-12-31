@@ -58,9 +58,11 @@ function input(answers: string[] = ['y']): ConsoleIO {
   };
 }
 
-test('setup creates a bot without echoing secrets, commits only workspace templates and works with list and doctor', t => {
+test('first setup skips the menu, creates a bot without echoing secrets and works with list and doctor', t => {
   const { root, p, cli } = fixture(t);
-  const output = cli(['setup'], ['', '../bad', 'sakura', ...basic]);
+  const output = cli(['setup'], ['../bad', 'sakura', ...basic]);
+  assert.match(output, /Bot 名（英数字/);
+  assert.doesNotMatch(output, /操作を選択してください|新規作成しますか/);
   assert.match(output, /設定を保存しました/);
   assert.match(output, /Git ローカルに作成/);
   assert.match(output, /成長機能の利用レベル/);
@@ -167,15 +169,20 @@ test('setup is the only bot configuration command and defaults to cancelling an 
   const cancel = cli(['setup', p.id], ['']);
   assert.match(cancel, /sakura を新規作成しますか.*\[n\]/);
   assert.doesNotMatch(cancel, /AI プロバイダー/);
-  const exit = cli(['setup'], ['2']);
-  assert.match(exit, /1\) 新しい Bot を作成\s+2\) 終了/);
-  assert.doesNotMatch(exit, /Bot 名|変更する項目/);
+  const first = cli(['setup'], [':cancel']);
+  assert.match(first, /Bot 名（英数字/);
+  assert.match(first, /中止しました/);
+  assert.doesNotMatch(first, /新しい Bot を作成|変更する項目/);
   assert.deepEqual(fs.readdirSync(root), before);
 });
 
 test('the setup menu can go back and switch bots without changing the previous selection', async t => {
   const { root, cli } = fixture(t);
-  for (const id of ['new', 'exit']) await saveWizard(choose({ 'Discord Bot': token }), root, id);
+  await saveWizard(choose({ 'Discord Bot': token }), root, 'new');
+  const exit = cli(['setup'], ['3']);
+  assert.match(exit, /1\) 新しい Bot を作成\s+2\) new を設定\s+3\) 終了/);
+  assert.doesNotMatch(exit, /Bot 名|変更する項目/);
+  await saveWizard(input(['', 'exit', ...basic]), root);
   const output = cli(['setup'], ['2', ':back', '3', '5', '4', '1']);
   assert.match(output, /2\) exit を設定\s+3\) new を設定\s+4\) 終了/);
   assert.doesNotMatch(output, /新規作成しますか|Discord Bot トークン.*非表示/);
