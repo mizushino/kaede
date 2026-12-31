@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source "$(dirname "$0")/download.sh"
-cd "$(dirname "$0")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source voice/download.sh
 mkdir -p .voice/{Haas-ASR,Haas-ja-v1.5-int8}
 cd .voice
 

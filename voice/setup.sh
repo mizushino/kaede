@@ -17,10 +17,13 @@ fi
 umask 077
 python3 -m venv .voice/venv
 .voice/venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir -r voice/requirements.txt
-bash voice/setup-asr.sh
-if [[ ${1:-} == --asr-only ]]; then
-  npm run voice:check -- --asr-only
-else
-  bash voice/setup-irodori.sh
-  npm run voice:check
-fi
+# Share per-host download preferences across both stages, keeping their
+# working directory and shell variables out of the final check.
+(
+  root=$PWD
+  source "$root/voice/setup-asr.sh"
+  if [[ ${1:-} != --asr-only ]]; then
+    source "$root/voice/setup-irodori.sh"
+  fi
+)
+npm run voice:check -- "$@"

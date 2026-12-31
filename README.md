@@ -180,7 +180,7 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 
 **モデルの取得中に `curl: (6) Could not resolve host` が出る場合**
 
-WSL2 などで IPv4 と IPv6 を同時に問い合わせると、Hugging Face の転送先（例 `us.aws.cdn.hf.co`）を名前解決できないことがあります。curl が終了コード 6 を返すと、セットアップは同じ URL から IPv4 だけで自動的に再試行します。`IPv4 で再試行します` と表示される前に同じエラーが数回出ても、処理を中断せずにお待ちください。OS の DNS 設定や `/etc/hosts` の変更は不要です。
+WSL2 などで IPv4 と IPv6 を同時に問い合わせると、Hugging Face の転送先（例 `us.aws.cdn.hf.co`）を名前解決できないことがあります。セットアップは自動で IPv4 に切り替えて再試行します。取得と SHA-256 の検証に成功すると、同じ実行中は音声合成モデルを含め、同じ配布元のファイルを最初から IPv4 で取得します。OS の DNS 設定や `/etc/hosts` の変更は不要です。
 
 IPv4 でも名前解決に失敗する場合は DNS 設定を確認してください。DNS over HTTPS を利用できる環境では、セットアップの curl にだけ問い合わせ先を指定できます。以下は Cloudflare の例です。再実行時は `.voice/` 内の SHA-256 が一致するファイルを再利用します。
 
