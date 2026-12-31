@@ -41,13 +41,17 @@ npm ci
 
 ### 3. 対話形式でボットを作成する
 
-Kaede のルートで実行します。ここではボット名を `sakura` とします。名前を省略した `npm run init` では最初にボット名を聞かれます。
+Kaede のルートで次のコマンドを実行します。
 
 ```sh
-npm run init -- sakura
+npm run setup
 ```
 
-ボット名を指定し、既定の Copilot と CLI 認証で始める場合、[基本設定は 4 区分、計 12 問](docs/management.md#対話例)です。AI、Discord、会話スタイル、機能の順に進みます。モデル名や性格は番号で選べます。候補にないモデル名は「その他（手入力）」で指定できます。
+Enter で「新しい Bot を作成」を選び、ボット名を入力します。ここでは `sakura` とします。登録済みのボットを変更する場合は、一覧から番号で選びます。
+
+`npm run setup -- sakura` のように名前を直接指定することもできます。登録済みなら再設定に進みます。未登録なら新規作成の確認が表示されるので、`y` で続行するか、Enter で中止します。
+
+新規作成で既定の Copilot と CLI 認証を使う場合、[基本設定は 4 区分、計 12 問](docs/management.md#対話例)です。AI、Discord、会話スタイル、機能の順に進みます。モデル名や性格は番号で選べます。候補にないモデル名は「その他（手入力）」で指定できます。
 
 Discord Bot トークンは必須です。トークンやキーの入力は表示されません。Bot 管理者には自分の Discord ユーザー ID を指定できます。**管理者が未設定の場合、`/restart`、`/function`、`/schedule` は使えず、ツールの承認依頼には Bot 以外のユーザーが回答できます。**
 
@@ -624,7 +628,7 @@ AI の学習提案に形式の誤りや存在しない会話への参照があ�
 
 ### 1. ワークスペース専用の Git 履歴を作る
 
-`npm run init -- sakura` では既定で `workspace/sakura/` にローカルの Git 履歴を作成します。履歴がない既存ワークスペースでは、`npm run setup -- sakura` の詳細設定でローカル Git を有効にするか、Kaede のルートから次を一度だけ実行します。
+`npm run setup` でボット `sakura` を新規作成すると、既定で `workspace/sakura/` にローカルの Git 履歴を作成します。履歴がない既存ワークスペースでは、`npm run setup -- sakura` の詳細設定でローカル Git を有効にするか、Kaede のルートから次を一度だけ実行します。
 
 ```sh
 export AGENT=sakura
@@ -899,7 +903,7 @@ AGENT=sakura npm run growth -- doctor
 
 ### PM2 で常駐させる
 
-同梱の [ecosystem.config.cjs](ecosystem.config.cjs) は `AGENT=kaede` で起動します。`npm run init -- kaede` で作成するか、設定の `env.AGENT` を作成済みのボット名に変更してください。複数起動する場合は `apps` に名前と `AGENT` の異なる定義を追加します。
+同梱の [ecosystem.config.cjs](ecosystem.config.cjs) は `AGENT=kaede` で起動します。`npm run setup -- kaede` で作成するか、設定の `env.AGENT` を作成済みのボット名に変更してください。複数起動する場合は `apps` に名前と `AGENT` の異なる定義を追加します。
 
 `/restart` は同じボットを再起動します。`/restart env:sakura` で一時的に対象を切り替えます。監督プロセスが管理者と対象を再確認し、30 秒で 3 回まで再起動します。PM2 から再起動すると `env.AGENT` の指定に戻ります。
 

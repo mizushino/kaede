@@ -5,8 +5,7 @@ import { locations } from './files.js';
 import { login } from './login.js';
 
 const help = [
-  'npm run init [-- Bot名]',
-  'npm run setup -- Bot名',
+  'npm run setup [-- Bot名]',
   'npm run list',
   'npm run login [-- Bot名]',
   'npm run doctor [-- Bot名]',
@@ -24,14 +23,9 @@ async function run(io: ConsoleIO) {
     if (!await doctor(io, root, name ?? process.env.AGENT ?? '')) process.exitCode = 1;
     return;
   }
-  if (name || action === 'init') {
-    const p = name && locations(root, name);
-    if (!args.length && (action === 'init' || action === 'setup')) {
-      return saveWizard(io, root, name, action === 'setup');
-    }
-    if (p && !args.length && action === 'backup') return backup(io, p);
-    if (p && args.length <= 1 && action === 'restore') return restore(io, p, args[0]);
-  }
+  if (action === 'setup' && !args.length) return saveWizard(io, root, name);
+  if (action === 'backup' && name && !args.length) return backup(io, locations(root, name));
+  if (action === 'restore' && name && args.length <= 1) return restore(io, locations(root, name), args[0]);
   throw new OperatorError(help);
 }
 

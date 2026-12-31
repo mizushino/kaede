@@ -41,7 +41,7 @@ function usesTemplate(file: string, policy: Values) {
   return true;
 }
 
-// Only provision newly enabled features during setup. User files always win.
+// For existing bots, only provision newly enabled features. User files always win.
 function installTemplates(p: Paths, draft: string, policy: Values, previous?: Values) {
   const { files } = tree(p.template);
   if (files.some(f => /(^|[/\\])(\.env($|\.)|\.git([/\\]|$)|policy\.json$)/.test(f))) {
@@ -59,20 +59,21 @@ function installTemplates(p: Paths, draft: string, policy: Values, previous?: Va
   return added;
 }
 
-export async function saveWizard(io: ConsoleIO, root: string, name: string | undefined, setup: boolean) {
+export async function saveWizard(io: ConsoleIO, root: string, name?: string) {
   const { p, policy, previous, secrets, config, personality, git: createRepo, repairs, checkSettings,
-    saveChat, savePolicy, saveSecrets } = await configure(io, root, name, setup);
+    saveChat, savePolicy, saveSecrets } = await configure(io, root, name);
+  const editing = previous !== undefined;
   const recovery = 'repair-' + Date.now();
   let savedOriginal = false;
   await transaction(p, async (stage, move) => {
-    checkPaths(p, setup ? p.id : undefined);
-    if (!setup && existsSync(p.state)) {
+    checkPaths(p, editing ? p.id : undefined);
+    if (!editing && existsSync(p.state)) {
       throw new OperatorError('同名の Bot または保存先が既にあります。');
     }
     const draft = path.join(stage, 'workspace');
     mkdir(draft);
     const templates = installTemplates(p, draft, policy, previous);
-    if (!setup) {
+    if (!editing) {
       unlinkSync(path.join(draft, 'config.json'));
       unlinkSync(path.join(draft, 'personality.md'));
     }
@@ -85,14 +86,14 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
     if (createRepo) {
       await initWorkspace({ WORKSPACE_DIR: draft, AGENT_NAME: p.id }, 'local');
       // Only new workspaces receive an initial template commit. Existing files
-      // are never included, even when the operator enables Git during setup.
-      if (!setup) {
+      // are never included when enabling Git for an existing bot.
+      if (!editing) {
         await git(draft, ['--literal-pathspecs', 'add', '--', ...templates]);
         await git(draft, ['commit', '-qm', 'Install Kaede workspace templates']);
         await git(draft, ['branch', '-f', 'growth/' + p.id, 'HEAD']);
       }
     }
-    if (!setup) move(draft, p.work);
+    if (!editing) move(draft, p.work);
     else {
       checkSettings!();
       if (createRepo) move(path.join(draft, '.git'), path.join(p.work, '.git'));
@@ -107,8 +108,8 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
         for (const f of ['config.json', 'personality.md']) move(path.join(draft, f), path.join(p.work, f), true);
       }
     }
-    if (saveSecrets) move(path.join(stage, '.env'), path.join(p.state, '.env'), setup);
-    if (savePolicy) move(path.join(stage, 'policy.json'), path.join(p.state, 'policy.json'), setup);
+    if (saveSecrets) move(path.join(stage, '.env'), path.join(p.state, '.env'), editing);
+    if (savePolicy) move(path.join(stage, 'policy.json'), path.join(p.state, 'policy.json'), editing);
   });
   if (savedOriginal) io.print('修復前の原本を .kaede/.backups/' + p.id + '/' + recovery + '/ に保管しました。');
   io.print('設定を保存しました。');

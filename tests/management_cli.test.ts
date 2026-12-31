@@ -58,9 +58,9 @@ function input(answers: string[] = ['y']): ConsoleIO {
   };
 }
 
-test('init prompts without echo, commits only workspace templates and works with list and doctor', t => {
+test('setup creates a bot without echoing secrets, commits only workspace templates and works with list and doctor', t => {
   const { root, p, cli } = fixture(t);
-  const output = cli(['init'], ['../bad', 'sakura', ...basic]);
+  const output = cli(['setup'], ['', '../bad', 'sakura', ...basic]);
   assert.match(output, /設定を保存しました/);
   assert.match(output, /Git ローカルに作成/);
   assert.match(output, /成長機能の利用レベル/);
@@ -103,7 +103,7 @@ test('login gives the provider exclusive stdin and the selected bot home, never 
   fs.mkdirSync(bin);
   const env = { PATH: bin, HOME: root, AGENT: 'wrong', CLAUDE_CONFIG_DIR: root, CODEX_HOME: root,
     CLAUDE_CODE_OAUTH_TOKEN: 'other-token', GITHUB_TOKEN: 'other-token', SSH_CONNECTION: 'remote' };
-  const setup = cli(['init', p.id], ['claude', 'cli', ...basic.slice(3)]);
+  const setup = cli(['setup', p.id], ['y', 'claude', 'cli', ...basic.slice(3)]);
   assert.match(setup, /npm run login -- sakura/);
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   assert.match(cli(['doctor', p.id], [], 1), /npm run login -- sakura/);
@@ -133,7 +133,7 @@ test('login routes SSH sessions, skips keys and refuses redirected authenticatio
   const home = path.join(p.state, 'home');
   const env = { PATH: bin, SSH_TTY: '/dev/pts/1', AGENT: p.id };
   fs.mkdirSync(bin);
-  await saveWizard(input(basic), root, p.id, false);
+  await saveWizard(input(['y', ...basic]), root, p.id);
   assert.match(cli(['login'], [], 0, env), /設定済み/);
   assert.equal(fs.existsSync(home), false);
   fs.writeFileSync(path.join(p.state, '.env'), 'DISCORD_BOT_TOKEN=test');
@@ -153,13 +153,66 @@ test('login routes SSH sessions, skips keys and refuses redirected authenticatio
   assert.equal(fs.statSync(path.join(home, '.codex')).mode & 0o777, 0o700);
 });
 
+test('setup is the only bot configuration command and defaults to cancelling an unknown name', t => {
+  const { root, p, cli } = fixture(t);
+  const scripts = JSON.parse(read('package.json')).scripts;
+  assert.equal(scripts.init, undefined);
+  assert.match(scripts.setup, /index\.ts setup$/);
+  const before = fs.readdirSync(root);
+  const help = cli(['setup', '--help']);
+  assert.match(help, /npm run setup \[-- Bot名\]/);
+  assert.doesNotMatch(help, /npm run init/);
+  assert.match(cli(['init', p.id], [], 1), /npm run setup/);
+  assert.match(cli(['list']), /npm run setup/);
+  const cancel = cli(['setup', p.id], ['']);
+  assert.match(cancel, /sakura を新規作成しますか.*\[n\]/);
+  assert.doesNotMatch(cancel, /AI プロバイダー/);
+  const exit = cli(['setup'], ['2']);
+  assert.match(exit, /1\) 新しい Bot を作成\s+2\) 終了/);
+  assert.doesNotMatch(exit, /Bot 名|変更する項目/);
+  assert.deepEqual(fs.readdirSync(root), before);
+});
+
+test('the setup menu can go back and switch bots without changing the previous selection', async t => {
+  const { root, cli } = fixture(t);
+  for (const id of ['new', 'exit']) await saveWizard(choose({ 'Discord Bot': token }), root, id);
+  const output = cli(['setup'], ['2', ':back', '3', '5', '4', '1']);
+  assert.match(output, /2\) exit を設定\s+3\) new を設定\s+4\) 終了/);
+  assert.doesNotMatch(output, /新規作成しますか|Discord Bot トークン.*非表示/);
+  assert.match(output, /設定を保存しました/);
+  assert.equal(resolveBotEnv('exit', {}, root).ENABLE_FUNCTION_TOOLS, '1');
+  assert.equal(resolveBotEnv('new', {}, root).ENABLE_FUNCTION_TOOLS, '0');
+  const named = cli(['setup', 'new'], ['5', '1', '1']);
+  assert.match(named, /変更する項目/);
+  assert.doesNotMatch(named, /新しい Bot を作成|新規作成しますか/);
+  assert.equal(resolveBotEnv('new', {}, root).ENABLE_FUNCTION_TOOLS, '1');
+});
+
+test('setup refuses incomplete or unreadable existing settings before asking to create a bot', async t => {
+  const { root, p } = fixture(t);
+  const io = input();
+  const prompts = t.mock.method(io, 'read');
+  fs.mkdirSync(p.work, { recursive: true });
+  fs.writeFileSync(path.join(p.work, 'notes'), 'preserve this');
+  await assert.rejects(saveWizard(io, root, p.id), /保存先/);
+  fs.mkdirSync(p.state, { recursive: true });
+  fs.writeFileSync(path.join(p.state, '.env'), 'DISCORD_BOT_TOKEN=' + token);
+  await assert.rejects(saveWizard(io, root, p.id), /保存先/);
+  fs.writeFileSync(path.join(p.state, 'policy.json'), '{');
+  await assert.rejects(saveWizard(io, root, p.id), /policy\.json.*バックアップ/);
+  assert.equal(prompts.mock.callCount(), 0);
+  assert.equal(read(path.join(p.state, 'policy.json')), '{');
+  assert.equal(read(path.join(p.state, '.env')), 'DISCORD_BOT_TOKEN=' + token);
+  assert.deepEqual(fs.readdirSync(p.work), ['notes']);
+});
+
 test('wizard supports retries, cancellation, EOF and safe name handling before writes', t => {
   const { root, p, cli } = fixture(t);
   const before = fs.readdirSync(root);
-  assert.match(cli(['init', p.id], ['claude', ':back', 'acp', ':cancel']), /中止/);
-  assert.match(cli(['init', p.id], ['copilot']), /中止/);
-  assert.match(cli(['init', p.id], [...basic.slice(0, -1), 'n']), /中止/);
-  cli(['init', '../unsafe'], [], 1);
+  assert.match(cli(['setup', p.id], ['y', 'claude', ':back', 'acp', ':cancel']), /中止/);
+  assert.match(cli(['setup', p.id], ['y', 'copilot']), /中止/);
+  assert.match(cli(['setup', p.id], ['y', ...basic.slice(0, -1), 'n']), /中止/);
+  cli(['setup', '../unsafe'], [], 1);
   assert.deepEqual(fs.readdirSync(root), before);
 });
 
@@ -171,8 +224,8 @@ test('TTY does not echo secrets pasted together with the preceding visible answe
   t.after(() => io.close());
   let log = '';
   stdout.on('data', chunk => { log += chunk; });
-  const save = saveWizard(io, root, p.id, false);
-  stdin.write(basic.join('\r') + '\r');
+  const save = saveWizard(io, root, p.id);
+  stdin.write(['y', ...basic].join('\r') + '\r');
   await save;
   assert.match(log, /codex/);
   assert.doesNotMatch(log, /SAMPLE-token|private-test-key/);
@@ -183,11 +236,11 @@ test('TTY does not echo secrets pasted together with the preceding visible answe
 
 test('setup retains credentials and custom files, and never adds existing contents to Git', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(input([...basic.slice(0, -1), '3', 'git', 'n', '1']), root, p.id, false);
+  await saveWizard(input(['y', ...basic.slice(0, -1), '3', 'git', 'n', '1']), root, p.id);
   fs.writeFileSync(path.join(p.work, 'notes'), 'private');
-  await assert.rejects(saveWizard(input(basic), root, p.id, false));
+  await assert.rejects(saveWizard(input(['1', p.id]), root), /既に/);
   await saveWizard(choose({ '応答モード': 'keyword', 'キーワード': 'さくら' },
-    ['3', 'style', 'その他（手入力）', '見出し付き', '3', 'git', 'y']), root, p.id, true);
+    ['3', 'style', 'その他（手入力）', '見出し付き', '3', 'git', 'y']), root, p.id);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.CODEX_API_KEY, apiKey);
   assert.equal(env.DISCORD_BOT_TOKEN, token);
@@ -200,7 +253,7 @@ test('setup retains credentials and custom files, and never adds existing conten
 test('detailed wizard separates AI credentials and keeps only non-AI execution limits', async t => {
   const { root, p } = fixture(t);
   const detailed = [
-    ...basic.slice(0, 4), token, '11', '', '', '', '', '', 'local',
+    'y', ...basic.slice(0, 4), token, '11', '', '', '', '', '', 'local',
     'custom', '12', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'その他（手入力）', 'local', apiKey, 'n',
     'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n',
     '3', 'effort', 'medium', '3', 'approval', 'read',
@@ -208,7 +261,7 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
   ];
   const io = input(detailed);
   const output = t.mock.method(io, 'print');
-  await saveWizard(io, root, p.id, false);
+  await saveWizard(io, root, p.id);
   const summary = output.mock.calls.map(call => call.arguments[0]).join('\n');
   assert.match(summary, /ボイスチャット.*Irodori-TTS v5.*CPU/);
   assert.match(summary, /npm run voice:setup$/m);
@@ -237,7 +290,7 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
 
 test('authenticated backup scope, restore preview, integrity failure and prior-version rollback', async t => {
   const { root, p, cli } = fixture(t);
-  await saveWizard(input(basic), root, p.id, false);
+  await saveWizard(input(['y', ...basic]), root, p.id);
   fs.writeFileSync(path.join(p.state, 'history'), 'private');
   const result = cli(['backup', p.id]);
   const id = fs.readdirSync(p.backups)[0];
@@ -262,10 +315,10 @@ test('authenticated backup scope, restore preview, integrity failure and prior-v
 test('reject links, unsafe templates and conflicting storage domains, roll back partial publication', async t => {
   const { root, p } = fixture(t);
   fs.writeFileSync(path.join(p.template, '.env'), 'PRIVATE');
-  await assert.rejects(saveWizard(input(basic), root, p.id, false), /テンプレート/);
+  await assert.rejects(saveWizard(input(['y', ...basic]), root, p.id), /テンプレート/);
   assert.equal(fs.existsSync(p.work), false);
   fs.unlinkSync(path.join(p.template, '.env'));
-  await saveWizard(input(basic), root, p.id, false);
+  await saveWizard(input(['y', ...basic]), root, p.id);
   fs.symlinkSync(p.state, path.join(p.work, 'escape'));
   await assert.rejects(backup(input(), p), /リンク/);
   assert.equal(fs.existsSync(p.backups), false);
@@ -297,7 +350,7 @@ test('management recovers a crashed lock but preserves interrupted file moves fo
     await assert.rejects(transaction(p, async () => {}), /他の管理処理/);
   });
   assert.equal(crash(false), 76);
-  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id);
   const file = path.join(p.work, 'personality.md');
   const original = read(file);
   assert.equal(crash(true), 76);
@@ -313,7 +366,7 @@ test('management recovers a crashed lock but preserves interrupted file moves fo
   assert.ok(messages.some(line => line.includes(stage)));
   assert.throws(() => resolveBotEnv(p.id, {}, root), /doctor/);
   await assert.rejects(transaction(p, async () => {}), /moves\.jsonl/);
-  await assert.rejects(saveWizard(choose({}), root, p.id, true), /moves\.jsonl/);
+  await assert.rejects(saveWizard(choose({}), root, p.id), /moves\.jsonl/);
   await transaction(locations(root, 'other'), async () => {});
   assert.equal(read(saved), original);
   assert.equal(read(file), 'new');
@@ -341,7 +394,7 @@ test('a partially published credential change stops only the target bot', async 
 
 test('incomplete state survives recovery and backup preserves large binary files', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(input(basic), root, p.id, false);
+  await saveWizard(input(['y', ...basic]), root, p.id);
   const target = path.join(p.work, 'asset.bin');
   const bytes = Buffer.alloc(200000, 0xfa);
   fs.writeFileSync(target, bytes);
@@ -364,8 +417,8 @@ test('credential rotation and choice of provider cover BYOK, Claude, ACP and Ant
     ['acp', ['example', '--acp', apiKey, '']],
     ['antigravity', ['', '']],
   ] as const) {
-    const answers = [provider, ...setup, ...basic.slice(4, -1), '3', 'git', 'n', '1'];
-    await saveWizard(input(answers), root, provider, false);
+    const answers = ['y', provider, ...setup, ...basic.slice(4, -1), '3', 'git', 'n', '1'];
+    await saveWizard(input(answers), root, provider);
     const paths = locations(root, provider);
     const env = resolveBotEnv(provider, {}, root);
     assert.equal(env.AGENT_PROVIDER, provider);
@@ -381,7 +434,7 @@ function manual(label: string, value: string) {
   return { [label + '（手入力）']: value, [label]: 'その他（手入力）' };
 }
 
-// Enter accepts every suggested value except for the named choices. In
+// Confirm creation, then accept the defaults except for the named choices. In
 // particular, secrets from another destination must never be suggested.
 function choose(overrides: Record<string, string | undefined>, edits: string[] = []): ConsoleIO {
   let last = '';
@@ -393,6 +446,7 @@ function choose(overrides: Record<string, string | undefined>, edits: string[] =
       assert.doesNotMatch(label, /SAMPLE-token|private-test-key/);
       assert.notEqual(label, last, 'unexpected retry: ' + label);
       last = label;
+      if (label.includes('を新規作成しますか')) return 'y';
       if (label.startsWith('保存前の操作')) reviewing = true;
       if (reviewing) return remaining.shift();
       return Object.entries(overrides).find(([key]) => label.startsWith(key))?.[1] ?? '';
@@ -400,15 +454,16 @@ function choose(overrides: Record<string, string | undefined>, edits: string[] =
   };
 }
 
-test('default init only needs the Discord token and save confirmation and creates a local history', async t => {
+test('default setup creates a local history and only requires the Discord token and confirmations', async t => {
   const { root, p } = fixture(t);
   const io = choose({ 'Discord Bot': token });
   const prompts = t.mock.method(io, 'read');
   const log = t.mock.method(io, 'print');
   const network = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network request'); });
-  await saveWizard(io, root, p.id, false);
+  await saveWizard(io, root, p.id);
   assert.equal(network.mock.callCount(), 0);
-  const labels = prompts.mock.calls.map(c => c.arguments[0]);
+  const [confirmation, ...labels] = prompts.mock.calls.map(c => c.arguments[0]);
+  assert.match(confirmation, /sakura.*新規作成.*\[n\]/);
   assert.deepEqual(labels.filter(s => !s.includes('（番号）') && !s.includes('(y/n)')).map(s => s.split('（')[0]),
     ['Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID']);
   assert.deepEqual(labels.map(label => label.split('（')[0]), [
@@ -447,7 +502,7 @@ test('review edits just the selected questions, keeping answers and synchronizin
     '2', '11', '2', // local voice
   ]);
   const prompts = t.mock.method(io, 'read');
-  await saveWizard(io, root, p.id, false);
+  await saveWizard(io, root, p.id);
   const labels = prompts.mock.calls.map(c => c.arguments[0]);
   for (const label of ['AI プロバイダー', '認証方式', 'Discord Bot トークン', '成長機能の利用レベル']) {
     assert.equal(labels.filter(p => p.startsWith(label)).length, 1);
@@ -468,27 +523,27 @@ test('review edits just the selected questions, keeping answers and synchronizin
 
 test('review cancellation discards all edits and :back replays only the answers before the edit', async t => {
   const { root, p } = fixture(t);
-  const basicAnswers = ['', '', '', token, '', '', '', '', '', '', '', ''];
+  const basicAnswers = ['y', '', '', '', token, '', '', '', '', '', '', '', ''];
   const before = fs.readdirSync(root);
   for (const cancel of ['', '4', ':cancel']) {
-    await assert.rejects(saveWizard(input([...basicAnswers, '2', '3', '2', '3', 'git', 'n', cancel]), root, p.id, false));
+    await assert.rejects(saveWizard(input([...basicAnswers, '2', '3', '2', '3', 'git', 'n', cancel]), root, p.id));
     assert.deepEqual(fs.readdirSync(root), before);
   }
-  await saveWizard(input([...basicAnswers, '2', '9', '2', '2', '6', '2', ':back', '3', '1']), root, p.id, false);
+  await saveWizard(input([...basicAnswers, '2', '9', '2', '2', '6', '2', ':back', '3', '1']), root, p.id);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.RESPONSE_MODE, 'all');
   assert.equal(env.RESPONSE_KEYWORDS, undefined);
   assert.equal(readConversation(p.work).config?.clarification, 'ask');
   const original = tree(p.work).digest;
-  await assert.rejects(saveWizard(input(['8', 'style', '2', '2', '4', 'unused-token', '4']), root, p.id, true));
+  await assert.rejects(saveWizard(input(['8', 'style', '2', '2', '4', 'unused-token', '4']), root, p.id));
   assert.equal(tree(p.work).digest, original);
   assert.equal(resolveBotEnv(p.id, {}, root).DISCORD_BOT_TOKEN, token);
 });
 
 test('growth presets respect a Git opt-out unless the final selection requires a local history', async t => {
   const { root, p } = fixture(t);
-  const answers = ['', '', '', token, '123', '', '', '', '', '', '', '2', '3', 'git', 'n', '2', '12', '5'];
-  await saveWizard(input([...answers, '1']), root, p.id, false);
+  const answers = ['y', '', '', '', token, '123', '', '', '', '', '', '', '2', '3', 'git', 'n', '2', '12', '5'];
+  await saveWizard(input([...answers, '1']), root, p.id);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.GROWTH_TRAINING_ENABLED, '1');
   assert.equal(env.GROWTH_SOURCE_ENABLED, '1');
@@ -496,7 +551,7 @@ test('growth presets respect a Git opt-out unless the final selection requires a
   assert.equal(env.GROWTH_PUSH, '0');
   assert.equal(await git(p.work, ['remote']), '');
   assert.ok((await git(p.work, ['ls-files'])).includes('knowledge/conversation.md'));
-  await saveWizard(input([...answers, '2', '12', '2', '1']), root, 'local', false);
+  await saveWizard(input([...answers, '2', '12', '2', '1']), root, 'local');
   const local = resolveBotEnv('local', {}, root);
   assert.equal(local.GROWTH_REFLECT_WITH_AI, '0');
   assert.equal(local.GROWTH_TRAINING_ENABLED, '0');
@@ -506,13 +561,13 @@ test('growth presets respect a Git opt-out unless the final selection requires a
 
 test('editing individual growth settings never turns legacy inactive flags into opt-ins on Enter', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token, '成長機能の利用レベル': '2' }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, '成長機能の利用レベル': '2' }), root, p.id);
   const policyFile = path.join(p.state, 'policy.json');
   const policy = JSON.parse(read(policyFile));
   fs.writeFileSync(policyFile, JSON.stringify({ ...policy, GROWTH_REFLECT_WITH_AI: 'off', GROWTH_SOURCE_ENABLED: 'true' }));
   const io = choose({ '変更する項目': 'details', '詳細設定': 'growth' });
   const messages = t.mock.method(io, 'print');
-  await saveWizard(io, root, p.id, true);
+  await saveWizard(io, root, p.id);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.GROWTH_REFLECT_WITH_AI, '0');
   assert.equal(env.GROWTH_SOURCE_ENABLED, '0');
@@ -522,7 +577,7 @@ test('editing individual growth settings never turns legacy inactive flags into 
 test('numbered presets cover chat, tools, voice and growth without an AI connection', async t => {
   const { root, p } = fixture(t);
   const io = input([
-    '２', '1', '999', '2.5', '２', // Claude, CLI, invalid choices, sonnet
+    'y', '２', '1', '999', '2.5', '２', // Claude, CLI, invalid choices, sonnet
     token, '123', '1', '2', '2', '2', // channel, polite, ask before answering
     '2', '2', '6', // functions only, local voice, individual growth settings
     '', 'y', '1', '3', 'n', 'n', // chat with opus, no training or source changes
@@ -531,7 +586,7 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
     '3', '7', '2', '2', '3', '', '', '', '', '1',
   ]);
   const log = t.mock.method(io, 'print');
-  await saveWizard(io, root, p.id, false);
+  await saveWizard(io, root, p.id);
   const output = log.mock.calls.map(c => c.arguments[0]).join('\n');
   assert.match(output, /2\) sonnet/);
   assert.match(output, /3\) opus/);
@@ -561,17 +616,17 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
 
 test('setup can edit one section, go back from custom entry and keep unrelated files byte-for-byte', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id);
   const envFile = path.join(p.state, '.env');
   const policyFile = path.join(p.state, 'policy.json');
   fs.appendFileSync(envFile, '# keep this comment\n');
   const envBefore = read(envFile);
   const policy = { ...JSON.parse(read(policyFile)), CODEX_MODELS: 'custom/A,custom/B' };
   fs.writeFileSync(policyFile, JSON.stringify(policy));
-  await saveWizard(input(['4', '3', '2', '1']), root, p.id, true);
+  await saveWizard(input(['4', '3', '2', '1']), root, p.id);
   const personality = path.join(p.work, 'personality.md');
   assert.match(read(personality), /明るく元気/);
-  await saveWizard(input(['4', '2', '', '1']), root, p.id, true);
+  await saveWizard(input(['4', '2', '', '1']), root, p.id);
   assert.equal(read(personality), read(path.join(p.template, 'personality.md')));
   assert.equal(read(policyFile), JSON.stringify(policy));
   assert.equal(read(envFile), envBefore);
@@ -579,42 +634,42 @@ test('setup can edit one section, go back from custom entry and keep unrelated f
   fs.appendFileSync(chatFile, '\n');
   const chatBefore = read(chatFile);
   // Select AI only, switch to Codex, then back out of manual model entry.
-  await saveWizard(input(['2', '3', '1', '4', ':back', '3', '1']), root, p.id, true);
+  await saveWizard(input(['2', '3', '1', '4', ':back', '3', '1']), root, p.id);
   const current = () => resolveBotEnv(p.id, {}, root);
   assert.equal(current().AGENT_MODEL, 'custom/B');
-  await saveWizard(input(['2', '', '', '4', '1234', '1']), root, p.id, true);
+  await saveWizard(input(['2', '', '', '4', '1234', '1']), root, p.id);
   assert.equal(current().AGENT_MODEL, '1234');
-  await saveWizard(input(['2', '', '', '', '1']), root, p.id, true);
+  await saveWizard(input(['2', '', '', '', '1']), root, p.id);
   assert.equal(current().AGENT_MODEL, '1234');
-  await saveWizard(input(['2', '', '', ':clear', '1']), root, p.id, true);
+  await saveWizard(input(['2', '', '', ':clear', '1']), root, p.id);
   assert.equal(current().AGENT_MODEL, '');
   assert.equal(read(envFile), envBefore);
   assert.equal(read(chatFile), chatBefore);
   assert.equal(fs.existsSync(path.join(p.work, '.git')), false);
-  await saveWizard(input(['8', 'git', '', '1']), root, p.id, true);
+  await saveWizard(input(['8', 'git', '', '1']), root, p.id);
   assert.equal(fs.existsSync(path.join(p.work, '.git')), false);
-  await saveWizard(input(['8', 'git', 'y', '1']), root, p.id, true);
+  await saveWizard(input(['8', 'git', 'y', '1']), root, p.id);
   assert.equal(await git(p.work, ['ls-files']), '');
 });
 
 test('setup preserves channel and global scopes unless the operator changes them', async t => {
   const { root, p } = fixture(t);
   const scope = () => resolveBotEnv(p.id, {}, root).SESSION_SCOPE;
-  await saveWizard(choose({ 'Discord Bot': token, '会話履歴の共有範囲': 'channel' }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, '会話履歴の共有範囲': 'channel' }), root, p.id);
   assert.equal(scope(), 'channel');
-  await saveWizard(choose({}), root, p.id, true);
+  await saveWizard(choose({}), root, p.id);
   assert.equal(scope(), 'channel');
-  await saveWizard(choose({ '会話履歴の共有範囲': 'global' }), root, p.id, true);
+  await saveWizard(choose({ '会話履歴の共有範囲': 'global' }), root, p.id);
   assert.equal(scope(), 'global');
-  await saveWizard(choose({}), root, p.id, true);
+  await saveWizard(choose({}), root, p.id);
   assert.equal(scope(), 'global');
-  await saveWizard(choose({ '会話履歴の共有範囲': 'server' }), root, p.id, true);
+  await saveWizard(choose({ '会話履歴の共有範囲': 'server' }), root, p.id);
   assert.equal(scope(), 'server');
 });
 
 test('setup rejects stale answers after a concurrent change, including repairs and going back', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'language', 'ja']), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'language', 'ja']), root, p.id);
   const settings = path.join(p.work, 'config.json');
   const personality = path.join(p.work, 'personality.md');
   const policy = path.join(p.state, 'policy.json');
@@ -638,7 +693,7 @@ test('setup rejects stale answers after a concurrent change, including repairs a
       }
       return io.read(prompt, hidden);
     } };
-    await assert.rejects(saveWizard(concurrent, root, p.id, true), /対話中.*変更/);
+    await assert.rejects(saveWizard(concurrent, root, p.id), /対話中.*変更/);
     assert.equal(fs.existsSync(file) ? read(file) : undefined, replacement);
     assert.equal(JSON.parse(read(settings)).language, 'ja');
     assert.equal(read(credentials), 'DISCORD_BOT_TOKEN=rotated\n');
@@ -648,7 +703,7 @@ test('setup rejects stale answers after a concurrent change, including repairs a
 
 test('doctor reports the same oversized conversation files that runtime skips, without their contents', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id);
   const oversized = 'SAMPLE-token' + '文'.repeat(5600);
   const names = ['AGENTS.md', 'prompts/chat.md', 'personality.md'];
   for (const name of names) fs.writeFileSync(path.join(p.work, name), oversized);
@@ -660,7 +715,7 @@ test('doctor reports the same oversized conversation files that runtime skips, w
   }
   assert.doesNotMatch(lines.join('\n'), /SAMPLE-token|old-style/);
   assert.doesNotMatch(chatInstructions(p.work), /SAMPLE-token|old-style/);
-  await saveWizard(choose({ ...manual('性格と話し方', '新しい口調') }), root, p.id, true);
+  await saveWizard(choose({ ...manual('性格と話し方', '新しい口調') }), root, p.id);
   assert.equal(read(path.join(p.work, 'personality.md')), '新しい口調\n');
   assert.equal(read(path.join(p.work, 'AGENTS.md')), oversized);
   assert.equal(read(path.join(p.work, 'prompts/chat.md')), oversized);
@@ -668,7 +723,7 @@ test('doctor reports the same oversized conversation files that runtime skips, w
 
 test('setup repairs invalid chat settings on save, preserves valid fields and stores the original outside the workspace', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id);
   const file = path.join(p.work, 'config.json');
   const personality = path.join(p.work, 'personality.md');
   const original = JSON.stringify({ language: 'ja', replyStyle: 'SAMPLE-token', clarification: 'invalid' });
@@ -679,10 +734,10 @@ test('setup repairs invalid chat settings on save, preserves valid fields and st
   assert.match(lines.join('\n'), /config\.json.*clarification.*setup/);
   assert.match(lines.join('\n'), /personality\.md.*setup/);
   assert.doesNotMatch(lines.join('\n'), /SAMPLE-token/);
-  await assert.rejects(saveWizard(input([':cancel']), root, p.id, true));
+  await assert.rejects(saveWizard(input([':cancel']), root, p.id));
   assert.equal(read(file), original);
   assert.equal(fs.existsSync(p.backups), false);
-  await saveWizard(choose({ '不明点への対応': 'suggest' }), root, p.id, true);
+  await saveWizard(choose({ '不明点への対応': 'suggest' }), root, p.id);
   assert.deepEqual(JSON.parse(read(file)), { language: 'ja', replyStyle: 'SAMPLE-token', clarification: 'suggest' });
   assert.equal(read(personality), read(path.join(p.template, 'personality.md')));
   const [recovery] = fs.readdirSync(p.backups);
@@ -690,34 +745,34 @@ test('setup repairs invalid chat settings on save, preserves valid fields and st
   assert.equal(read(path.join(p.backups, recovery, 'config.json')), original);
   assert.deepEqual(readConversation(p.work).issues, []);
   fs.writeFileSync(file, '{bad JSON');
-  await saveWizard(choose({}, ['3', 'language', 'ja']), root, p.id, true);
+  await saveWizard(choose({}, ['3', 'language', 'ja']), root, p.id);
   assert.equal(JSON.parse(read(file)).language, 'ja');
 });
 
 test('setup never follows or replaces unsafe required or optional conversation files', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }), root, p.id);
   const external = path.join(root, 'secret');
   const config = path.join(p.work, 'config.json');
   const optional = path.join(p.work, 'prompts/chat.md');
   fs.writeFileSync(external, 'SAMPLE-token');
   fs.symlinkSync(external, optional);
-  await saveWizard(choose({}), root, p.id, true);
+  await saveWizard(choose({}), root, p.id);
   assert.equal(fs.readlinkSync(optional), external);
   fs.unlinkSync(config);
   fs.linkSync(external, config);
-  await assert.rejects(saveWizard(choose({}), root, p.id, true), /config\.json.*リンク/);
+  await assert.rejects(saveWizard(choose({}), root, p.id), /config\.json.*リンク/);
   assert.equal(fs.statSync(config).nlink, 2);
   assert.equal(fs.readFileSync(external, 'utf8'), 'SAMPLE-token');
 });
 
 test('setup and doctor count eligible sources separately from local changes without disclosing or adding them', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id);
   const out: string[] = [];
   const io = { ...choose({ '変更する項目': 'growth', '成長機能の利用レベル': 'source' }), print: (line: string) => out.push(line) };
   fs.writeFileSync(path.join(p.work, 'private-notes.md'), 'private@example.org');
-  await saveWizard(io, root, p.id, true);
+  await saveWizard(io, root, p.id);
   const all = tree(p.template).files.length + 1;
   assert.ok(out.join('\n').includes('自己改修の対象 0件・未追跡 ' + all + '件・追跡中の未コミット 0件'));
   assert.match(out.join('\n'), /git status --short/);
@@ -736,14 +791,14 @@ test('setup and doctor count eligible sources separately from local changes with
 
 test('setup adds only newly enabled templates and preserves user edits and deletions', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token, '管理ツール': 'functions' }, ['3', 'git', 'n']), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, '管理ツール': 'functions' }, ['3', 'git', 'n']), root, p.id);
   assert.deepEqual(tree(p.work).files.sort(), baseFiles);
   assert.equal(fs.existsSync(path.join(p.work, 'prompts/schedules')), false);
   fs.mkdirSync(path.join(p.work, 'growth'));
   const keywords = path.join(p.work, 'growth/keywords.json');
   const custom = '{"rain":["雨具"]}';
   fs.writeFileSync(keywords, custom);
-  await saveWizard(choose({ '管理ツール': 'both', '成長機能の利用レベル': 'custom', '好奇心': 'n' }), root, p.id, true);
+  await saveWizard(choose({ '管理ツール': 'both', '成長機能の利用レベル': 'custom', '好奇心': 'n' }), root, p.id);
   const daily = path.join(p.work, 'prompts/schedules/daily.md');
   assert.equal(read(daily), read(path.join(p.template, 'prompts/schedules/daily.md')));
   assert.equal(read(keywords), custom);
@@ -751,10 +806,10 @@ test('setup adds only newly enabled templates and preserves user edits and delet
   assert.equal(fs.existsSync(path.join(p.work, 'growth/interests.json')), false);
   assert.equal(fs.existsSync(path.join(p.work, 'knowledge')), false);
   fs.unlinkSync(daily);
-  await saveWizard(choose({ '成長機能の利用レベル': 'custom', '好奇心': 'y' }), root, p.id, true);
+  await saveWizard(choose({ '成長機能の利用レベル': 'custom', '好奇心': 'y' }), root, p.id);
   assert.ok(fs.existsSync(path.join(p.work, 'growth/interests.json')));
   assert.equal(fs.existsSync(daily), false);
-  await saveWizard(choose({ '成長機能の利用レベル': 'off' }), root, p.id, true);
+  await saveWizard(choose({ '成長機能の利用レベル': 'off' }), root, p.id);
   assert.equal(read(keywords), custom);
 });
 
@@ -763,22 +818,22 @@ test('speech settings bind the hidden key to the remote endpoint and keep doctor
   const current = () => resolveBotEnv(p.id, {}, root);
   const advanced = { '変更する項目': 'voice' };
   const io = input([
-    ...basic.slice(0, 12), 'api', 'https://voice.invalid/wrong',
+    'y', ...basic.slice(0, 12), 'api', 'https://voice.invalid/wrong',
     'https://voice.invalid/v1/', apiKey, 'voice1', '', '1',
   ]);
   const output = t.mock.method(io, 'print');
-  await saveWizard(io, root, p.id, false);
+  await saveWizard(io, root, p.id);
   const summary = output.mock.calls.map(call => call.arguments[0]).join('\n');
   assert.match(summary, /ボイスチャット（外部音声合成）/);
   assert.match(summary, /npm run voice:setup -- --asr-only/);
   assert.equal(current().VOICE_API_BASE_URL, 'https://voice.invalid/v1');
   assert.equal(current().VOICE_API_KEY, apiKey);
   assert.doesNotMatch(read(path.join(p.state, 'policy.json')), /private-test-key/);
-  await saveWizard(choose(advanced), root, p.id, true);
+  await saveWizard(choose(advanced), root, p.id);
   assert.equal(current().VOICE_API_KEY, apiKey);
   assert.equal(current().VOICE_API_VOICE, 'voice1');
   for (const voice of ['voice2', 'voice3']) {
-    await saveWizard(choose({ ...advanced, '音声合成 API の声': voice }), root, p.id, true);
+    await saveWizard(choose({ ...advanced, '音声合成 API の声': voice }), root, p.id);
     assert.equal(current().VOICE_API_VOICE, voice);
     assert.equal(current().VOICE_API_BASE_URL, 'https://voice.invalid/v1');
     assert.equal(current().VOICE_API_KEY, apiKey);
@@ -789,12 +844,12 @@ test('speech settings bind the hidden key to the remote endpoint and keep doctor
   assert.equal(fetch.mock.callCount(), 0);
   assert.match(lines.join('\n'), /音声合成 API .*未確認.*voice:check -- sakura/);
   assert.doesNotMatch(lines.join('\n'), /private-test-key|voice\.invalid/);
-  await saveWizard(choose({ ...advanced, '音声合成 API のベース URL': 'https://other.invalid/v1' }), root, p.id, true);
+  await saveWizard(choose({ ...advanced, '音声合成 API のベース URL': 'https://other.invalid/v1' }), root, p.id);
   assert.equal(current().VOICE_API_KEY, undefined);
   assert.equal(current().VOICE_API_VOICE, 'custom');
-  await saveWizard(choose({ ...advanced, '音声合成 API キー': apiKey }), root, p.id, true);
+  await saveWizard(choose({ ...advanced, '音声合成 API キー': apiKey }), root, p.id);
   assert.equal(current().VOICE_API_KEY, apiKey);
-  await saveWizard(choose({ ...advanced, 'ボイスチャット': 'local' }), root, p.id, true);
+  await saveWizard(choose({ ...advanced, 'ボイスチャット': 'local' }), root, p.id);
   assert.equal(current().VOICE_ENABLED, '1');
   assert.equal(current().VOICE_API_BASE_URL, undefined);
   assert.equal(current().VOICE_API_KEY, undefined);
@@ -808,17 +863,17 @@ test('setup binds the Growth API key and model to the selected endpoint and forg
     '成長機能の利用レベル': 'custom', '振り返り用 AI': 'custom', '振り返り先 URL': 'https://a.invalid/v1/chat/completions',
     ...manual('専用モデル名', 'growth-only'), '専用 API キー': apiKey,
   };
-  await saveWizard(choose({ 'Discord Bot': token, ...manual('モデル名', 'chat-only'), ...custom }), root, p.id, false);
-  await saveWizard(choose({}), root, p.id, true);
+  await saveWizard(choose({ 'Discord Bot': token, ...manual('モデル名', 'chat-only'), ...custom }), root, p.id);
+  await saveWizard(choose({}), root, p.id);
   assert.equal(current().GROWTH_API_KEY, apiKey);
   assert.equal(current().GROWTH_MODEL, 'growth-only');
 
-  await saveWizard(choose({ '成長機能の利用レベル': 'custom', '振り返り先 URL': 'https://b.invalid/v1/chat/completions', ...manual('専用モデル名', 'new') }), root, p.id, true);
+  await saveWizard(choose({ '成長機能の利用レベル': 'custom', '振り返り先 URL': 'https://b.invalid/v1/chat/completions', ...manual('専用モデル名', 'new') }), root, p.id);
   assert.equal(current().GROWTH_API_KEY, undefined);
   assert.equal(current().GROWTH_MODEL, 'new');
   for (const mode of ['chat', 'local']) {
-    await saveWizard(choose(custom), root, p.id, true);
-    await saveWizard(choose({ '成長機能の利用レベル': 'custom', '振り返り用 AI': mode }), root, p.id, true);
+    await saveWizard(choose(custom), root, p.id);
+    await saveWizard(choose({ '成長機能の利用レベル': 'custom', '振り返り用 AI': mode }), root, p.id);
     const env = current();
     assert.equal(env.GROWTH_CHAT_URL, undefined);
     assert.equal(env.GROWTH_API_KEY, undefined);
@@ -834,20 +889,20 @@ test('BYOK endpoint and API type changes clear saved keys, provider switches cle
   await saveWizard(choose({
     '認証方式': 'byok', '接続先 URL': 'https://first.invalid', 'API キー': apiKey,
     ...manual('モデル名', 'custom'), 'Discord Bot': token,
-  }), root, p.id, false);
-  await saveWizard(choose({}), root, p.id, true);
+  }), root, p.id);
+  await saveWizard(choose({}), root, p.id);
   assert.equal(current().COPILOT_PROVIDER_API_KEY, apiKey);
   for (const fields of [{ '接続先 URL': 'https://second.invalid' }, { 'API 形式': 'azure' }]) {
-    await saveWizard(choose({ ...fields, ...manual('モデル名', 'next') }), root, p.id, true);
+    await saveWizard(choose({ ...fields, ...manual('モデル名', 'next') }), root, p.id);
     assert.equal(current().COPILOT_PROVIDER_API_KEY, undefined);
-    await saveWizard(choose({ 'API キー': apiKey }), root, p.id, true);
+    await saveWizard(choose({ 'API キー': apiKey }), root, p.id);
     assert.equal(current().COPILOT_PROVIDER_API_KEY, apiKey);
   }
-  await saveWizard(choose({ '認証方式': 'cli' }), root, p.id, true);
+  await saveWizard(choose({ '認証方式': 'cli' }), root, p.id);
   assert.equal(current().AGENT_MODEL, '');
   assert.equal(current().COPILOT_PROVIDER_API_KEY, undefined);
-  await saveWizard(choose({ ...manual('モデル名', 'copilot-only') }), root, p.id, true);
-  await saveWizard(choose({ 'AI プロバイダー': 'claude' }), root, p.id, true);
+  await saveWizard(choose({ ...manual('モデル名', 'copilot-only') }), root, p.id);
+  await saveWizard(choose({ 'AI プロバイダー': 'claude' }), root, p.id);
   assert.equal(current().AGENT_MODEL, '');
 });
 
@@ -856,24 +911,24 @@ test('changing an ACP executable or arguments clears all credentials projected i
   await saveWizard(choose({
     'AI プロバイダー': 'acp', 'ACP CLI': 'first', 'CLI に渡す': apiKey,
     ...manual('モデル名', 'custom'), 'Discord Bot': token,
-  }), root, p.id, false);
+  }), root, p.id);
   for (const fields of [{ 'ACP CLI': 'second' }, { '起動引数': '--acp --another' }]) {
     fs.appendFileSync(path.join(p.state, '.env'), 'ACP_ENV_PROXY_SECRET=another-secret\n');
-    await saveWizard(choose({}), root, p.id, true);
+    await saveWizard(choose({}), root, p.id);
     assert.equal(resolveBotEnv(p.id, {}, root).ACP_ENV_API_KEY, apiKey);
-    await saveWizard(choose(fields), root, p.id, true);
+    await saveWizard(choose(fields), root, p.id);
     const env = resolveBotEnv(p.id, {}, root);
     assert.equal(env.ACP_ENV_API_KEY, undefined);
     assert.equal(env.ACP_ENV_PROXY_SECRET, undefined);
     assert.equal(env.AGENT_MODEL, '');
     assert.equal(env.DISCORD_BOT_TOKEN, token);
-    await saveWizard(choose({ 'CLI に渡す': apiKey }), root, p.id, true);
+    await saveWizard(choose({ 'CLI に渡す': apiKey }), root, p.id);
   }
 });
 
 test('a freshly initialized workspace can submit a chat preference for review without exposing operator settings', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(input(basic),root,p.id,false);
+  await saveWizard(input(['y', ...basic]), root, p.id);
   const env = resolveBotEnv(p.id,{},root);
   const { evolveSource } = await import('../src/growth/source.js');
   const metrics = {requests: 1, down: 0, corrections: 0, failures: 0};

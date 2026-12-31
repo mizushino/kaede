@@ -11,7 +11,6 @@
     "voice:check": "node --import tsx voice/check.ts",
     "growth": "node --import tsx src/growth-cli.ts",
     "mcp": "node --import tsx src/mcp/server.ts",
-    "init": "node --import tsx src/cli/index.ts init",
     "setup": "node --import tsx src/cli/index.ts setup",
     "list": "node --import tsx src/cli/index.ts list",
     "login": "node --import tsx src/cli/index.ts login",

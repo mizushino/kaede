@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validate as validCron } from 'node-cron';
-import { apiVoice, growthEnabled, providers, sessionScope, validatePolicy, voiceApiBaseUrl } from '../core/config.js';
+import { apiVoice, growthEnabled, listBots, providers, sessionScope, validatePolicy, voiceApiBaseUrl } from '../core/config.js';
 import { chatSettings, readConversation } from '../core/customization.js';
 import { modelChoices } from '../core/model_choices.js';
 import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } from '../core/tool_features.js';
@@ -12,7 +12,7 @@ import { curiosityEnabled, loadGrowthConfig } from '../growth/runner.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, displayValue, OperatorError, yesNo, type Ask, type Choice, type ConsoleIO } from './dialog.js';
 import { applyGrowthPreset, growthPreset } from './growth_presets.js';
-import { locations, managementWarning, readSettings, safePath, validName, watchSettings, type Values } from './files.js';
+import { locations, managementWarning, readSettings, safePath, validName, watchSettings, type Paths, type Values } from './files.js';
 
 const nonempty = (value: string) => !!value && !/[\x00-\x1f\x7f-\x9f]/.test(value);
 const ids = (value: string) => !value || /^\d{1,20}(,\s*\d{1,20})*$/.test(value);
@@ -415,32 +415,65 @@ function preview(print: ConsoleIO['print'], id: string, policy: Values, config: 
   if (policy.VOICE_ENABLED === '1') print('音声モデルの準備は npm run voice:setup' + (policy.VOICE_API_BASE_URL ? ' -- --asr-only' : ''));
 }
 
-export async function configure(io: ConsoleIO, root: string, name: string | undefined, setup: boolean) {
-  // :back replays earlier answers. Keep the original revision across replays.
-  let checkSettings: (() => void) | undefined;
+async function selectBot(ask: Ask, bots: string[]) {
+  const selected = await ask('操作を選択してください', {
+    choices: [
+      [':new', '新しい Bot を作成'],
+      ...bots.map((id): Choice => [id, id + ' を設定']),
+      [':exit', '終了'],
+    ],
+    initial: ':new',
+  });
+  if (selected === ':exit') throw new Cancelled();
+  if (selected !== ':new') return { id: selected, editing: true };
+  const id = await ask('Bot 名（英数字、_、-）', { check: validName });
+  return { id, editing: false };
+}
+
+function existingSettings(p: Paths) {
+  if (!existsSync(safePath(p.work))) {
+    throw new OperatorError('ワークスペースが見つかりません。保存先やバックアップを確認してください。');
+  }
+  try { return readSettings(p.state); }
+  catch (error) {
+    if (error instanceof OperatorError) throw error;
+    throw new OperatorError('既存の設定を読み込めません。policy.json と .env を確認するか、バックアップから復元してください。');
+  }
+}
+
+export async function configure(io: ConsoleIO, root: string, name?: string) {
+  // Keep the menu and each bot's original revision stable when :back replays answers.
+  const bots = listBots(root);
+  const revisions = new Map<string, () => void>();
   return dialog(io, async (ask, print) => {
-    const id = name ?? await ask('Bot 名（英数字、_、-）', { check: validName });
+    if (name === undefined) print('\n【Kaede セットアップ】');
+    const { id, editing } = name === undefined ? await selectBot(ask, bots) : { id: name, editing: bots.includes(name) };
     const p = locations(root, id);
     const warning = managementWarning(root, id);
     if (warning) throw new OperatorError(warning);
-    if (setup) {
+    let checkSettings = revisions.get(id);
+    if (editing) {
       if (checkSettings) checkSettings();
-      else checkSettings = watchSettings(p);
+      else {
+        checkSettings = watchSettings(p);
+        revisions.set(id, checkSettings);
+      }
+    } else {
+      if (bots.includes(id)) throw new OperatorError('同名の Bot が既にあります。再設定するには npm run setup -- ' + id);
+      if (existsSync(safePath(p.work)) || existsSync(safePath(p.state))) {
+        throw new OperatorError('保存先が既にあります。上書きせず中止しました。既存の設定やバックアップを確認してください。');
+      }
+      if (name !== undefined && !await yesNo(ask, id + ' を新規作成しますか')) throw new Cancelled();
     }
-    const exists = existsSync(safePath(path.join(p.state, 'policy.json')));
-    if (setup && !exists) throw new OperatorError('対象の設定がありません。npm run init で作成してください。');
-    if (!setup && (exists || existsSync(safePath(p.work)) || existsSync(safePath(p.state)))) {
-      throw new OperatorError('同名の Bot または保存先が既にあります。別の名前を指定してください。');
-    }
-    const { policy, secrets }: { policy: Values; secrets: Values } = setup
-      ? readSettings(p.state) : { policy: {}, secrets: {} };
+    const { policy, secrets }: { policy: Values; secrets: Values } = editing
+      ? existingSettings(p) : { policy: {}, secrets: {} };
     const previous = { ...policy };
     const previousSecrets = { ...secrets };
-    const chat = readConversation(setup ? p.work : p.template);
+    const chat = readConversation(editing ? p.work : p.template);
     const repairs: string[] = [];
     for (const { file, kind, detail } of chat.issues) {
       const message = file + '　' + detail;
-      if (!setup) throw new OperatorError('テンプレートを確認してください。' + message);
+      if (!editing) throw new OperatorError('テンプレートを確認してください。' + message);
       if (file === 'AGENTS.md' || file === 'prompts/chat.md') {
         print('⚠️ ' + message + '。このファイルは変更しません。');
       } else {
@@ -459,9 +492,9 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     };
     let personality = chat.personality ?? fallback.personality;
     const originalConfig = { ...config };
-    const existingGit = setup && existsSync(safePath(path.join(p.work, '.git')));
-    if (!setup) policy.PERMISSION_AUTO_APPROVE = '';
-    let localGit = !setup;
+    const existingGit = editing && existsSync(safePath(path.join(p.work, '.git')));
+    if (!editing) policy.PERMISSION_AUTO_APPROVE = '';
+    let localGit = !editing;
     let growthEdited = false;
     let inheritAdmins = false;
     const needsGit = () => loadGrowthConfig(policy).source;
@@ -472,8 +505,8 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       if (inheritAdmins) policy.GROWTH_ADMIN_IDS = policy.BOT_ADMIN_IDS;
     };
     const editPersonality = async () => {
-      const template = setup ? readConversation(p.template).personality ?? '' : fallback.personality;
-      personality = await configurePersonality(q, personality, setup || personality !== template ? template : undefined);
+      const template = editing ? readConversation(p.template).personality ?? '' : fallback.personality;
+      personality = await configurePersonality(q, personality, editing || personality !== template ? template : undefined);
     };
     const growth = async () => {
       const hasAdminSetting = policy.GROWTH_ADMIN_IDS !== undefined;
@@ -491,7 +524,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     });
 
     print('一覧から番号で選択できます。');
-    const selection = setup && !repairs.length ? await ask('変更する項目', {
+    const selection = editing && !repairs.length ? await ask('変更する項目', {
       choices: [['all', '基本設定をすべて確認'], ...sections], initial: 'all',
     }) : 'all';
     const all = selection === 'all';
@@ -524,7 +557,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       validatePolicy(policy);
       preview(print, id, policy, config, git, existingGit);
       if (git && required) print('自己改修にはローカル Git の履歴が必要です。');
-      if (git && !setup) print('性格・会話設定を含む初期ファイルをコミットします。GitHub への接続・送信は行いません。');
+      if (git && !editing) print('性格・会話設定を含む初期ファイルをコミットします。GitHub への接続・送信は行いません。');
       const action = await ask('保存前の操作', {
         choices: [['y', '保存する'], ['edit', '項目を選んで修正する'], ['details', '詳細設定を編集する'], ['n', '中止する']],
         initial: 'n',
@@ -532,10 +565,10 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       if (action === 'n') throw new Cancelled();
       if (action === 'y') {
         return {
-          p, policy, previous: setup ? previous : undefined, secrets, config, personality, git, repairs, checkSettings,
-          saveChat: !setup || repairs.length > 0 || !isDeepStrictEqual(config, originalConfig) || personality !== chat.personality,
-          savePolicy: !setup || !isDeepStrictEqual(previous, policy),
-          saveSecrets: !setup || !isDeepStrictEqual(previousSecrets, { ...secrets }),
+          p, policy, previous: editing ? previous : undefined, secrets, config, personality, git, repairs, checkSettings,
+          saveChat: !editing || repairs.length > 0 || !isDeepStrictEqual(config, originalConfig) || personality !== chat.personality,
+          savePolicy: !editing || !isDeepStrictEqual(previous, policy),
+          saveSecrets: !editing || !isDeepStrictEqual(previousSecrets, { ...secrets }),
         };
       }
       if (action === 'details') await details();

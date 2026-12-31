@@ -20,7 +20,7 @@ function providerName(env: NodeJS.ProcessEnv) {
 
 export function list(io: ConsoleIO, root: string) {
   const names = listBots(root);
-  if (!names.length) io.print('登録済みの Bot はありません。npm run init で作成できます。');
+  if (!names.length) io.print('登録済みの Bot はありません。npm run setup で作成できます。');
   for (const id of names) {
     try {
       const env = resolveBotEnv(id, {}, root);
