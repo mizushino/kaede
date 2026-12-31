@@ -178,6 +178,16 @@ AI は発話の内容に応じて、読み上げの割り込み、順番待ち�
 
 URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede/wakaba/.env` の `VOICE_API_KEY` に保存されます。管理用バックアップにもキーが含まれます。接続先を変更すると以前のキーは削除されます。API 接続に失敗したときの自動切り替えはありません。
 
+**モデルの取得中に `curl: (6) Could not resolve host` が出る場合**
+
+Hugging Face からの転送先（例 `us.aws.cdn.hf.co`）の名前解決に失敗することがあります。ネットワークの DNS 設定を確認し、同じコマンドを再実行してください。`.voice/` 内のファイルは SHA-256 が一致すれば再利用されます。
+
+DNS over HTTPS を利用できる環境では、次のようにセットアップの curl にだけ問い合わせ先を指定できます。例では Cloudflare を使います。OS や pip の DNS 設定は変わりません。
+
+```bash
+VOICE_SETUP_DOH_URL=https://1.1.1.1/dns-query npm run voice:setup
+```
+
 **旧版からの移行**　ローカル合成を使っていたホストでは `npm run voice:setup` を再実行してからボットを再起動してください。GPU 用の追加設定は不要です。旧モデルの保存先 `.voice/tts/` は参照せず、自動削除もしません。外部 API が [API 仕様](docs/voice-api/openapi.yaml) に対応し、`GET /v1/models` に `irodori-tts`（優先）または `irodori-tts-v5-small` がある場合は、そのまま使えます。
 
 **Irodori-TTS v5 で感情や間を付ける**
