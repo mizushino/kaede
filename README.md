@@ -26,8 +26,8 @@ npm ci
 
 ### 2. Discord の準備とプロバイダーの選択
 
-1. [Discord Developer Portal](https://discord.com/developers/applications) でアプリを作成し、**Bot** で **Message Content Intent** を有効にします。
-2. Bot トークンを取得し、次の初期設定で入力できるようにします。チャットや Git にトークンや API キーを載せないでください。
+1. [Discord Developer Portal](https://discord.com/developers/applications) で **新しいアプリケーション** を作成し、**Bot** で **Message Content Intent** を有効にします。
+2. **Bot → Token** でトークンを取得し、次の初期設定で入力できるようにします。チャットや Git にトークンや API キーを載せないでください。
 3. **OAuth2** で `bot` と `applications.commands` を選びます。チャンネルの閲覧・送信・履歴の閲覧、ファイルの添付、リアクションの追加を許可します。スレッド内でも送信する場合はその権限も追加し、生成した URL からサーバーに招待します。
 4. 下表から AI プロバイダーを選びます。対話画面で必要な項目を指定できます。
 

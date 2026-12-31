@@ -498,7 +498,12 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
     let inheritAdmins = false;
     const needsGit = () => loadGrowthConfig(policy).source;
     const q = questions(ask, print, policy, secrets);
-    const token = () => q.secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
+    const token = () => {
+      const application = editing ? '既存のアプリケーションを選択' : '新しいアプリケーション';
+      print(`トークンの発行先（${application} → Bot → Token）`);
+      print('https://discord.com/developers/applications');
+      return q.secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
+    };
     const admins = async () => {
       await configureAdmins(q);
       if (inheritAdmins) policy.GROWTH_ADMIN_IDS = policy.BOT_ADMIN_IDS;

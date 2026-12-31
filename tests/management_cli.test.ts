@@ -71,7 +71,10 @@ test('first setup skips the menu, creates a bot without echoing secrets and work
     'CODEX_API_KEY（非表示） > ', '',
   ].join('\n') + '\n'));
   assert.match(output, /モデル名\n  1\) プロバイダーの既定モデル\n  2\) gpt-6\.3-astra/);
-  assert.match(output, /番号 \[1\] > \n\n【2\/4 Discord】\nDiscord Bot トークン（非表示） > \n\n管理者/);
+  assert.ok(output.includes([
+    '番号 [1] > ', '', '【2/4 Discord】', 'トークンの発行先（新しいアプリケーション → Bot → Token）',
+    'https://discord.com/developers/applications', 'Discord Bot トークン（非表示） > ', '', '管理者',
+  ].join('\n')));
   assert.doesNotMatch(output, /\n{3,}/);
   assert.match(output, /設定を保存しました/);
   assert.match(output, /Git ローカルに作成/);
@@ -195,7 +198,7 @@ test('the setup menu can go back and switch bots without changing the previous s
   await saveWizard(input(['', 'exit', ...basic]), root);
   const output = cli(['setup'], ['2', ':back', '3', '5', '4', '1']);
   assert.match(output, /2\) exit を設定\s+3\) new を設定\s+4\) 終了/);
-  assert.doesNotMatch(output, /新規作成しますか|Discord Bot トークン.*非表示/);
+  assert.doesNotMatch(output, /新規作成しますか|discord\.com\/developers|Discord Bot トークン.*非表示/);
   assert.match(output, /設定を保存しました/);
   assert.equal(resolveBotEnv('exit', {}, root).ENABLE_FUNCTION_TOOLS, '1');
   assert.equal(resolveBotEnv('new', {}, root).ENABLE_FUNCTION_TOOLS, '0');
@@ -204,6 +207,9 @@ test('the setup menu can go back and switch bots without changing the previous s
   assert.match(named, /番号 \[1\] > \n\n管理ツール\n  1\) 関数と定期タスク/);
   assert.doesNotMatch(named, /新しい Bot を作成|新規作成しますか/);
   assert.equal(resolveBotEnv('new', {}, root).ENABLE_FUNCTION_TOOLS, '1');
+  const discord = cli(['setup', 'new'], ['discord', ':cancel']);
+  assert.ok(discord.includes('既存のアプリケーションを選択 → Bot → Token）\nhttps://discord.com/developers/applications'));
+  assert.doesNotMatch(discord, /新しいアプリケーション/);
 });
 
 test('setup refuses incomplete or unreadable existing settings before asking to create a bot', async t => {
