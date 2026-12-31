@@ -106,6 +106,7 @@ async function configureAI(q: Questions, start: 'provider' | 'auth' = 'provider'
       policy.COPILOT_PROVIDER_TYPE = type;
       if (url !== previous.COPILOT_PROVIDER_BASE_URL || type !== (previous.COPILOT_PROVIDER_TYPE || 'openai')) {
         clearCredentials('COPILOT_PROVIDER_API_KEY');
+        delete policy.COPILOT_PROVIDER_WIRE_API;
         changed = true;
       }
       await secret('COPILOT_PROVIDER_API_KEY', 'API キー（任意）', true);
@@ -113,6 +114,7 @@ async function configureAI(q: Questions, start: 'provider' | 'auth' = 'provider'
       if (previous.COPILOT_PROVIDER_BASE_URL) changed = true;
       delete policy.COPILOT_PROVIDER_BASE_URL;
       delete policy.COPILOT_PROVIDER_TYPE;
+      delete policy.COPILOT_PROVIDER_WIRE_API;
       delete secrets.COPILOT_PROVIDER_API_KEY;
     }
   } else if (provider === 'acp') {

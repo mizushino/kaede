@@ -1,5 +1,5 @@
 import { CopilotSession } from '@github/copilot-sdk';
-import type { ElicitationContext, ElicitationResult, MessageOptions, SessionEvent, SessionHooks } from '@github/copilot-sdk';
+import type { ElicitationContext, ElicitationResult, MessageOptions, ProviderConfig, SessionEvent, SessionHooks } from '@github/copilot-sdk';
 import path from 'path';
 import type { CopilotClientManager } from '../core/client.js';
 import { copilotTurnTimeout } from '../core/config.js';
@@ -37,13 +37,15 @@ export interface CopilotProviderContext extends ProviderContext {
 	createToolContext(): ToolContext;
 }
 
-export function copilotProviderConfig(env = process.env) {
+export function copilotProviderConfig(env = process.env): ProviderConfig | undefined {
 	const baseUrl = env.COPILOT_PROVIDER_BASE_URL;
 	if (!baseUrl) return undefined;
 	const type = (env.COPILOT_PROVIDER_TYPE as 'openai' | 'azure' | 'anthropic') || 'openai';
+	const wireApi = env.COPILOT_PROVIDER_WIRE_API;
 	return {
 		type,
 		baseUrl,
+		...(type !== 'anthropic' && (wireApi === 'responses' || wireApi === 'completions') ? { wireApi } : {}),
 		...(env.COPILOT_PROVIDER_API_KEY ? { apiKey: env.COPILOT_PROVIDER_API_KEY } : {}),
 	};
 }

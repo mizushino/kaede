@@ -443,6 +443,7 @@ AGENT_MODEL=llama3
 | 設定 | 用途 |
 | --- | --- |
 | `COPILOT_PROVIDER_TYPE` | `openai`（既定）、`azure`、`anthropic` |
+| `COPILOT_PROVIDER_WIRE_API` | OpenAI・Azure の通信形式。`policy.json` で `responses` または `completions`（SDK の既定）を指定 |
 | `COPILOT_PROVIDER_API_KEY` | 接続先が認証を要求する場合の API キー |
 | `COPILOT_TURN_TIMEOUT_MS` | Copilot の 1 回の処理を待つ時間。既定は 600,000 ミリ秒（10 分）。`policy.json` に `"COPILOT_TURN_TIMEOUT_MS": "900000"` を設定して再起動すると 15 分になります。質問や承認の回答待ちは含みません |
 | `COPILOT_MAX_CONTEXT_WINDOW_TOKENS` | 入出力の合計上限 |
