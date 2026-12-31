@@ -28,3 +28,29 @@ tar -xzf "$archive.tar.gz" --strip-components=1 "$archive/irodori-cpu" "$archive
 model=https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/resolve/555e378bc9b97d75ea17888bfc2c03dcd256d479
 file=Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf
 download "$model/$file" "$file" 33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d
+
+# The optional Vulkan CLI uses the same GGUF as the CPU worker.
+setup_vulkan() {
+  local version=0.20.3
+  local zip=speech-$version-linux-x64-vulkan.zip
+  mkdir -p vulkan || return 1
+  download "https://github.com/nyosegawa/speech.cpp/releases/download/v$version/$zip" \
+    "$zip" 92a9fc634d4c8f45828c72e543c120dea6a6f520e882c7c68c8a7a719da95ba1 || return 1
+  download "https://raw.githubusercontent.com/nyosegawa/speech.cpp/v$version/LICENSE" \
+    vulkan/LICENSE 688f8aca0abe167966d277ed00bd594a5a51b028a4fbc1516ff9de7ef05c521a || return 1
+  python3 -I -S - "$zip" <<'PY'
+import os
+import sys
+import tempfile
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive, tempfile.TemporaryDirectory(dir="vulkan") as stage:
+    binary = archive.extract("speech", stage)
+    os.chmod(binary, 0o700)
+    os.replace(binary, "vulkan/speech")
+PY
+}
+
+if [[ $arch == x64 ]] && ! setup_vulkan; then
+  echo "警告　speech.cpp の Vulkan 版を準備できませんでした。CPU 版は利用できます。" >&2
+fi
