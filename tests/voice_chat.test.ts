@@ -428,8 +428,12 @@ test('local Irodori sends tagged speech without remote notices or changes to sto
   fs.writeFileSync(voices, '{"123":"voice2"}');
   f.restart();
   const synthesis = t.mock.method(f.speech, 'synthesize');
+  assert.match(await f.command('status'), /GPU・CPU 自動選択/);
+  Object.assign(f.speech, { localDevice: 'GPU' });
   assert.doesNotMatch(await f.command('join'), /外部の音声合成 API/);
-  assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5.*CPU/);
+  assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 \/ GPU）/);
+  Object.assign(f.speech, { localDevice: 'CPU' });
+  assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 \/ CPU）/);
   assert.match(await f.setVoice('voice1'), /ローカル.*外部/);
   assert.deepEqual(JSON.parse(fs.readFileSync(voices, 'utf8')), { '123': 'voice2' });
   f.move('4');

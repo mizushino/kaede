@@ -23,7 +23,7 @@ export function featureSummary(policy: NodeJS.ProcessEnv) {
   return [
     on('ENABLE_FUNCTION_TOOLS', '1') && '関数',
     on('ENABLE_SCHEDULE_TOOLS', '1') && 'スケジュール',
-    on('VOICE_ENABLED') && (policy.VOICE_API_BASE_URL ? 'ボイスチャット（外部音声合成）' : 'ボイスチャット（Irodori-TTS v5 CPU版）'),
+    on('VOICE_ENABLED') && (policy.VOICE_API_BASE_URL ? 'ボイスチャット（外部音声合成）' : 'ボイスチャット（Irodori-TTS v5 GPU・CPU 自動選択）'),
     growth && 'GROWTH',
     growth && on('GROWTH_CURIOSITY_ENABLED', '1') && '好奇心',
     growth && on('GROWTH_CURIOSITY_ENABLED', '1') && on('GROWTH_TRAINING_ENABLED', '1') &&
@@ -210,7 +210,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     policy.PERMISSION_AUTO_APPROVE ??= '';
     if (await yesNo(ask, '詳細設定を編集')) {
       if (await toggle('VOICE_ENABLED', 'ボイスチャットを有効化（音声モデルの準備が必要）')) {
-        const url = await ask('音声合成 API のベース URL（返答本文を送信、末尾 /v1、未設定ならローカルで Irodori-TTS v5 CPU版を使用）', {
+        const url = await ask('音声合成 API のベース URL（返答本文を送信、末尾 /v1、未設定ならローカルで Irodori-TTS v5 の GPU・CPU を自動選択）', {
           initial: previous.VOICE_API_BASE_URL, clearable: true,
           check: value => {
             try { return !value || !!voiceApiBaseUrl(value); }

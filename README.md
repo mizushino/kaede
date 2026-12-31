@@ -101,15 +101,17 @@ Discord で `/` を入力し、Kaede のコマンドを選びます。表の `<�
 
 **声で話しかけると音声だけで、テキストで話しかけるとテキストだけで返事をします。** 音声の返事は通話の参加者全員に聞こえます。音声の合成や再生に失敗した場合も、返事やエラーをチャットには投稿しません。処理状況は `/voice status` で確認できます。
 
-**TTS サーバーがなくても、Irodori-TTS v5 をボットのホストの CPU で使えます。** 音声合成 API の URL が未設定なら、最初の `/voice join` でローカルの音声認識と音声合成を起動し、最後の通話が終わると両方を停止します。GPU や HTTP の待ち受けポートは不要です。
+**TTS サーバーがなくても、ボットのホストで Irodori-TTS v5 を使えます。** 音声合成 API の URL が未設定なら、最初の `/voice join` でローカルの音声認識と音声合成を起動し、最後の通話が終わると両方を停止します。HTTP の待ち受けポートは不要です。
 
-別のサーバーで合成する場合は、ボットごとに [Irodori-TTS v5 の外部 API](docs/voice-api/README.md) を指定できます。音声認識は常にボットのホストで行います。
+Linux x86_64 では、利用できる Vulkan 対応 GPU があれば自動で音声合成に使います。GPU が使えない場合と arm64 では CPU で合成します。GPU での起動や合成に失敗すると、CPU で 1 回再試行し、以降は CPU を使います。すべての通話が終わった後、次の通話開始時に再び GPU を試します。
+
+ボットごとに [Irodori-TTS v5 の外部 API](docs/voice-api/README.md) を指定すると、その接続先を優先します。音声認識は常にボットのホストの CPU で行います。
 
 | コマンド | 動作 |
 | --- | --- |
 | `/voice join` | 今いる通話にボットを呼び、参加者の音声認識を開始。自分の音声認識がオフなら再開します。入室時の自動読み上げはありません |
 | `/voice leave` | このサーバーの通話からボットを退出させる。`BOT_ADMIN_IDS` の管理者専用。未設定ならサーバー管理権限が必要 |
-| `/voice status` | 現在の声と音量を本人だけに表示。通話中は自分の受信・音声認識・AI の応答・合成・再生の進み具合とエラーも表示 |
+| `/voice status` | 現在の声と音量を本人だけに表示。ローカル合成の起動後は GPU・CPU のどちらを使用中か、通話中は自分の受信・音声認識・AI の応答・合成・再生の進み具合とエラーも表示 |
 | `/voice set <voice>` | このサーバーで使う声を `voice1`、`voice2`、`voice3`、`custom` から選択。外部音声合成 API 専用。権限は `/voice leave` と同じ |
 | `/voice volume <percent>` | このサーバーの読み上げ音量を 1〜100% の整数で設定。ローカル合成・外部 API の両方に対応。権限は `/voice leave` と同じ |
 | `/voice history [page]` | GROWTH に保存された自分の発話・返事と振り返り状況を、新しい順に本人だけに表示。退出後も通話先のチャットから確認可能 |
@@ -146,7 +148,7 @@ AI は発話の内容に応じて、読み上げの割り込み、順番待ち�
 **管理者の準備**
 
 1. Linux で通常のセットアップに加え、Python 3.12 と venv、Bash、curl、sha256sum、tar、gzip を用意します。ローカル合成は x86_64 または arm64、glibc 2.34 以上に対応します。通話の開始には対象チャンネルの「チャンネルを見る」「接続」「発言」権限が必要です。途中参加時の案内や承認依頼には「メッセージを送信」を許可し、履歴の参照やリアクションにも必要な権限を付けてください。
-2. ローカル合成には `npm run voice:setup` を実行します。認識・合成用のファイルを共有の `.voice/` に取得し、定型文を使って動作を確認します。新規導入時の目安は約 2.5 GiB です。外部 API だけを使うホストでは `npm run voice:setup -- --asr-only` で認識だけを準備できます。
+2. ローカル合成には `npm run voice:setup` を実行します。認識・合成用のファイルを共有の `.voice/` に取得し、定型文で動作を確認します。新規導入時の目安は約 2.6 GiB です。x86_64 では CPU 版と Vulkan 版の両方を取得します。GPU を使うにはホストに Vulkan ドライバーと `libvulkan.so.1` が必要です。外部 API だけを使うホストでは `npm run voice:setup -- --asr-only` で認識だけを準備できます。
 3. `npm run setup -- wakaba` の「詳細設定を編集」で「ボイスチャットを有効化」を選びます。`VOICE_ENABLED` は `"1"` で有効、`"0"` または未設定で無効です。
 4. ローカル合成なら API のベース URL は空欄にします。すでに URL が入っている場合は `:clear` で消します。外部合成なら `https://voice.example/v1` のように末尾が `/v1` の URL を指定し、次の非表示の入力欄に音声 API 専用キーを入力します。先頭の `Bearer ` はボットが付けます。HTTP ではキーと返答本文が暗号化されないため HTTPS を推奨します。
 5. 外部合成では接続先の API が対応する声を選びます。`custom`（初期値）は声の説明文を使い、`voice1`、`voice2`、`voice3` はサーバーの登録音声を使います。ここで選んだ声はボットの既定値として `policy.json` の `VOICE_API_VOICE` に保存します。
@@ -154,7 +156,7 @@ AI は発話の内容に応じて、読み上げの割り込み、順番待ち�
 
 URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede/wakaba/.env` の `VOICE_API_KEY` に保存されます。管理用バックアップにもキーが含まれます。接続先を変更すると以前のキーは削除されます。API 接続に失敗したときの自動切り替えはありません。
 
-**旧版からの移行**　ローカル合成を使っていたホストでは `npm run voice:setup` を再実行してからボットを再起動してください。旧モデルの保存先 `.voice/tts/` は参照せず、自動削除もしません。外部 API を使っていた場合は、接続先が [新しい API 仕様](docs/voice-api/openapi.yaml) に対応し、`GET /v1/models` に `irodori-tts`（優先）または `irodori-tts-v5-small` があることを確認してください。
+**旧版からの移行**　ローカル合成を使っていたホストでは `npm run voice:setup` を再実行してからボットを再起動してください。GPU 用の追加設定は不要です。旧モデルの保存先 `.voice/tts/` は参照せず、自動削除もしません。外部 API が [API 仕様](docs/voice-api/openapi.yaml) に対応し、`GET /v1/models` に `irodori-tts`（優先）または `irodori-tts-v5-small` がある場合は、そのまま使えます。
 
 **Irodori-TTS v5 で感情や間を付ける**
 
@@ -168,7 +170,7 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 
 **音声と会話データの扱い**
 
-- [Haas-ja-v1.5 の公式 ONNX INT8 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) で日本語を認識します。ローカル合成では [Irodori-TTS v5-Small の 4 ステップ蒸留版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) の [Q8_0 形式](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF) を [irodori-cpu v0.2.1](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1) で実行します。合成と認識は別プロセスで動き、読み上げを中断しても聞き取りは続きます。
+- [Haas-ja-v1.5 の公式 ONNX INT8 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) で日本語を認識します。ローカル合成では GPU 版の [speech.cpp v0.20.3](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.20.3) と CPU 版の [irodori-cpu v0.2.1](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1) が、同じ [Irodori-TTS v5-Small の 4 ステップ蒸留版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) の [GGUF ファイル（Q8_0）](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF) を使います。合成と認識は別プロセスで動き、読み上げを中断しても聞き取りは続きます。
 - 合成言語は日本語です。ローカル合成と外部 API の `custom` は [voice/description.txt](voice/description.txt) の声の説明文をボット間で共有します。外部合成では返答本文を `POST /v1/audio/speech` に送ります。`custom` では `irodori-tts` に `voice: "none"` と `voice_caption`、`irodori-tts-v5-small` に `voice: "custom"` と `instruction` を送ります。登録音声では説明文を送信しません。
 - ボットは音声ファイルを保存しません。利用者の音声は合成 API には送りません。発話の文字起こしは Discord に自動投稿せず、通常のチャットと同じ AI・履歴・学習処理に渡します。GROWTH が有効なら発話と返信も学習対象です。プロバイダー側の保存や利用料金は契約に従います。
 - GROWTH は認識した発話と再生に成功した返事を、発話者ごとの学習記録に保存します。途中の返事や、聞き返しに対する本人の回答も会話順に残します。操作の承認や、URL・トークンなどを検出した内容は対象外です。AI による振り返りを有効にすると、保存内容が設定先の AI に送られます。
@@ -187,7 +189,9 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 - ほかの人には聞こえる場合でも、ステレオの左右が逆相だとモノラル変換で声が消えることがあります。ボットは打ち消しを検出すると片側の音声を使います。Discord から無音フレームだけが届いた場合と、音声パケットを読み取れなかった場合は、`/voice status` で区別できます。
 - 管理者はログの `[Voice]` で通話ごとの処理段階を確認できます。通話終了時の `[Voice] ASR` には認識方式ごとの件数と、発話の区切りから認識結果を受け取るまでの待ち時間（順番待ちを含む平均・最大）を記録します。音声・発話本文・参加者の ID はこのログに含めません。話者情報だけ届いている場合は、ボット側の UDP 通信も確認してください。[Discord の音声配信設定](https://docs.discord.com/developers/topics/voice-connections#media-sink-wants)を使い、音声認識を有効にしている人の音声をリクエストします。
 
-**応答が遅いとき** は `npm run voice:check -- --asr-only` でストリーミング認識が使えるか確認できます。以前のモデルを使用中なら `npm run voice:setup -- --asr-only` を再実行し、ボットを再起動してください。`npm run voice:check -- wakaba` で合成と一括認識の時間を計測できます。実際の通話では会話用 AI の待ち時間も加わります。CPU によっては短い一文でも合成に十数秒以上かかります。
+**応答が遅いとき** は `npm run voice:check -- wakaba` で対象ボットの合成と一括認識の時間を計測できます。ボット名を省いた `npm run voice:check` はローカル合成を使います。ローカル合成で GPU と CPU のどちらが選ばれたかは、計測結果や `npm run doctor -- wakaba` の診断結果で確認できます。CPU によっては短い一文でも合成に十数秒以上かかります。実際の通話では会話用 AI の待ち時間も加わります。
+
+`npm run voice:check -- --asr-only` でストリーミング認識が使えるか確認できます。以前の認識モデルを使用中なら `npm run voice:setup -- --asr-only` を再実行し、ボットを再起動してください。
 
 ### チャンネルごとの応答
 
@@ -345,6 +349,7 @@ Linux では起動時に Landlock で読み書きを制限し、適用できな�
 
 - 通常会話用の AI プロセスには、自分のワークスペース、一時領域、対象 CLI の認証とキャッシュ用の領域を割り当てます。GROWTH の推論用プロセスには専用の一時領域を使います。どちらも Discord トークン、管理設定、個人の学習ファイル、GitHub CLI のログイン先に直接アクセスできません。
 - AI プロセスは実行に必要なライブラリや Kaede 本体を読み取れます。利用するプロバイダー自身の認証は使えます。ネットワークや Docker ソケットへのアクセスは別途制限してください。管理者用 CLI は通常の OS 権限で動きます。
+- ローカル合成で Vulkan 版を使える環境では、ボット本体と GPU 合成プロセスに、GPU の検出と計算に必要なデバイスへのアクセスを許可します。音声認識と CPU 合成のプロセスにはこの許可を付けません。
 - Linux 以外では通常会話での OS レベルの分離が働きません。GROWTH と追加関数の実行には Linux が必要です。
 
 ## プロバイダー別の設定

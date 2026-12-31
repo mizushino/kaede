@@ -58,7 +58,7 @@ async function checkSpeech(speech: Speech) {
   const at = performance.now();
   const text = await speech.transcribe(Buffer.concat(frames), signal);
   const voice = speech.remoteVoice;
-  console.log('Irodori-TTS v5（%s）→ Opus → Haas-ja-v1.5', voice ? 'API / ' + voice : 'ローカル CPU / PDD4');
+  console.log('Irodori-TTS v5（%s）→ Opus → Haas-ja-v1.5', voice ? 'API / ' + voice : `ローカル ${speech.localDevice} / PDD4`);
   console.log('合成と変換 %d ms / 認識 %d ms', Math.round(at - start), Math.round(performance.now() - at));
   if (!/こんにちは|天気/.test(text)) throw new Error('日本語の読み上げと認識を確認できませんでした。');
 }

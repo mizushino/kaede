@@ -71,7 +71,8 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     else await reply(historyPage(ctx.voiceHistory(target.id, id), i.options.getInteger('page') ?? 1));
   } else if (sub === 'status') {
     const current = voice.currentVoice(guild.id);
-    const source = current ? `\`${current}\`` : 'ローカル合成（Irodori-TTS v5 / CPU）';
+    const source = current ? `\`${current}\``
+      : `ローカル合成（Irodori-TTS v5 / ${voice.localDevice ?? 'GPU・CPU 自動選択'}）`;
     const summary = `このサーバーの読み上げは ${source}、音量は ${voice.currentVolume(guild.id)}% です。\n` + sharingNotice(ctx.sessionScope(i));
     await reply(channel?.type === ChannelType.GuildVoice ? summary + '\n' + voice.status(channel, id) : summary);
   } else if (sub === 'leave' || sub === 'set' || sub === 'volume') {

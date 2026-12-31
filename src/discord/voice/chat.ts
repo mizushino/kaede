@@ -149,6 +149,10 @@ export class VoiceChat {
     return this.speech.remoteVoice && (this.voices.get(guildId) ?? this.speech.remoteVoice);
   }
 
+  get localDevice() {
+    return this.speech.localDevice;
+  }
+
   setVoice(guildId: string, voice: ApiVoice) {
     if (!this.speech.remoteVoice || !this.speech.forVoice) {
       return 'ローカル合成では声を切り替えられません。外部の音声合成 API を設定してください。';
