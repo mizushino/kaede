@@ -65,7 +65,7 @@ export class DiscordPcm {
 
 // A phrase or a network read can end halfway through an Opus frame. Pad
 // only the very end of the reply, so each boundary adds no extra silence.
-export async function* playbackFrames(pcm: Buffer | AsyncIterable<Buffer>) {
+async function* splitFrames(pcm: Buffer | AsyncIterable<Buffer>) {
   let frame = Buffer.alloc(OUTPUT_FRAME);
   let used = 0;
   let received = false;
@@ -85,4 +85,41 @@ export async function* playbackFrames(pcm: Buffer | AsyncIterable<Buffer>) {
   }
   if (!received) throw new Error('Invalid voice output');
   if (used) yield frame;
+}
+
+const LEAD_FRAMES = 3; // Keep 60 ms before the first sound, including soft consonants.
+const MAX_TRIM_FRAMES = 15; // At most 300 ms of generated padding.
+
+// Irodori's leading silence can contain low-level noise. Protect even brief
+// peaks and check both channels independently, before the user's volume gain.
+function quietFrame(frame: Buffer) {
+  let left = 0, right = 0;
+  for (let i = 0; i < frame.length; i += 4) {
+    const l = frame.readInt16LE(i), r = frame.readInt16LE(i + 2);
+    if (Math.abs(l) >= 80 || Math.abs(r) >= 80) return false;
+    left += l * l;
+    right += r * r;
+  }
+  return Math.max(left, right) < (frame.length / 4) * 8 ** 2; // RMS below 8 on PCM16.
+}
+
+export async function* playbackFrames(pcm: Buffer | AsyncIterable<Buffer>) {
+  // Inspect only the start of the whole reply. Leave long pauses and audio
+  // without a clear onset intact, and never wait for the end of synthesis.
+  let leading: Buffer[] | undefined = [];
+  for await (const frame of splitFrames(pcm)) {
+    if (leading) {
+      if (!quietFrame(frame)) {
+        yield* leading.slice(-LEAD_FRAMES);
+      } else if (leading.length < LEAD_FRAMES + MAX_TRIM_FRAMES) {
+        leading.push(frame);
+        continue;
+      } else {
+        yield* leading;
+      }
+      leading = undefined;
+    }
+    yield frame;
+  }
+  if (leading) yield* leading;
 }

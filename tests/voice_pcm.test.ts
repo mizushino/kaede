@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { OUTPUT_FRAME, playbackFrames } from '../src/discord/voice/pcm.js';
+
+function frame(left: number, right = left) {
+  const pair = Buffer.alloc(4);
+  pair.writeInt16LE(left);
+  pair.writeInt16LE(right, 2);
+  return Buffer.alloc(OUTPUT_FRAME, pair);
+}
+
+const quiet = frame(2, -1);
+const speech = frame(1200);
+
+test('playback keeps the last 60 ms before speech across network reads and preserves later pauses', async () => {
+  const lead = [frame(3), frame(-4), frame(5)];
+  const pause = Array(10).fill(quiet);
+  const start = Buffer.concat([...pause, ...lead, speech]);
+  async function* reply() {
+    yield start.subarray(0, 80);
+    yield start.subarray(80, start.length - 4);
+    yield start.subarray(-4);
+    yield Buffer.concat([...pause, speech]); // Next phrase in the same reply.
+  }
+  assert.deepEqual(await Array.fromAsync(playbackFrames(reply())), [...lead, speech, ...pause, speech]);
+});
+
+test('playback protects soft onsets in either channel, brief peaks and short lead-ins', async () => {
+  const peak = frame(0);
+  peak.writeInt16LE(-80, OUTPUT_FRAME - 2);
+  for (const onset of [frame(8, 0), frame(0, -8), peak]) {
+    const input = [quiet, quiet, onset, quiet, quiet, quiet, quiet, speech];
+    assert.deepEqual(await Array.fromAsync(playbackFrames(Buffer.concat(input))), input);
+  }
+});
+
+test('playback trims up to 300 ms and streams a padded final frame without losing the onset', async () => {
+  const intro = Array(18).fill(quiet);
+  const end = speech.subarray(0, 128);
+  const input = Buffer.concat([...intro, end]);
+  const tail = Buffer.alloc(OUTPUT_FRAME);
+  end.copy(tail);
+  assert.deepEqual(await Array.fromAsync(playbackFrames(input)), [quiet, quiet, quiet, tail]);
+});
+
+test('playback keeps inconclusive quiet audio and bounds lookahead even when synthesis is still open', async () => {
+  const short = Array(7).fill(quiet);
+  assert.deepEqual(await Array.fromAsync(playbackFrames(Buffer.concat(short))), short);
+  const pause = Array(19).fill(quiet);
+  let resumed = false;
+  async function* reply() {
+    yield Buffer.concat(pause);
+    resumed = true;
+    yield speech;
+  }
+  const frames = playbackFrames(reply());
+  assert.deepEqual((await frames.next()).value, quiet);
+  assert.equal(resumed, false);
+  assert.deepEqual(await Array.fromAsync(frames), [...pause.slice(1), speech]);
+});
+
+test('playback starts as soon as the first sound arrives and cancels the underlying stream on exit', async () => {
+  let closed = false;
+  async function* reply() {
+    try {
+      yield Buffer.concat([...Array(12).fill(quiet), speech]);
+      assert.fail('read beyond the first audible frame');
+    } finally {
+      closed = true;
+    }
+  }
+  const frames = playbackFrames(reply());
+  for (const expected of [quiet, quiet, quiet, speech]) assert.deepEqual((await frames.next()).value, expected);
+  await frames.return();
+  assert.equal(closed, true);
+});
