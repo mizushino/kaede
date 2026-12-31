@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CopilotSession, SessionEvent } from '@github/copilot-sdk';
 import { logger } from '../core/logger.js';
 import type { QueuedMessage } from '../core/messages.js';
-import type { ActiveRequest } from '../core/queue_state.js';
+import { acceptSteeredInput, type ActiveRequest } from '../core/queue_state.js';
 
 type Pending = { item: QueuedMessage; messageId?: string };
 
@@ -97,13 +97,7 @@ export class CopilotVoiceSteering {
       const { message } = pending.item;
       const r = this.request;
       if (r.signal?.aborted || message.voice!.signal.aborted) return;
-      // Playback holds a reference to the previous object for history.
-      r.voice = { ...message.voice!, sourceId: message.id };
-      r.functionResult = message.growth?.functionResult;
-      r.voiceSteered = true;
-      r.voiceQueued = r.sendFailed = r.questionAsked = r.toolFailed = false;
-      r.reacted = r.discordActionCompleted = false;
-      r.onVoiceInput?.(message);
+      acceptSteeredInput(r, message);
       logger.log(event.data.delivery === 'steering'
         ? '[Voice] Copilot が処理中のターンに追加の発話を取り込みました。'
         : '[Voice] Copilot が追加の発話を次のターンで受け取りました。');
@@ -146,7 +140,7 @@ export class CopilotVoiceSteering {
     this.request.onQueued = undefined;
     // A disconnect can leave the fate of an immediate send unknown.
     // Replaying the original prompt alone would discard the correction.
-    if (this.pending.size) this.request.voiceSteered = true;
+    if (this.pending.size) this.request.inputSteered = true;
     for (const { item } of this.pending.values()) this.failed(item);
     this.pending.clear();
   }

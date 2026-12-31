@@ -9,7 +9,7 @@ interface RpcMessage {
   method?: string;
   params?: Notice;
   result?: unknown;
-  error?: { code: number; message: string };
+  error?: { code: number; message: string; data?: { codexErrorInfo?: { activeTurnNotSteerable?: unknown } } };
 }
 
 interface Notice {
@@ -62,6 +62,16 @@ class RpcError extends Error {
   constructor(readonly code: number, message: string) { super(message); }
 }
 
+// Only replay an input when Codex explicitly declined to apply it to this turn.
+// In particular, an internal RPC error gives us no receipt of its effects.
+function steerMissedTurn(error: NonNullable<RpcMessage['error']>, threadId: string | undefined, turnId: string) {
+  if (error.code !== -32600) return false;
+  if (error.data?.codexErrorInfo?.activeTurnNotSteerable) return true;
+  if (error.message === 'no active turn to steer' || error.message === `thread not found: ${threadId}`) return true;
+  const conflict = /^expected active turn id `([^`]+)` but found `([^`]+)`$/.exec(error.message);
+  return conflict?.[1] === turnId && conflict[2] !== turnId;
+}
+
 export function usesCustomCodexEndpoint(env: NodeJS.ProcessEnv, config?: CodexOptions['config']) {
   return Boolean(env.CODEX_BASE_URL || env.OPENAI_BASE_URL || config?.openai_base_url ||
     (config?.model_provider && config.model_provider !== 'openai'));
@@ -79,6 +89,12 @@ export class CodexAppServer {
   private thread?: string;
   private settings?: string;
   private activeTurn?: string;
+  private pendingSteer?: {
+    id: number;
+    turnId: string;
+    result: PromiseWithResolvers<boolean>;
+    timer: NodeJS.Timeout;
+  };
 
   constructor(auth: CodexOptions, cwd: string, isolated = false) {
     const args = ['app-server', '--stdio'];
@@ -109,6 +125,11 @@ export class CodexAppServer {
   close(error = new Error('Codex app-server closed')) {
     if (this.failure) return;
     this.failure = error;
+    if (this.pendingSteer) {
+      clearTimeout(this.pendingSteer.timer);
+      this.pendingSteer.result.reject(error);
+      this.pendingSteer = undefined;
+    }
     if (this.activeTurn && this.child.stdin.writable) {
       this.send({ id: ++this.seq, method: 'turn/interrupt', params: { threadId: this.thread, turnId: this.activeTurn } });
     }
@@ -118,6 +139,22 @@ export class CodexAppServer {
     const kill = setTimeout(() => this.child.kill('SIGKILL'), 1500);
     kill.unref();
     this.child.once('close', () => clearTimeout(kill));
+  }
+
+  // The turn's existing reader dispatches the reply. Never start another
+  // readline iterator while the model and its tools are streaming events.
+  steer(text: string): Promise<boolean> {
+    if (!this.activeTurn || this.failure) return Promise.resolve(false);
+    if (this.pendingSteer) throw new Error('Codex steer already in progress');
+    const id = ++this.seq;
+    const turnId = this.activeTurn;
+    const result = Promise.withResolvers<boolean>();
+    const timer = setTimeout(() => this.close(new Error('Codex turn/steer timed out')), 60_000);
+    this.pendingSteer = { id, turnId, result, timer };
+    this.send({ id, method: 'turn/steer', params: {
+      threadId: this.thread, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }],
+    } });
+    return result.promise;
   }
 
   private send(message: object) {
@@ -130,6 +167,23 @@ export class CodexAppServer {
       const line = await this.lines.next();
       if (line.done) throw this.failure ?? new Error('Codex app-server disconnected');
       const message: RpcMessage = JSON.parse(line.value);
+      const pending = this.pendingSteer;
+      if (pending && !message.method && message.id === pending.id) {
+        clearTimeout(pending.timer);
+        this.pendingSteer = undefined;
+        if (message.error && steerMissedTurn(message.error, this.thread, pending.turnId)) {
+          pending.result.resolve(false);
+        } else if (!message.error && (message.result as { turnId?: string } | null)?.turnId === pending.turnId) {
+          pending.result.resolve(true);
+        } else {
+          const error = message.error ? new RpcError(message.error.code, message.error.message)
+            : new Error('Unexpected Codex steer acknowledgement');
+          pending.result.reject(error);
+          this.close(error);
+          throw error;
+        }
+        return message;
+      }
       if (message.method && message.id != null) {
         // Kaede has no interactive approval UI for Codex. Fail closed.
         this.send({ id: message.id, error: { code: -32601, message: 'Unsupported client request' } });
@@ -225,6 +279,9 @@ export class CodexAppServer {
       }
       if (method === 'turn/completed' && p.turn) {
         this.activeTurn = undefined;
+        // Completion can overtake the acknowledgement. Settle queue ownership
+        // before allowing the agent loop to start its next turn.
+        while (this.pendingSteer) await this.read();
         if (p.turn.status !== 'completed') throw new Error(p.turn.error?.message ?? 'Codex turn ' + p.turn.status);
         yield { type: 'turn.completed', usage };
         return;

@@ -95,7 +95,7 @@ export class McpAgent extends BaseAgent {
       const isFatal = msg.toLowerCase().includes(this.config.fatalAuthErrorMatch.toLowerCase()) || attempt >= this.maxRetries;
       this.provider = this.spawnProvider();
 
-      if (request.toolStarted || request.questionAsked) {
+      if (request.toolStarted || request.questionAsked || request.inputSteered) {
         await this.sendError(request, '処理が中断されました。操作の重複を避けるため再実行していません。');
         return 'fatal';
       }

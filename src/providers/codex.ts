@@ -1,4 +1,6 @@
 import { CodexAppServer, usesCustomCodexEndpoint } from './codex_app_server.js';
+import { listenForCodexInput } from './codex_steering.js';
+import { buildIncomingMessagePrompt, discordInstructions } from '../core/prompt_helpers.js';
 import { providerLaunch } from '../security/provider.js';
 import { discordMcp } from '../mcp/bridge.js';
 import path from 'path';
@@ -154,7 +156,20 @@ export class CodexCodeProvider extends BaseProvider {
       try {
         signal.throwIfAborted();
         if (await server.supportsActiveAccount()) {
-          yield* server.events(prompt, this.threadId, options, config);
+          const request = this.context.messenger.activeRequest;
+          let stopListening: (() => void) | undefined;
+          try {
+            for await (const event of server.events(prompt, this.threadId, options, config)) {
+              if (event.type === 'turn.started' && request?.requesterId) {
+                stopListening = listenForCodexInput(request, item => buildIncomingMessagePrompt([item], {
+                  workspaceDir: this.context.workspaceDir, includeAttachments: true, suffix: discordInstructions('mcp'),
+                }), text => server.steer(text));
+              }
+              yield event;
+            }
+          } finally {
+            stopListening?.();
+          }
           return;
         }
       } catch (error) {

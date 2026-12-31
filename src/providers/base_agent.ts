@@ -53,6 +53,7 @@ export abstract class BaseAgent implements Agent {
   private attemptController?: AbortController;
   private applied?: { model: string; effort?: ReasoningEffort | '' };
   private disposed = false;
+  private readonly queueLifetime = new AbortController();
   protected get activeModel() { return this.applied?.model ?? this.model; }
   protected get activeEffort() { return this.applied?.effort ?? this.reasoningEffort; }
   protected processingPromise: Promise<void> | null = null;
@@ -125,15 +126,15 @@ export abstract class BaseAgent implements Agent {
         const { channelId, requesterId, kind } = first.message;
         const turn = {
           channelId, requesterId, kind, model: first.model ?? this.model, effort: first.effort,
-          ...(voice && {
-            voice: { ...voice, sourceId: first.message.id },
-            onVoiceInput: (message: IncomingMessage) => {
+          ...(voice && { voice: { ...voice, sourceId: first.message.id } }),
+          onSteeredInput: (message: IncomingMessage) => {
+            if (message.voice) {
               voice = message.voice;
               failures.clear();
-              if (message.growth) failures.add(message.growth.failure);
-              if (this.request) this.request.meter = this.counter.startRequest(this.logTag(), 1);
-            },
-          }),
+            }
+            if (message.growth) failures.add(message.growth.failure);
+            if (this.request) this.request.meter = this.counter.startRequest(this.logTag(), 1);
+          },
         };
         const batch = [first];
         while (this.queue.length && sameConversation(turn, this.queue[0])) batch.push(this.queue.shift()!);
@@ -201,7 +202,8 @@ export abstract class BaseAgent implements Agent {
       if (turn.voice?.signal.aborted) return false;
       const controller = this.attemptController = new AbortController();
       const request: ActiveRequest = {
-        ...turn, queue: this.queue, meter: this.counter.startRequest(this.logTag(), received), signal: controller.signal,
+        ...turn, queue: this.queue, queueLifetime: this.queueLifetime.signal,
+        meter: this.counter.startRequest(this.logTag(), received), signal: controller.signal,
         react: (action, target) => this.messenger.react(action, target, controller.signal),
         discordApi: operation => this.messenger.discordApi(operation, turn.requesterId, controller.signal),
         // A single tool call in a merged batch cannot be attributed to every question.
@@ -256,6 +258,7 @@ export abstract class BaseAgent implements Agent {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.queueLifetime.abort();
     this.attemptController?.abort();
     this.queue.length = 0;
     this.messenger.dispose();

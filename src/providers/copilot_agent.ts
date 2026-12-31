@@ -285,7 +285,7 @@ export class CopilotAgent extends BaseAgent {
 			if (request.delivery || hasDiscordOutcome(request) || request.sendFailed) return 'done';
 			logger.log(`[${this.activeModel}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
 			// Retrying just the original prompt would lose an accepted correction.
-			if (request.toolStarted || request.questionAsked || request.voiceSteered) {
+			if (request.toolStarted || request.questionAsked || request.inputSteered) {
 				await this.sendError(request, '処理が中断されました。操作の重複を避けるため再実行していません。');
 				return 'fatal';
 			}

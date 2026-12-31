@@ -12,8 +12,10 @@ export interface ActiveRequest {
   voiceQueued?: boolean;
   /** Only a running provider that can take more input installs this listener. */
   onQueued?(): void;
-  onVoiceInput?(message: QueuedMessage['message']): void;
-  voiceSteered?: boolean;
+  onSteeredInput?(message: QueuedMessage['message']): void;
+  inputSteered?: boolean;
+  /** Replies offered while Codex is acknowledging a text correction. */
+  pendingSteerDrafts?: QueuedMessage[];
   functionResult?: FunctionResult;
   react?: ReactionHandler;
   reacted?: boolean;
@@ -32,7 +34,20 @@ export interface ActiveRequest {
   effort?: QueuedMessage['effort'];
   kind?: QueuedMessage['message']['kind'];
   queue: QueuedMessage[];
+  /** Lives across turns, until disposal discards all queued messages. */
+  queueLifetime?: AbortSignal;
   meter: ReturnType<RequestCounter['startRequest']>;
+}
+
+export function acceptSteeredInput(request: ActiveRequest, message: QueuedMessage['message']) {
+  request.inputSteered = true;
+  if (message.voice) {
+    request.voice = { ...message.voice, sourceId: message.id };
+    request.voiceQueued = request.sendFailed = request.questionAsked = request.toolFailed = false;
+    request.reacted = request.discordActionCompleted = false;
+  }
+  request.functionResult = message.voice ? message.growth?.functionResult : undefined;
+  request.onSteeredInput?.(message);
 }
 
 export function hasDiscordOutcome(request: ActiveRequest) {
@@ -102,7 +117,8 @@ export function deferReplyIfPending(request: ActiveRequest, reply: Reply) {
   while (end < queue.length && sameConversation(request, queue[end])) end++;
   const pending = queue.slice(0, end);
   const first = pending.findIndex(item => item.message.kind !== 'draft');
-  if (first < 0) return;
+  const steerDrafts = request.pendingSteerDrafts;
+  if (!steerDrafts && first < 0) return;
 
   const marker = [
     '[Unsent draft]',
@@ -110,11 +126,19 @@ export function deferReplyIfPending(request: ActiveRequest, reply: Reply) {
     ...(imagePath ? [`imagePath: ${imagePath}`] : []),
     ...(content ? [content] : []),
   ].join('\n');
-  if (!pending.some(({ message }) => message.kind === 'draft' && message.content === marker)) {
-    queue.splice(first, 0, {
+  if (!(steerDrafts ?? pending).some(({ message }) => message.kind === 'draft' && message.content === marker)) {
+    const draft: QueuedMessage = {
       message: { id: 'unsent-' + randomUUID(), kind: 'draft', requesterId, channelId, author: model, content: marker },
       model, effort, attachments: [], files: [],
-    });
+    };
+    if (steerDrafts) steerDrafts.push(draft);
+    else queue.splice(first, 0, draft);
+  }
+  if (steerDrafts) {
+    // Return immediately: the active Codex turn may itself be waiting for this tool.
+    // The model gets the correction in this turn, or the queue owns both inputs.
+    return { delivered: false, reason: 'incoming_correction',
+      instruction: 'Reconsider this unsent draft when the new user input arrives.' };
   }
   request.deferred = true;
   // A corrected reply was accepted into the queue. A failed earlier tool
