@@ -10,6 +10,7 @@ import { practiceEnabled } from '../growth/practice.js';
 import { curiosityEnabled, loadGrowthConfig } from '../growth/runner.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, displayValue, OperatorError, yesNo, type Ask, type Choice, type ConsoleIO } from './dialog.js';
+import { applyGrowthPreset, growthPreset } from './growth_presets.js';
 import { locations, managementWarning, readSettings, safePath, validName, watchSettings, type Values } from './files.js';
 
 const nonempty = (value: string) => !!value && !/[\x00-\x1f\x7f-\x9f]/.test(value);
@@ -240,15 +241,29 @@ async function configureVoice({ ask, policy, secrets, secret, clearCredentials, 
 }
 
 async function configureGrowth(q: Questions) {
-  const { ask, policy, print } = q;
+  const { ask, policy, secrets, print } = q;
   print('成長を有効にすると全サーバーの応答対象の会話を期限なしで保存します。');
+  print('3〜5 は会話本文を通常の AI に送信します。4・5 は会話のない日も自主練習し、5 はコミット済みの対象ファイルも AI に送ります。');
   print('AI の利用には料金が発生する場合があります。自動採用や GitHub への送信は個別に設定できます。');
-  const mode = await ask('成長機能の利用レベル', {
-    choices: [['off', '無効'], ['custom', '個別に設定する']],
-    initial: growthEnabled(policy) ? 'custom' : 'off',
-  });
-  if (mode === 'custom') await configureIndividualGrowth(q);
-  else policy.GROWTH_ENABLED = '0';
+  const current = growthPreset(policy);
+  const choices: Choice[] = [
+    ['off', '無効'],
+    ['local', '会話から学習（ローカルで振り返り）'],
+    ['chat', 'AI による振り返りと学習'],
+    ['training', '自主練習を含む成長'],
+    ['source', '自主練習と自己改修を含む成長'],
+    ['custom', '個別に設定する'],
+  ];
+  if (current === 'custom') choices.push(['keep', '現在の個別設定を維持']);
+  const preset = await ask('成長機能の利用レベル', { choices, initial: current === 'custom' ? 'keep' : current });
+  if (preset === 'custom') {
+    await configureIndividualGrowth(q);
+    return 'custom';
+  }
+  if (preset === 'keep' || (preset === current && policy.GROWTH_ENABLED !== undefined)) return;
+  if (preset !== 'off' && policy.GROWTH_CHAT_URL) print('保存時に振り返り専用の接続先・モデル・キーを解除します。');
+  applyGrowthPreset(policy, secrets, preset);
+  return preset;
 }
 
 async function configureIndividualGrowth({ ask, policy, secrets, toggle, field, model, secret, clearCredentials }: Questions) {
@@ -445,16 +460,23 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     if (!setup) policy.PERMISSION_AUTO_APPROVE = '';
     let localGit = !setup;
     let growthEdited = false;
+    let inheritAdmins = false;
     const needsGit = () => loadGrowthConfig(policy).source;
     const q = questions(ask, print, policy, secrets);
     const token = () => q.secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
-    const admins = () => configureAdmins(q);
+    const admins = async () => {
+      await configureAdmins(q);
+      if (inheritAdmins) policy.GROWTH_ADMIN_IDS = policy.BOT_ADMIN_IDS;
+    };
     const editPersonality = async () => {
       const template = setup ? readConversation(p.template).personality ?? '' : fallback.personality;
       personality = await configurePersonality(q, personality, setup || personality !== template ? template : undefined);
     };
     const growth = async () => {
-      await configureGrowth(q);
+      const hasAdminSetting = policy.GROWTH_ADMIN_IDS !== undefined;
+      const preset = await configureGrowth(q);
+      if (preset === 'custom') inheritAdmins = false;
+      else if (!hasAdminSetting && preset && preset !== 'off') inheritAdmins = true;
       growthEdited = true;
     };
     const details = () => configureDetails(q, config, existingGit || needsGit() ? undefined : async () => {
@@ -462,6 +484,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     }, async () => {
       await configureIndividualGrowth(q);
       growthEdited = true;
+      inheritAdmins = false;
     });
 
     print('一覧から番号で選択できます。');

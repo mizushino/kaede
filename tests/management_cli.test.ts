@@ -436,6 +436,36 @@ test('default init only needs the Discord token and save confirmation and create
   assert.deepEqual((await git(p.work, ['ls-files'])).trim().split('\n').sort(), scheduledFiles);
 });
 
+test('review edits just the selected questions, keeping answers and synchronizing new growth defaults', async t => {
+  const { root, p } = fixture(t);
+  const io = choose({ 'Discord Bot': token, '成長機能の利用レベル': '3' }, [
+    '2', '3', '2', // change just the model
+    '2', '5', '123,456', // add admins after choosing growth
+    '2', '6', '2', 'さくら', // keyword branch
+    '2', '9', '3', // clarification
+    '3', 'style', '2', // answer style
+    '2', '11', '2', // local voice
+  ]);
+  const prompts = t.mock.method(io, 'read');
+  await saveWizard(io, root, p.id, false);
+  const labels = prompts.mock.calls.map(c => c.arguments[0]);
+  for (const label of ['AI プロバイダー', '認証方式', 'Discord Bot トークン', '成長機能の利用レベル']) {
+    assert.equal(labels.filter(p => p.startsWith(label)).length, 1);
+  }
+  assert.equal(labels.filter(p => p.startsWith('保存前の操作')).length, 7);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.AGENT_MODEL, 'gpt-5.5');
+  assert.equal(env.DISCORD_BOT_TOKEN, token);
+  assert.equal(env.BOT_ADMIN_IDS, '123,456');
+  assert.equal(env.GROWTH_ADMIN_IDS, env.BOT_ADMIN_IDS);
+  assert.equal(env.GROWTH_MODEL, undefined);
+  assert.equal(env.GROWTH_REFLECT_WITH_AI, '1');
+  assert.equal(env.GROWTH_TRAINING_ENABLED, '0');
+  assert.equal(env.RESPONSE_KEYWORDS, 'さくら');
+  assert.equal(env.VOICE_ENABLED, '1');
+  assert.deepEqual(readConversation(p.work).config, { language: 'auto', replyStyle: '簡潔', clarification: 'suggest' });
+});
+
 test('review cancellation discards all edits and :back replays only the answers before the edit', async t => {
   const { root, p } = fixture(t);
   const basicAnswers = ['', '', '', token, '', '', '', '', '', '', '', ''];
@@ -455,12 +485,46 @@ test('review cancellation discards all edits and :back replays only the answers 
   assert.equal(resolveBotEnv(p.id, {}, root).DISCORD_BOT_TOKEN, token);
 });
 
+test('growth presets respect a Git opt-out unless the final selection requires a local history', async t => {
+  const { root, p } = fixture(t);
+  const answers = ['', '', '', token, '123', '', '', '', '', '', '', '2', '3', 'git', 'n', '2', '12', '5'];
+  await saveWizard(input([...answers, '1']), root, p.id, false);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.GROWTH_TRAINING_ENABLED, '1');
+  assert.equal(env.GROWTH_SOURCE_ENABLED, '1');
+  assert.equal(env.GROWTH_AUTO_APPLY, '0');
+  assert.equal(env.GROWTH_PUSH, '0');
+  assert.equal(await git(p.work, ['remote']), '');
+  assert.ok((await git(p.work, ['ls-files'])).includes('knowledge/conversation.md'));
+  await saveWizard(input([...answers, '2', '12', '2', '1']), root, 'local', false);
+  const local = resolveBotEnv('local', {}, root);
+  assert.equal(local.GROWTH_REFLECT_WITH_AI, '0');
+  assert.equal(local.GROWTH_TRAINING_ENABLED, '0');
+  assert.equal(local.GROWTH_SOURCE_ENABLED, '0');
+  assert.equal(fs.existsSync(path.join(locations(root, 'local').work, '.git')), false);
+});
+
+test('editing individual growth settings never turns legacy inactive flags into opt-ins on Enter', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token, '成長機能の利用レベル': '2' }), root, p.id, false);
+  const policyFile = path.join(p.state, 'policy.json');
+  const policy = JSON.parse(read(policyFile));
+  fs.writeFileSync(policyFile, JSON.stringify({ ...policy, GROWTH_REFLECT_WITH_AI: 'off', GROWTH_SOURCE_ENABLED: 'true' }));
+  const io = choose({ '変更する項目': 'details', '詳細設定': 'growth' });
+  const messages = t.mock.method(io, 'print');
+  await saveWizard(io, root, p.id, true);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.GROWTH_REFLECT_WITH_AI, '0');
+  assert.equal(env.GROWTH_SOURCE_ENABLED, '0');
+  assert.match(messages.mock.calls.map(c => c.arguments[0]).join('\n'), /振り返り　ローカル/);
+});
+
 test('numbered presets cover chat, tools, voice and growth without an AI connection', async t => {
   const { root, p } = fixture(t);
   const io = input([
     '２', '1', '999', '2.5', '２', // Claude, CLI, invalid choices, sonnet
     token, '123', '1', '2', '2', '2', // channel, polite, ask before answering
-    '2', '2', '2', // functions only, local voice, individual growth settings
+    '2', '2', '6', // functions only, local voice, individual growth settings
     '', 'y', '1', '3', 'n', 'n', // chat with opus, no training or source changes
     '3', '1', '4', '3', '2', '2', '3', '3', '3', // high, Japanese, bullet points
     '3', '4', '2', '3', '5', 'n', // approve reads, skip Git
@@ -613,7 +677,7 @@ test('setup and doctor count eligible sources separately from local changes with
   const { root, p } = fixture(t);
   await saveWizard(choose({ 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id, false);
   const out: string[] = [];
-  const io = { ...choose({ '変更する項目': 'growth', '成長機能の利用レベル': 'custom', '自己改修': 'y' }), print: (line: string) => out.push(line) };
+  const io = { ...choose({ '変更する項目': 'growth', '成長機能の利用レベル': 'source' }), print: (line: string) => out.push(line) };
   fs.writeFileSync(path.join(p.work, 'private-notes.md'), 'private@example.org');
   await saveWizard(io, root, p.id, true);
   const all = tree(p.template).files.length + 1;
