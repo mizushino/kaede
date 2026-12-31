@@ -7,7 +7,7 @@ import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
 import { irodoriChunks } from './irodori.js';
 import { GuildOverrides } from '../guild_overrides.js';
-import { createSpeech, type Recognition, type Speech } from './speech.js';
+import { createSpeech, streamReply, type Recognition, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
 
 type VoiceMessage = IncomingMessage & { kind: 'voice'; requesterId: string; voice: VoiceTurn };
@@ -416,22 +416,30 @@ export class VoiceChat {
         // A change during playback takes effect at the next reply boundary.
         const voice = this.currentVoice(room.channel.guild.id);
         const tts = voice && this.speech.forVoice ? this.speech.forVoice(voice) : this.speech;
-        let onStart = reply.onStart;
-        for (const chunk of chunks) {
-          if (signal.aborted || !present(room.channel, userId)) break;
-          stage = '音声合成';
-          report(room, speaker, '返事の音声を合成中です。');
-          const audio = await tts.synthesize(chunk, signal);
-          if (signal.aborted || !present(room.channel, userId)) break;
-          stage = '再生';
-          if (!room.channel.speakable) {
-            this.end(room);
-            break;
+        report(room, speaker, '返事の音声を合成中です。');
+        const checkChannel = () => {
+          if (!room.channel.speakable) this.end(room);
+          signal.throwIfAborted();
+          if (!present(room.channel, userId)) throw new Error('Caller left');
+        };
+        async function* audio() {
+          try {
+            for await (const pcm of streamReply(tts, chunks, signal)) {
+              checkChannel();
+              yield pcm;
+            }
+          } catch (error) {
+            stage = '音声合成';
+            throw error;
           }
-          report(room, speaker, '返事を再生中です。');
-          await room.transport!.play(audio, signal, onStart);
-          onStart = undefined;
         }
+        checkChannel();
+        stage = '再生';
+        await room.transport!.play(audio(), signal, () => {
+          if (signal.aborted) return;
+          report(room, speaker, '返事を再生中です。');
+          reply.onStart?.();
+        });
         if (signal.aborted || !present(room.channel, userId)) continue;
         room.problem = undefined;
         report(room, speaker, '返事を再生しました。');
@@ -440,7 +448,9 @@ export class VoiceChat {
         if (!signal.aborted) report(room, speaker, stage + 'に失敗しました。');
       } finally {
         room.playing = undefined;
-        if (!controller.signal.aborted) reply.resolve(played);
+        reply.resolve(played);
+        // A playback error can leave an in-flight request for the next phrase.
+        if (!played) controller.abort();
       }
     }
   }

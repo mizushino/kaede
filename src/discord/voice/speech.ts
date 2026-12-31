@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { ReadableStream } from 'node:stream/web';
 import { apiVoice, voiceApiBaseUrl, type ApiVoice } from '../../core/config.js';
 import { IrodoriTTS } from './irodori_tts.js';
+import { OUTPUT_FRAME } from './pcm.js';
 import { launchWorker, SpeechWorker } from './worker.js';
 import { RemoteTTS } from './remote_tts.js';
 
@@ -12,15 +14,57 @@ export interface Recognition {
   cancel(): void;
 }
 
-export interface Speech {
+export interface Synthesis {
+  stream(text: string, signal: AbortSignal, emit: (pcm: Buffer) => void): Promise<void>;
+  synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
+}
+
+export interface Speech extends Synthesis {
   readonly remoteVoice?: ApiVoice;
   readonly localDevice?: 'CPU' | 'GPU';
-  forVoice?(voice: ApiVoice): Pick<Speech, 'synthesize'>;
+  forVoice?(voice: ApiVoice): Synthesis;
   ready(signal: AbortSignal): Promise<void>;
   startRecognition?(signal: AbortSignal): Recognition | undefined;
   transcribe(pcm: Buffer, signal: AbortSignal): Promise<string>;
-  synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
   close(): void;
+}
+
+// Start each request when the previous synthesis finishes. Only the current
+// phrase and one successor can be buffered, each capped at 30 seconds by TTS.
+export async function* streamReply(tts: Synthesis, phrases: string[], signal: AbortSignal) {
+  if (!phrases.length) return;
+  let tail: Promise<void> | undefined;
+  function prepare(text: string) {
+    return new ReadableStream<Buffer>({
+      start(controller) {
+        const generate = async () => {
+          signal.throwIfAborted();
+          // Keep tiny network reads from queuing one object per PCM sample.
+          const parts: Buffer[] = [];
+          let size = 0;
+          await tts.stream(text, signal, pcm => {
+            signal.throwIfAborted();
+            parts.push(pcm);
+            size += pcm.length;
+            if (size < OUTPUT_FRAME) return;
+            controller.enqueue(parts.length === 1 ? pcm : Buffer.concat(parts, size));
+            parts.length = size = 0;
+          });
+          if (size) controller.enqueue(Buffer.concat(parts, size));
+          controller.close();
+        };
+        tail = tail ? tail.then(generate) : generate();
+        return tail;
+      },
+    });
+  }
+  let current = prepare(phrases[0]);
+  for (let i = 1; i < phrases.length; ++i) {
+    const next = prepare(phrases[i]);
+    yield* current;
+    current = next;
+  }
+  yield* current;
 }
 
 export function createLocalASR(root = process.cwd()) {
@@ -46,6 +90,7 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
     },
     startRecognition: signal => asr.startRecognition(signal),
     transcribe: (pcm, signal) => asr.transcribe(pcm, signal),
+    stream: (text, signal, emit) => tts.stream(text, signal, emit),
     synthesize: (text, signal) => tts.synthesize(text, signal),
     close() {
       tts.close();
@@ -62,7 +107,7 @@ function remoteSynthesis(base: string, env: NodeJS.ProcessEnv, root: string) {
   }
   const remoteVoice = apiVoice.parse(env.VOICE_API_VOICE ?? 'custom');
   const tts = new RemoteTTS(base, env.VOICE_API_KEY, preset(remoteVoice));
-  const clients = new Map<ApiVoice, Pick<Speech, 'synthesize'>>([[remoteVoice, tts]]);
+  const clients = new Map<ApiVoice, Synthesis>([[remoteVoice, tts]]);
   function forVoice(voice: ApiVoice) {
     let client = clients.get(voice);
     if (!client) {
@@ -74,6 +119,7 @@ function remoteSynthesis(base: string, env: NodeJS.ProcessEnv, root: string) {
   return {
     remoteVoice, forVoice,
     ready: (signal: AbortSignal) => tts.ready(signal),
+    stream: tts.stream,
     synthesize: tts.synthesize,
     close: () => tts.close(),
   };

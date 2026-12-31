@@ -144,8 +144,9 @@ function launchStandIn(greeting: object) {
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const { id, text } = JSON.parse(line);
       if (text === 'wait') return console.log(JSON.stringify({ type: 'progress', id, done: 0.1 }));
-      console.log(JSON.stringify({ type: 'chunk', id, seq: 0, pcm: 'YwA=' }));
-      process.exit(1);
+      const pcm = text === 'short prefix' ? 'YwA=' : 'YwBkAA==';
+      console.log(JSON.stringify({ type: 'chunk', id, seq: 0, pcm }));
+      if (text !== 'live') process.exit(1);
     });
   `], { stdio: ['pipe', 'pipe', 'ignore'] });
 }
@@ -176,6 +177,43 @@ test('a failed Vulkan synthesis discards partial samples and retries the same tu
   assert.deepEqual(outputs.map(audio => [audio.length, audio.readInt16LE()]), [[4, 2], [4, 3]]);
   assert.equal(tts.device, 'CPU');
   assert.equal(gpu.mock.callCount(), 1);
+  assert.equal(launch.mock.callCount(), 1);
+});
+
+test('Irodori streams stereo before end and can interrupt the worker from the first chunk', async t => {
+  const gpu = t.mock.fn(() => launchStandIn(gpuReady));
+  const { tts, launch, signal } = fixture(t, ready, gpu);
+  const controller = new AbortController();
+  const output: Buffer[] = [];
+  // The live worker withholds its end message indefinitely.
+  const pending = tts.stream('live', AbortSignal.any([signal, controller.signal]), pcm => {
+    output.push(pcm);
+    controller.abort();
+  });
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.deepEqual(Buffer.concat(output), Buffer.from([99, 0, 99, 0, 100, 0, 100, 0]));
+  await tts.ready(signal);
+  assert.equal(tts.device, 'GPU');
+  assert.equal(launch.mock.callCount(), 0);
+});
+
+test('a GPU failure before the first emitted sample retries the stream on CPU', async t => {
+  const { tts, signal } = fixture(t, ready, () => launchStandIn(gpuReady));
+  const output: Buffer[] = [];
+  await tts.stream('short prefix', signal, pcm => output.push(pcm));
+  assert.deepEqual(Buffer.concat(output), Buffer.from([2, 0, 2, 0]));
+  assert.equal(tts.device, 'CPU');
+});
+
+test('a GPU failure after streaming starts moves only the next request to CPU', async t => {
+  const { tts, launch, signal } = fixture(t, ready, () => launchStandIn(gpuReady));
+  const output: Buffer[] = [];
+  const failed = tts.stream('partial', signal, pcm => output.push(pcm));
+  const queued = tts.synthesize('次', signal);
+  await assert.rejects(failed, /Speech worker stopped/);
+  assert.deepEqual(Buffer.concat(output), Buffer.from([99, 0, 99, 0, 100, 0, 100, 0]));
+  assert.deepEqual(await queued, Buffer.from([2, 0, 2, 0]));
+  assert.equal(tts.device, 'CPU');
   assert.equal(launch.mock.callCount(), 1);
 });
 

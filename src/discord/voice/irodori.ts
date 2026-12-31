@@ -1,33 +1,9 @@
 import { speechContent, speechMidpoint, splitPhrases } from './spoken.js';
 
 export const MAX_INPUT = 100;
-export const MAX_PCM_BYTES = 30 * 48_000 * 2;
 
 export function validText(value: string, limit: number) {
   return value.trim() && value.isWellFormed() && !value.includes('\0') && Array.from(value).length <= limit;
-}
-
-// Discord needs 48 kHz stereo. Interpolate one sample between 24 kHz mono samples.
-export function discordPcm(mono: Buffer, rate: 24_000 | 48_000 = 48_000) {
-  const factor = 48_000 / rate;
-  if (!mono.length || mono.length * factor > MAX_PCM_BYTES || mono.length % 2 || !mono.some(byte => byte !== 0) ||
-      /^(RIFF|OggS|ID3|fLaC)/.test(mono.toString('latin1', 0, 4))) {
-    throw new Error('Invalid Irodori audio');
-  }
-  const output = Buffer.allocUnsafe(mono.length * 2 * factor);
-  for (let i = 0; i < mono.length; i += 2) {
-    const sample = mono.readInt16LE(i);
-    const offset = i * 2 * factor;
-    output.writeInt16LE(sample, offset);
-    output.writeInt16LE(sample, offset + 2);
-    if (factor === 2) {
-      const next = i + 2 < mono.length ? mono.readInt16LE(i + 2) : sample;
-      const midpoint = Math.trunc((sample + next) / 2);
-      output.writeInt16LE(midpoint, offset + 4);
-      output.writeInt16LE(midpoint, offset + 6);
-    }
-  }
-  return output;
 }
 
 const scope = /^<\/?(?:whisper|emphasis|soft|fast|slow|stress|forceful)>$/;

@@ -45,15 +45,20 @@ function fixture(t: TestContext, warmup?: Warmup) {
     ready: t.mock.fn(async () => {}),
     transcribe: t.mock.fn(async (pcm: Buffer) => pcm.toString()),
     synthesize: t.mock.fn(async (text: string) => Buffer.from(irodoriTranscript(text))),
+    async stream(text, signal, emit) { emit(await speech.synthesize(text, signal)); },
     close: t.mock.fn(),
   };
   const played: string[] = [];
   const transport = {
     ready: t.mock.fn(async () => {}),
     resumeListening: t.mock.fn(),
-    play: t.mock.fn(async (audio: Buffer, _signal: AbortSignal, onStart?: () => void) => {
-      onStart?.();
-      played.push(audio.toString());
+    play: t.mock.fn(async (audio: AsyncIterable<Buffer>, signal: AbortSignal, onStart?: () => void) => {
+      for await (const pcm of audio) {
+        signal.throwIfAborted();
+        onStart?.();
+        onStart = undefined;
+        played.push(pcm.toString());
+      }
     }),
     destroy: t.mock.fn(), stopUser: t.mock.fn(),
   };
@@ -636,14 +641,22 @@ test('voice changes apply to the next reply, with one preset for all tagged chun
   await f.command('join');
   await f.setVoice('voice1');
   const playing = Promise.withResolvers<void>();
-  f.transport.play.mock.mockImplementationOnce(() => playing.promise);
+  f.transport.play.mock.mockImplementationOnce(async audio => {
+    for await (const pcm of audio) {
+      f.played.push(pcm.toString());
+      await playing.promise;
+    }
+  });
   const first = 'あ'.repeat(59) + '！';
   f.talk('[cheerful] ' + first + '聞こえる？');
   await setImmediate();
-  assert.equal(bodies.length, 1);
+  assert.equal(bodies.length, 2);
+  assert.equal(f.played.length, 1);
   await f.setVoice('custom');
   playing.resolve();
   await setImmediate();
+  assert.equal(f.played.length, 2);
+  assert.equal(f.transport.play.mock.callCount(), 1);
   f.talk('次です。');
   await setImmediate();
   for (const preset of ['voice2', 'voice3']) {
@@ -748,7 +761,9 @@ test('voice submits enrolled speakers with their trusted identity and a new id f
   f.talk('除外', '3');
   f.talk('Bot', '99');
   f.talk('一');
+  await setImmediate();
   f.talk('二', '2');
+  await setImmediate();
   f.talk('三');
   await setImmediate();
   assert.deepEqual(f.played, ['返事一。', '返事二。', '返事三。']);
@@ -896,6 +911,10 @@ test('voice skips empty input, recovers after inference failure and bounds pendi
   f.talk('失敗');
   await setImmediate();
   assert.match(await f.command('status'), /AI の応答に失敗/);
+  // Queue the replies so a later ASR result doesn't interrupt the one playing.
+  f.conversation.mock.mockImplementation(async ({ voice, content }) => {
+    await voice.speak('返事' + content + '。', 'continuation');
+  });
   for (const word of ['一', '二', '三', '四', '五']) f.talk(word);
   await setImmediate();
   assert.deepEqual(f.played, ['返事一。', '返事三。', '返事四。', '返事五。']);
@@ -956,8 +975,12 @@ test('voice reports playback success only after every sentence plays, with no ch
   assert.match(await f.command('status'), /読み上げられる内容がありません/);
   assert.deepEqual(f.played, []);
   const playing = Promise.withResolvers<void>();
-  f.transport.play.mock.mockImplementationOnce(async () => playing.promise);
-  f.transport.play.mock.mockImplementationOnce(async () => { throw new Error('disconnected'); }, 1);
+  f.transport.play.mock.mockImplementationOnce(async audio => {
+    for await (const pcm of audio) {
+      if (pcm.toString() === forecast[1]) throw new Error('disconnected');
+      await playing.promise;
+    }
+  });
   f.talk(fullForecast);
   await setImmediate();
   assert.deepEqual(outcomes, [false]);
@@ -975,8 +998,10 @@ test('speech reaches the agent during playback and a silent turn lets the curren
   await f.command('join');
   const playing = Promise.withResolvers<void>();
   f.transport.play.mock.mockImplementationOnce(async audio => {
-    f.played.push(audio.toString());
-    await playing.promise;
+    for await (const pcm of audio) {
+      f.played.push(pcm.toString());
+      await playing.promise;
+    }
   });
   f.conversation.mock.mockImplementationOnce(async message => {
     void message.voice.speak(message.content);
@@ -1002,11 +1027,13 @@ test('voice send_message replaces playback by default and records only completed
   observeReplies(client, (_channel, _user, _source, _id, text) => history.push(text));
   const events: string[] = [];
   f.transport.play.mock.mockImplementation(async (audio, signal) => {
-    events.push(audio.toString());
-    if (audio.toString() !== '続き。') {
-      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-      events.push('停止');
-      signal.throwIfAborted();
+    for await (const pcm of audio) {
+      events.push(pcm.toString());
+      if (pcm.toString() !== '続き。') {
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        events.push('停止');
+        signal.throwIfAborted();
+      }
     }
   });
   f.conversation.mock.mockImplementation(async message => {
@@ -1040,12 +1067,83 @@ async function playbackFixture(t: TestContext) {
   return { f, message, voice: message.voice };
 }
 
+test('voice plays the first PCM while synthesis is open and reports a late error without replaying', async t => {
+  const { f, voice } = await playbackFixture(t);
+  const finish = Promise.withResolvers<void>();
+  const frame = Buffer.alloc(3840, 1);
+  const start = t.mock.fn();
+  const stream = t.mock.method(f.speech, 'stream');
+  stream.mock.mockImplementationOnce(async (_, _signal, emit) => {
+    emit(frame);
+    await finish.promise;
+    throw new Error('private TTS diagnostic');
+  });
+  const result = voice.speak(fullForecast, 'reply', start);
+  await setImmediate();
+  assert.equal(start.mock.callCount(), 1);
+  assert.deepEqual(f.played, [frame.toString()]);
+  assert.match(await f.command('status'), /再生中/);
+  finish.resolve();
+  assert.equal(await result, false);
+  const status = await f.command('status');
+  assert.match(status, /音声合成に失敗/);
+  assert.doesNotMatch(status, /private/);
+  assert.equal(stream.mock.callCount(), 1);
+  assert.equal(await voice.speak('新しい返事。'), true);
+  assert.deepEqual(f.played, [frame.toString(), '新しい返事。']);
+});
+
+test('only one phrase is prefetched and interrupt cancels pending synthesis as well as playback', async t => {
+  const { f, voice } = await playbackFixture(t);
+  const tail = Promise.withResolvers<void>();
+  const stream = t.mock.method(f.speech, 'stream');
+  stream.mock.mockImplementationOnce(async (_, signal, emit) => {
+    await tail.promise;
+    signal.throwIfAborted();
+    emit(Buffer.from('古い続き。'));
+  }, 1);
+  const first = voice.speak(fullForecast.repeat(3));
+  await setImmediate();
+  assert.deepEqual(f.played, [forecast[0]]);
+  assert.equal(stream.mock.callCount(), 2);
+  const replacement = voice.speak('変更。');
+  assert.equal(stream.mock.calls[1].arguments[1].aborted, true);
+  tail.resolve();
+  assert.deepEqual(await Promise.all([first, replacement]), [false, true]);
+  assert.equal(stream.mock.callCount(), 3);
+  assert.deepEqual(f.played, [forecast[0], '変更。']);
+});
+
+test('a failed player cancels synthesis ahead of playback and never reads further than one phrase ahead', async t => {
+  const { f, voice } = await playbackFixture(t);
+  const playing = Promise.withResolvers<void>();
+  const stream = t.mock.method(f.speech, 'stream');
+  f.transport.play.mock.mockImplementationOnce(async audio => {
+    for await (const pcm of audio) {
+      f.played.push(pcm.toString());
+      await playing.promise;
+      throw new Error('disconnected');
+    }
+  });
+  const result = voice.speak(fullForecast.repeat(3));
+  await setImmediate();
+  assert.equal(stream.mock.callCount(), 2);
+  assert.deepEqual(f.played, [forecast[0]]);
+  playing.resolve();
+  assert.equal(await result, false);
+  assert.ok(stream.mock.calls[1].arguments[1].aborted);
+  assert.equal(stream.mock.callCount(), 2);
+  assert.match(await f.command('status'), /再生に失敗/);
+});
+
 test('voice continuations wait for all sentences and play in order', async t => {
   const { f, voice } = await playbackFixture(t);
   const playing = Promise.withResolvers<void>();
   f.transport.play.mock.mockImplementationOnce(async audio => {
-    f.played.push(audio.toString());
-    await playing.promise;
+    for await (const pcm of audio) {
+      f.played.push(pcm.toString());
+      await playing.promise;
+    }
   });
   const first = voice.speak(fullForecast);
   await setImmediate();

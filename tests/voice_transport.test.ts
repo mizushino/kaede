@@ -468,6 +468,92 @@ test('voice plays 48 kHz stereo Opus in 20 ms frames, pads the tail and rejects 
   await assert.rejects(voice.play(Buffer.alloc(3), normal.signal), /Invalid voice output/);
 });
 
+test('voice sends a complete frame before synthesis ends and resumes across a long gap without padding chunks', {
+  timeout: 5_000,
+}, async t => {
+  const { voice, online, connection, outgoing } = fixture(t);
+  online();
+  assert.equal(connection.state.status, VoiceConnectionStatus.Ready);
+  const network = connection.state.networking;
+  const gap = Promise.withResolvers<void>();
+  const complete = Promise.withResolvers<void>();
+  const tail = Promise.withResolvers<void>();
+  const started = t.mock.fn();
+  const encode = t.mock.method(OpusScript.prototype, 'encode');
+  const send = network.prepareAudioPacket.bind(network);
+  t.mock.method(network, 'prepareAudioPacket', (packet: Buffer) => {
+    send(packet);
+    if (outgoing.length === 8) gap.resolve();
+  });
+  async function* source() {
+    yield pcm.subarray(0, 128);
+    await complete.promise;
+    yield Buffer.concat([pcm.subarray(128), pcm.subarray(0, 512)]);
+    await tail.promise;
+    yield pcm.subarray(512);
+    yield pcm.subarray(0, 128);
+  }
+  const playing = voice.play(source(), new AbortController().signal, started);
+  await setImmediate();
+  assert.equal(started.mock.callCount(), 0);
+  complete.resolve();
+  await gap.promise;
+  assert.deepEqual(outgoing[0], tone);
+  assert.ok(outgoing.slice(1).every(packet => packet.equals(silence)));
+  assert.equal(started.mock.callCount(), 1);
+  tail.resolve();
+  await playing;
+  assert.equal(started.mock.callCount(), 1);
+  assert.equal(outgoing.filter(packet => !packet.equals(silence)).length, 3);
+  assert.deepEqual(encode.mock.calls.map(call => call.arguments[0]), [
+    pcm, pcm, Buffer.concat([pcm.subarray(0, 128), Buffer.alloc(pcm.length - 128)]),
+  ]);
+});
+
+test('voice rejects stream errors during buffering or playback and releases the player for the next reply', async t => {
+  const { voice, online } = fixture(t);
+  online();
+  const signal = AbortSignal.timeout(5_000);
+  const started = Promise.withResolvers<void>();
+  async function* source(play: boolean) {
+    if (play) {
+      yield pcm;
+      await started.promise;
+    }
+    throw new Error('synthesis failed');
+  }
+  await assert.rejects(voice.play(source(false), signal), /synthesis failed/);
+  await assert.rejects(voice.play(source(true), signal, started.resolve), /synthesis failed/);
+  await assert.rejects(voice.play((async function* () {})(), signal), /Invalid voice output/);
+  await voice.play(pcm, signal);
+});
+
+test('interrupting a stalled stream releases playback immediately and ignores late audio', async t => {
+  const { voice, online, outgoing } = fixture(t);
+  online();
+  const controller = new AbortController();
+  const tail = Promise.withResolvers<void>();
+  const stopped = t.mock.fn();
+  async function* source() {
+    try {
+      yield pcm;
+      await tail.promise;
+      yield pcm;
+    } finally { stopped(); }
+  }
+  const started = Promise.withResolvers<void>();
+  const playing = voice.play(source(), controller.signal, started.resolve);
+  await started.promise;
+  controller.abort();
+  await assert.rejects(playing, { name: 'AbortError' });
+  const count = outgoing.length;
+  const next = voice.play(pcm, AbortSignal.timeout(5_000));
+  tail.resolve();
+  await next;
+  assert.equal(stopped.mock.callCount(), 1);
+  assert.equal(outgoing.slice(count).filter(packet => !packet.equals(silence)).length, 1);
+});
+
 test('voice scales both output channels before Opus and smooths live volume changes without altering the source', async t => {
   const levels = [50, 100, 100, 25, 25];
   const { voice, online } = fixture(t, () => levels.shift()!);

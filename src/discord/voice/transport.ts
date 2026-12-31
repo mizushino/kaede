@@ -5,12 +5,15 @@ import {
 } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
 import OpusScript from 'opusscript';
+import { MAX_PCM_BYTES, playbackFrames } from './pcm.js';
 import type { Recognition } from './speech.js';
+
+type Output = Buffer | AsyncIterable<Buffer>;
 
 export interface VoiceTransport {
   ready(signal: AbortSignal): Promise<void>;
   resumeListening(): void;
-  play(pcm: Buffer, signal: AbortSignal, onStart?: () => void): Promise<void>;
+  play(pcm: Output, signal: AbortSignal, onStart?: () => void): Promise<void>;
   stopUser(userId: string): void;
   destroy(): void;
 }
@@ -36,7 +39,6 @@ const BATCH_BYTES = 160 * INPUT_BYTES_PER_MS;
 const PREROLL_BYTES = 200 * INPUT_BYTES_PER_MS;
 const MIN_RMS = 8; // About -72 dBFS. Haas can still recognize speech near this level.
 const MAX_TURN_BYTES = 20_000 * INPUT_BYTES_PER_MS;
-const OUTPUT_FRAME = 960 * 2 * 2; // 20 ms of 48 kHz stereo PCM16
 const OPUS_SILENCE = Buffer.from([0xf8, 0xff, 0xfe]);
 
 // A microphone routed to stereo with opposite polarities disappears in a
@@ -171,14 +173,14 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
   });
 }
 
-// Encode on demand so a long reply doesn't block the gateway or lose its last partial frame.
-function* packets(pcm: Buffer, hooks: Hooks) {
+// Encode on demand so live volume changes affect even a prefetched phrase.
+async function* packets(pcm: Output, hooks: Hooks, signal: AbortSignal, idle: NodeJS.Timeout) {
   const encoder = new OpusScript(48_000, 2);
   let previous: number | undefined;
   try {
-    for (let offset = 0; offset < pcm.length; offset += OUTPUT_FRAME) {
-      const frame = Buffer.alloc(OUTPUT_FRAME);
-      pcm.copy(frame, 0, offset, offset + OUTPUT_FRAME);
+    for await (const frame of playbackFrames(pcm)) {
+      signal.throwIfAborted();
+      idle.refresh();
       const percent = hooks.volume?.() ?? 100;
       const target = Number.isFinite(percent) ? Math.max(1, Math.min(100, percent)) / 100 : 1;
       const start = previous ?? target;
@@ -204,7 +206,9 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
     selfDeaf: false, selfMute: false, daveEncryption: true,
   });
   const { receiver } = connection;
-  const player = createAudioPlayer();
+  // A TTS gap can exceed the default five missed frames. The playback
+  // watchdog below handles stalled streams while the player sends silence.
+  const player = createAudioPlayer({ behaviors: { maxMissedFrames: Infinity } });
   connection.subscribe(player);
   const closed = new AbortController();
   let recovery: NodeJS.Timeout | undefined;
@@ -346,18 +350,29 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
       syncSources();
     },
     async play(pcm, signal, onStart) {
-      if (!pcm.length || pcm.length % 4 || pcm.length > 30 * 48_000 * 4) throw new Error('Invalid voice output');
+      if (Buffer.isBuffer(pcm) && (!pcm.length || pcm.length % 4 || pcm.length > MAX_PCM_BYTES * 2)) {
+        throw new Error('Invalid voice output');
+      }
       await ready(signal);
-      const wait = AbortSignal.any([signal, closed.signal, AbortSignal.timeout(45_000)]);
+      const stalled = new AbortController();
+      const wait = AbortSignal.any([signal, closed.signal, stalled.signal]);
       wait.throwIfAborted();
       if (player.state.status !== AudioPlayerStatus.Idle) throw new Error('Voice player busy');
+      // Each phrase has its own 180 s synthesis deadline and 30 s audio cap.
+      const idle = setTimeout(() => stalled.abort(), Buffer.isBuffer(pcm) ? 45_000 : 195_000).unref();
+      const stop = () => player.stop(true);
+      wait.addEventListener('abort', stop, { once: true });
       // A participant's utterance can span playback, including an interrupted reply.
       if (onStart) player.once(AudioPlayerStatus.Playing, onStart);
       try {
-        player.play(createAudioResource(Readable.from(packets(pcm, hooks)), { inputType: StreamType.Opus }));
+        const stream = Readable.from(packets(pcm, hooks, wait, idle));
+        player.play(createAudioResource(stream, { inputType: StreamType.Opus }));
+        // entersState also rejects on an audio player error from the stream.
         await entersState(player, AudioPlayerStatus.Idle, wait);
         wait.throwIfAborted();
       } finally {
+        clearTimeout(idle);
+        wait.removeEventListener('abort', stop);
         if (onStart) player.off(AudioPlayerStatus.Playing, onStart);
         player.stop(true);
       }

@@ -87,7 +87,10 @@ paths:
                   sample_rate: 48000
       responses:
         '200':
-          description: irodori-tts は 48 kHz、irodori-tts-v5-small は 24 kHz。どちらもモノラルで最大 30 秒。
+          description: |
+            irodori-tts は 48 kHz、irodori-tts-v5-small は 24 kHz。どちらもモノラルで最大 30 秒。
+            PCM を生成順に送信すると kaede は受信中に再生を始める。Content-Length は省略可能。
+            分割送信時も本文は連続した PCM とし、区切り文字や個別のヘッダーを挿入しない。
           headers:
             X-Sample-Rate:
               description: サンプルレートを返すサーバーの場合

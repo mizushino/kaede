@@ -3,7 +3,8 @@ import path from 'node:path';
 import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import { voiceGpuBackend, type VoiceGpu } from '../../core/voice_gpu.js';
-import { discordPcm, MAX_INPUT, MAX_PCM_BYTES, validText } from './irodori.js';
+import { MAX_INPUT, validText } from './irodori.js';
+import { DiscordPcm, MAX_PCM_BYTES } from './pcm.js';
 import { launchWorker, SpeechWorker, type WorkerPipe } from './worker.js';
 
 const model = 'Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf';
@@ -87,12 +88,28 @@ export class IrodoriTTS extends SpeechWorker {
   }
 
   async synthesize(text: string, signal: AbortSignal) {
+    return Buffer.concat(await this.generate(text, signal));
+  }
+
+  async stream(text: string, signal: AbortSignal, emit: (pcm: Buffer) => void) {
+    await this.generate(text, signal, emit);
+  }
+
+  private async generate(text: string, signal: AbortSignal, emit?: (pcm: Buffer) => void) {
     if (!validText(text, MAX_INPUT)) throw new Error('Invalid speech text');
-    return this.run(signal, 180_000, async (pipe, fresh) => {
+    return this.run(signal, 180_000, async (pipe, fresh, markOutput) => {
       if (fresh) await this.initialize(pipe);
       const id = String(++this.nextId);
       pipe.send({ type: 'synthesize', id, text, voice: 'none', voice_caption: this.caption, language: 'ja', seed: 42 });
+      // Keep buffered output local to this attempt so a retry starts cleanly.
       const chunks: Buffer[] = [];
+      const pcm = new DiscordPcm(48_000, data => {
+        if (emit) {
+          markOutput();
+          emit(data);
+        } else chunks.push(data);
+      });
+      let seq = 0;
       let size = 0;
       for (;;) {
         const result = reply.safeParse(await pipe.receive());
@@ -101,13 +118,14 @@ export class IrodoriTTS extends SpeechWorker {
         if (message.type === 'progress') continue;
         if (message.type === 'end') {
           if (message.samples * 2 !== size) throw new Error('Incomplete Irodori-TTS audio');
-          return discordPcm(Buffer.concat(chunks, size));
+          pcm.finish();
+          return chunks;
         }
         const chunk = Buffer.from(message.pcm, 'base64');
         size += chunk.length;
-        if (message.seq !== chunks.length || size > MAX_PCM_BYTES || chunk.length % 2 ||
+        if (message.seq !== seq++ || size > MAX_PCM_BYTES || chunk.length % 2 ||
             chunk.toString('base64') !== message.pcm) throw new Error('Invalid Irodori-TTS chunk');
-        chunks.push(chunk);
+        pcm.write(chunk);
       }
     });
   }

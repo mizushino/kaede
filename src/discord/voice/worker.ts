@@ -59,8 +59,9 @@ export class SpeechWorker {
   }
 
   protected run<T>(signal: AbortSignal, timeoutMs: number,
-    exchange: (pipe: WorkerPipe, fresh: boolean) => Promise<T>, stream?: { valid(): boolean }) {
+    exchange: (pipe: WorkerPipe, fresh: boolean, markOutput: () => void) => Promise<T>, stream?: { valid(): boolean }) {
     const session = this.session.signal;
+    let emitted = false;
     const attempt = async () => {
       session.throwIfAborted();
       signal.throwIfAborted();
@@ -74,7 +75,11 @@ export class SpeechWorker {
       const deadline = AbortSignal.any(stream ? [session, timeout] : [session, signal, timeout]);
       deadline.addEventListener('abort', worker.close, { once: true });
       try {
-        const result = await exchange(worker, fresh);
+        const result = await exchange(worker, fresh, () => {
+          // A closed worker may still have replies buffered by readline.
+          deadline.throwIfAborted();
+          emitted = true;
+        });
         deadline.throwIfAborted();
         return result;
       } catch (error) {
@@ -96,6 +101,8 @@ export class SpeechWorker {
         // Keep the retry in this queue position. Interrupts and shutdown must
         // never start a replacement process or change the selected device.
         if (session.aborted || signal.aborted || !this.switchToFallback()) throw error;
+        // Switch devices for subsequent calls, but never replay streamed audio.
+        if (emitted) throw error;
         return attempt();
       }
     });

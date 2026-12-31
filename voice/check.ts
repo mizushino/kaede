@@ -1,5 +1,6 @@
 import { resolveBotEnv } from '../src/core/config.js';
-import { createLocalASR, createSpeech, type Speech } from '../src/discord/voice/speech.js';
+import { playbackFrames } from '../src/discord/voice/pcm.js';
+import { createLocalASR, createSpeech, streamReply, type Speech } from '../src/discord/voice/speech.js';
 import OpusScript from 'opusscript';
 
 // Check both models and the actual Discord codec without logging in or using a microphone.
@@ -48,17 +49,19 @@ try {
 
 async function checkSpeech(speech: Speech) {
   const start = performance.now();
-  const audio = await speech.synthesize('[calm] こんにちは、今日はいい天気ですね。', signal);
+  const audio = streamReply(speech, ['[calm] こんにちは、今日はいい天気ですね。'], signal);
   const frames: Buffer[] = [];
-  for (let offset = 0; offset < audio.length; offset += 3840) {
-    const frame = Buffer.alloc(3840);
-    audio.copy(frame, 0, offset, offset + 3840);
-    frames.push(decoder.decode(encoder.encode(frame, 960)));
+  let first = 0;
+  for await (const frame of playbackFrames(audio)) {
+    const packet = encoder.encode(frame, 960);
+    if (!frames.length) first = performance.now();
+    frames.push(decoder.decode(packet));
   }
   const at = performance.now();
   const text = await speech.transcribe(Buffer.concat(frames), signal);
   const voice = speech.remoteVoice;
   console.log('Irodori-TTS v5（%s）→ Opus → Haas-ja-v1.5', voice ? 'API / ' + voice : `ローカル ${speech.localDevice} / PDD4`);
-  console.log('合成と変換 %d ms / 認識 %d ms', Math.round(at - start), Math.round(performance.now() - at));
+  console.log('最初の Opus フレームまで %d ms / 合成と変換 %d ms / 認識 %d ms',
+    Math.round(first - start), Math.round(at - start), Math.round(performance.now() - at));
   if (!/こんにちは|天気/.test(text)) throw new Error('日本語の読み上げと認識を確認できませんでした。');
 }

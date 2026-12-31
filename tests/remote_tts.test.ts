@@ -120,6 +120,73 @@ test('v5-small sends the custom instruction and interpolates 24 kHz PCM into 48 
   ]);
 });
 
+test('a preset streams v5-small before EOF and interpolates across incomplete samples', async () => {
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller; } });
+  const remote = new RemoteTTS(base, undefined, custom, async (_, options) => {
+    if (options!.method === 'GET') return Response.json({ data: [{ id: small }] });
+    assert.equal(JSON.parse(options!.body as string).voice, 'voice2');
+    return new Response(body, { headers: { 'Content-Type': 'audio/pcm; rate=24000' } });
+  });
+  const preset = remote.forVoice({ voice: 'voice2' });
+  await remote.ready(signal);
+  const first = Promise.withResolvers<void>();
+  const chunks: Buffer[] = [];
+  const speaking = preset.stream('こんにちは。', signal, pcm => {
+    chunks.push(pcm);
+    first.resolve();
+  });
+  source.enqueue(Uint8Array.of(255, 127, 0, 128, 3));
+  await first.promise;
+  assert.equal(chunks[0].readInt16LE(), 32767);
+  source.enqueue(Uint8Array.of(0, 2, 0));
+  source.close();
+  await speaking;
+  const output = Buffer.concat(chunks);
+  assert.deepEqual(Array.from({ length: output.length / 2 }, (_, i) => output.readInt16LE(i * 2)), [
+    32767, 32767, 0, 0, -32768, -32768, -16382, -16382, 3, 3, 2, 2, 2, 2, 2, 2,
+  ]);
+});
+
+test('interrupt and close cancel an open TTS response even while waiting for the next samples', async t => {
+  for (const close of [false, true]) {
+    const cancel = t.mock.fn();
+    const response = new Response(new ReadableStream({
+      start(controller) { controller.enqueue(Uint8Array.of(1, 0, 2, 0)); },
+      cancel,
+    }), { headers: { 'Content-Type': 'audio/pcm' } });
+    const remote = new RemoteTTS(base, undefined, custom, async () => response);
+    const first = Promise.withResolvers<void>();
+    const caller = new AbortController();
+    const speaking = remote.stream('こんにちは。', caller.signal, () => first.resolve());
+    await first.promise;
+    if (close) remote.close();
+    else caller.abort();
+    await assert.rejects(speaking, { name: 'AbortError' });
+    assert.equal(cancel.mock.callCount(), 1);
+  }
+});
+
+test('partial TTS response errors stop playback without resubmitting or disclosing the response', async () => {
+  let calls = 0;
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  const remote = new RemoteTTS(base, undefined, custom, async () => {
+    calls++;
+    return new Response(new ReadableStream({
+      start(controller) {
+        source = controller;
+        controller.enqueue(Uint8Array.of(1, 0, 2, 0));
+      },
+    }), { headers: { 'Content-Type': 'audio/pcm' } });
+  });
+  const first = Promise.withResolvers<void>();
+  const speaking = remote.stream('こんにちは。', signal, () => first.resolve());
+  await first.promise;
+  source.error(new Error('private'));
+  await assert.rejects(speaking, { message: 'Voice API request failed' });
+  assert.equal(calls, 1);
+});
+
 test('voices selected before and after ready share the negotiated model per bot and refresh on rejoin', async t => {
   let model = small;
   const bodies: unknown[] = [];
@@ -248,6 +315,23 @@ test('overlong speech is split in order with bounded requests, ordinary errors a
     await assert.rejects(broken.synthesize(original, signal), e => !String(e).includes('private'));
     assert.equal(calls, code === 'invalid_request' ? 1 : 3);
   }
+});
+
+test('split TTS streams each part in order with a shared 30-second limit', async () => {
+  let size = 0;
+  const limit = 30 * 48_000;
+  const received: number[] = [];
+  const remote = new RemoteTTS(base, undefined, custom, async () => {
+    received.push(size);
+    if (received.length === 1) return Response.json({ error: { code: 'audio_too_long' } }, { status: 400 });
+    if (received.length === 2) {
+      return new Response(new Uint8Array(limit * 2).fill(1), { headers: { 'Content-Type': 'audio/pcm' } });
+    }
+    return pcm([1, 0]);
+  });
+  await assert.rejects(remote.stream('東京の今日の天気を調べて教えて。', signal, chunk => { size += chunk.length; }));
+  assert.deepEqual(received, [0, 0, limit * 4]);
+  assert.equal(size, limit * 4);
 });
 
 test('CPU server can request individual sentences for a caption without replaying other errors', async () => {

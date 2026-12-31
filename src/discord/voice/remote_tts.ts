@@ -1,5 +1,6 @@
 import type { ApiVoice } from '../../core/config.js';
-import { bisectSpeech, discordPcm, MAX_INPUT, MAX_PCM_BYTES, validText } from './irodori.js';
+import { bisectSpeech, MAX_INPUT, validText } from './irodori.js';
+import { DiscordPcm, MAX_PCM_BYTES } from './pcm.js';
 
 // The dedicated v5-small server fixes the output rate and rejects sample_rate.
 const models = [
@@ -11,6 +12,7 @@ class SplitRequired extends Error {}
 
 type Voice = { voice: 'custom'; caption: string } | { voice: Exclude<ApiVoice, 'custom'> };
 type Synthesis = { model: Model; voice: Voice; input: string };
+type Emit = (pcm: Buffer) => void;
 
 function speechRequest({ model, voice, input }: Synthesis) {
   const params = { model: model.id, input, language: 'ja', seed: 42, response_format: 'pcm' };
@@ -25,6 +27,7 @@ function speechRequest({ model, voice, input }: Synthesis) {
 export class RemoteTTS {
   private session = new AbortController();
   private model: Model = models[0];
+  readonly stream: (text: string, signal: AbortSignal, emit: Emit) => Promise<void>;
   readonly synthesize: (text: string, signal: AbortSignal) => Promise<Buffer>;
 
   constructor(
@@ -33,21 +36,38 @@ export class RemoteTTS {
     voice: Voice,
     private readonly request: typeof fetch = fetch,
   ) {
-    this.synthesize = this.forVoice(voice).synthesize;
+    const client = this.forVoice(voice);
+    this.stream = client.stream;
+    this.synthesize = client.synthesize;
   }
 
   // Presets share the model negotiated at join and the same cancellation scope.
   forVoice(voice: Voice) {
     if (voice.voice === 'custom' && !validText(voice.caption, 500)) throw new Error('Invalid voice caption');
+    const stream = async (input: string, signal: AbortSignal, emit: Emit) => {
+      if (!validText(input, MAX_INPUT)) throw new Error('Invalid speech text');
+      const active = AbortSignal.any([signal, this.session.signal]);
+      // Split requests share one 30-second budget in stereo samples.
+      let size = 0;
+      await this.render({ model: this.model, voice, input }, active, pcm => {
+        active.throwIfAborted();
+        size += pcm.length;
+        if (size > 2 * MAX_PCM_BYTES) throw new Error('Invalid Irodori audio');
+        emit(pcm);
+      }, 0);
+      active.throwIfAborted();
+    };
     return {
+      stream,
       synthesize: async (input: string, signal: AbortSignal) => {
-        if (!validText(input, MAX_INPUT)) throw new Error('Invalid speech text');
-        return this.render({ model: this.model, voice, input }, AbortSignal.any([signal, this.session.signal]), 0);
+        const chunks: Buffer[] = [];
+        await stream(input, signal, pcm => chunks.push(pcm));
+        return Buffer.concat(chunks);
       },
     };
   }
 
-  private async read(signal: AbortSignal, synthesis?: Synthesis) {
+  private async read(signal: AbortSignal, receive: (chunk: Uint8Array) => void, synthesis?: Synthesis) {
     const speaking = synthesis !== undefined;
     const url = this.baseUrl + (speaking ? '/audio/speech' : '/models');
     const mime = speaking ? 'audio/pcm' : 'application/json';
@@ -68,7 +88,10 @@ export class RemoteTTS {
       status = response.status;
       const reader = response.body?.getReader();
       if (!reader) throw new Error();
+      const cancel = () => { void reader.cancel().catch(() => {}); };
+      deadline.addEventListener('abort', cancel, { once: true });
       try {
+        deadline.throwIfAborted();
         const contentType = response.headers.get('content-type') ?? '';
         const type = contentType.split(';')[0].trim().toLowerCase();
         const rate = response.headers.get('x-sample-rate') ?? contentType.match(/;\s*rate=(\d+)/i)?.[1];
@@ -79,19 +102,21 @@ export class RemoteTTS {
         const maxBytes = invalidInput ? 16_384 : limit;
         if (Number(length) > maxBytes) throw new Error();
         // Also bound the decoded body when Content-Length is absent or compressed.
-        const data = Buffer.allocUnsafe(maxBytes);
+        const errorBody: Uint8Array[] = [];
         let size = 0;
         for (;;) {
           const { done, value } = await reader.read();
           deadline.throwIfAborted();
           if (done) break;
+          if (!value.length) continue;
           if (size + value.length > maxBytes) throw new Error();
-          data.set(value, size);
+          if (invalidInput) errorBody.push(value);
+          else receive(value);
           size += value.length;
         }
         if (length !== null && !response.headers.has('content-encoding') && size !== Number(length)) throw new Error();
         if (invalidInput) {
-          const error = JSON.parse(data.toString('utf8', 0, size))?.error;
+          const error = JSON.parse(Buffer.concat(errorBody).toString('utf8'))?.error;
           // irodori-cpu serve requires a registered voice for multi-sentence requests.
           if (error?.code === 'audio_too_long' || (synthesis.voice.voice === 'custom' &&
               error?.code === 'invalid_argument' && error.param === 'voice' && /[。！？!?\n]\s*\S/u.test(synthesis.input))) {
@@ -99,9 +124,9 @@ export class RemoteTTS {
           }
           throw new Error();
         }
-        return data.subarray(0, size);
       } finally {
-        await reader.cancel();
+        deadline.removeEventListener('abort', cancel);
+        cancel();
       }
     } catch (error) {
       deadline.throwIfAborted();
@@ -116,9 +141,10 @@ export class RemoteTTS {
   }
 
   async ready(signal: AbortSignal) {
-    const body = await this.read(signal);
+    const body: Uint8Array[] = [];
+    await this.read(signal, chunk => body.push(chunk));
     try {
-      const available = JSON.parse(body.toString('utf8'))?.data;
+      const available = JSON.parse(Buffer.concat(body).toString('utf8'))?.data;
       const model = Array.isArray(available) && models.find(m => available.some(item => item?.id === m.id));
       if (model) {
         this.model = model;
@@ -130,17 +156,16 @@ export class RemoteTTS {
 
   // An overlong generation is deterministic at a fixed seed. Shorten just
   // that input, without resubmitting the chat request or replaying any tools.
-  private async render(synthesis: Synthesis, signal: AbortSignal, depth: number): Promise<Buffer> {
+  private async render(synthesis: Synthesis, signal: AbortSignal, emit: Emit, depth: number): Promise<void> {
     try {
-      return discordPcm(await this.read(signal, synthesis), synthesis.model.rate);
+      const pcm = new DiscordPcm(synthesis.model.rate, emit);
+      await this.read(signal, bytes => pcm.write(bytes), synthesis);
+      pcm.finish();
     } catch (error) {
       if (!(error instanceof SplitRequired) || depth >= 2) throw error;
       const parts = bisectSpeech(synthesis.input);
       if (!parts) throw error;
-      const first = await this.render({ ...synthesis, input: parts[0] }, signal, depth + 1);
-      const last = await this.render({ ...synthesis, input: parts[1] }, signal, depth + 1);
-      if (first.length + last.length > 2 * MAX_PCM_BYTES) throw error;
-      return Buffer.concat([first, last]);
+      for (const input of parts) await this.render({ ...synthesis, input }, signal, emit, depth + 1);
     }
   }
 
