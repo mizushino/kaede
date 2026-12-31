@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { irodoriChunks, irodoriTranscript } from '../src/discord/voice/irodori.js';
+import { afterSpokenOpening, irodoriChunks, irodoriTranscript } from '../src/discord/voice/irodori.js';
 
 test('Irodori keeps the dialogue, punctuation, numbers and all seven scoped tags within the API limit', () => {
   const parts = [
@@ -73,6 +73,20 @@ test('short sentences pair with exactly one successor, counting spoken letters a
     '[shy] <soft>「𠮷１２３４。」</soft>[pause] 続き。',
   ]);
   assert.deepEqual(irodoriChunks('聞こえてます。続き。'), ['[calm] 聞こえてます。', '[calm] 続き。']);
+});
+
+test('revisions require a whole opening and preserve tags and limits in the replacement', () => {
+  const opening = '[shy] <soft>おはようございます。</soft>';
+  assert.deepEqual(afterSpokenOpening('[happy] <soft>おはようございます！朝のご案内です。</soft>はい。次です。', opening),
+    ['[happy] <soft>朝のご案内です。</soft>', '[happy] はい。次です。']);
+  assert.deepEqual(afterSpokenOpening('おはようございます。', opening), []);
+  assert.equal(afterSpokenOpening('おはようございますか？', opening), undefined);
+  assert.equal(afterSpokenOpening('おはようございます？続き。', opening), undefined);
+  assert.equal(afterSpokenOpening('おはようございます。続き。', '[calm] おはよう'), undefined);
+  const long = '𠮷'.repeat(210);
+  const parts = afterSpokenOpening('[calm] おはようございます！' + long, opening)!;
+  assert.ok(parts.every(part => Array.from(part).length <= 100));
+  assert.equal(parts.map(irodoriTranscript).join(''), long);
 });
 
 test('a short sentence never causes a fitting successor to be split by the tagged length limit', () => {

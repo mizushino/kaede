@@ -347,7 +347,9 @@ GROWTH の有無にかかわらず会話の共有範囲は同じです。学習�
 
 音声での依頼では、`send_message` は読み上げを受け付けるとすぐに `{ success: true, channelId, voiceQueued: true, messagesSent: 0, messageIds: [] }` を返します。`voiceQueued` は受付を示し、再生結果は `/voice status` で確認できます。中断した返事は再生済みの返事として学習履歴に記録しません。添付（`imagePath`）は使えません。Discord の投稿 ID は発行されず、`/stats` の送信メッセージ数（`↑sent`）にも加算しません。
 
-`interrupt` は音声用の省略可能な真偽値です。省略時と `true` は割り込み、`false` は順番待ちです。`stop_speaking()` は音声での依頼にだけ使えます。引数は不要で、音声を停止した場合は `{ success: true, stopped: true }`、すでに読み上げが終わっている場合は `{ success: true, stopped: false }` を返します。
+`interrupt` は音声用の省略可能な真偽値です。省略時は原則として割り込みます。同じ発話への返事を二重に受け付けた場合は、同じ本文を繰り返しません。冒頭の一区切りを再生中に同じ言葉から始まる返事が届いた場合は、冒頭を読み切って続きだけを差し替えます。`true` を明示すると先頭から読み直し、`false` は順番待ちです。
+
+`stop_speaking()` は音声での依頼にだけ使えます。引数は不要で、音声を停止した場合は `{ success: true, stopped: true }`、すでに読み上げが終わっている場合は `{ success: true, stopped: false }` を返します。
 
 テキストでの依頼では、`send_message` の入力の `messageId` は返信先です。送信成功時には、ボット自身の `username` と `userId`、送信先の `channelId`、実際に送った先頭の投稿の `messageId` と全件の `messageIds`（送信順）を JSON で返します。自分の返信を編集するときはこの送信結果を使います。過去の投稿を `get_messages` で探す場合は `isSelf` が `true` の投稿から本文を照合します。[編集の実行には管理者権限が必要です。](#自作関数から-discord-rest-api-を呼ぶ)
 

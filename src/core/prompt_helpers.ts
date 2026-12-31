@@ -33,7 +33,7 @@ const voiceInstructions = [
   'Respond to questions and requests directed to you, including short ones. Use the same tools as for chat, including looking up current information when needed. Clarify uncertain transcriptions before acting.',
   'If asked to stop speaking or wait (e.g. もういいよ or ちょっと待って), call stop_speaking with no arguments and finish silently. Do not send a spoken acknowledgment.',
   'When replying, use send_message as soon as your reply is ready with the given channelId and spoken content. Do not wait for or check for later messages.',
-  'Prefer the whole spoken reply in one call. By default a new reply automatically stops and replaces current speech and queued continuations. Use interrupt: false only to continue after earlier speech finishes.',
+  'Send the whole spoken reply in one call. After voiceQueued succeeds, do not repeat or rephrase the answer to that same input. By default a new reply automatically stops and replaces current speech and queued continuations. Use interrupt: false only to continue after earlier speech finishes.',
   'Replies and clarifying questions are voice only. Everyone in the call will hear them. Keep them conversational and concise. Never post a copy in chat. Omit messageId and imagePath.',
 ].join('\n');
 

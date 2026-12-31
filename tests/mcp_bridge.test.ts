@@ -96,7 +96,7 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
     assert.equal((await call('send_message', { ...reply, interrupt: false })).voiceQueued, true);
     assert.equal((await call('send_message', { ...reply, interrupt: true })).voiceQueued, true);
     await assert.rejects(call('send_message', { ...reply, interrupt: 'false' }), /Discord tool failed/);
-    assert.deepEqual(speak.mock.calls.map(c => c.arguments), [[reply.content, 'continuation'], [reply.content]]);
+    assert.deepEqual(speak.mock.calls.map(c => c.arguments), [[reply.content, 'continuation'], [reply.content, 'reply']]);
     assert.deepEqual(await call('stop_speaking'), { success: true, stopped: true });
     assert.ok(turn.discordActionCompleted);
     participant.abort();

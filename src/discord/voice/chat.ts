@@ -5,7 +5,7 @@ import { apiVoice, type ApiVoice } from '../../core/config.js';
 import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
 import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
-import { irodoriChunks } from './irodori.js';
+import { afterSpokenOpening, irodoriChunks, irodoriTranscript } from './irodori.js';
 import { GuildOverrides } from '../guild_overrides.js';
 import { createSpeech, streamReply, type Recognition, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
@@ -29,10 +29,12 @@ type Playback = {
   speaker: Speaker;
   kind: NonNullable<Parameters<VoiceTurn['speak']>[1]>;
   chunks: string[];
+  replaceTail?: (rest: string[]) => void;
   controller: AbortController;
   onStart?: () => void;
   resolve(played: boolean): void;
 };
+type VoiceResponse = { last?: { text: string; playback: Playback } };
 interface Room {
   channel: VoiceChannel;
   speakers: Map<string, Speaker>;
@@ -383,16 +385,37 @@ export class VoiceChat {
     return stopped;
   }
 
-  private speak(room: Room, userId: string, speaker: Speaker, text: string, kind: Playback['kind'] = 'reply', onStart?: () => void) {
+  private speak(room: Room, userId: string, speaker: Speaker, response: VoiceResponse, text: string,
+    kind?: Playback['kind'], onStart?: () => void) {
     if (speaker.controller.signal.aborted || !present(room.channel, userId)) return Promise.resolve(false);
     const chunks = irodoriChunks(text);
     if (!chunks.length) {
       report(room, speaker, '読み上げられる内容がありません。');
       return Promise.resolve(false);
     }
+    const last = response.last;
+    if (!kind && last && !last.playback.controller.signal.aborted) {
+      if (irodoriTranscript(last.text) === irodoriTranscript(text)) return Promise.resolve(false);
+      const playing = last.playback;
+      if (playing === room.playing && playing.replaceTail) {
+        const rest = afterSpokenOpening(text, playing.chunks[0]);
+        if (rest) {
+          const { promise, resolve } = Promise.withResolvers<boolean>();
+          playing.replaceTail(rest);
+          last.text = text;
+          // Transfer completion to the revised send. Only it should enter history.
+          playing.resolve(false);
+          playing.resolve = resolve;
+          this.cancelSpeech(room, item => item.kind === 'continuation');
+          logger.log('[Voice] 再生中の冒頭を維持し、続きだけを更新しました。');
+          return promise;
+        }
+      }
+    }
     const { promise, resolve } = Promise.withResolvers<boolean>();
-    const reply = { userId, speaker, kind, chunks, controller: new AbortController(), onStart, resolve };
-    if (kind === 'reply') {
+    const reply = { userId, speaker, kind: kind ?? 'reply', chunks, controller: new AbortController(), onStart, resolve };
+    if (reply.kind === 'reply') {
+      response.last = { text, playback: reply };
       // Replace the old answer in full, including any continuations. Pending
       // questions and approval notices still need to be heard after this reply.
       this.cancelSpeech(room, item => item === room.playing || item.kind !== 'prompt');
@@ -424,7 +447,7 @@ export class VoiceChat {
         };
         async function* audio() {
           try {
-            for await (const pcm of streamReply(tts, chunks, signal)) {
+            for await (const pcm of streamReply(tts, chunks, signal, reply)) {
               checkChannel();
               yield pcm;
             }
@@ -466,12 +489,13 @@ export class VoiceChat {
     room.pending++;
     // Growth expects a decimal source key. It is never a Discord reply target.
     const id = BigInt('0x' + randomBytes(16).toString('hex')).toString();
+    const response: VoiceResponse = {};
     void this.conversation({
       id, kind: 'voice', channelId: room.channel.id, requesterId: userId,
       author: member.user.username, content: heard,
       voice: {
         irodori: true,
-        signal, speak: (text, kind, onStart) => this.speak(room, userId, speaker, text, kind, onStart), failed,
+        signal, speak: (text, kind, onStart) => this.speak(room, userId, speaker, response, text, kind, onStart), failed,
         stopSpeaking: () => {
           if (signal.aborted || !present(room.channel, userId)) return false;
           const stopped = this.cancelSpeech(room);

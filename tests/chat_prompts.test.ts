@@ -85,6 +85,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
       assert.match(voice, /as soon as .*ready/);
       assert.match(voice, /Do not wait for or check for later messages/);
       assert.match(voice, /whole spoken reply in one call.*automatically stops and replaces/);
+      assert.match(voice, /voiceQueued succeeds, do not repeat or rephrase/);
       assert.match(voice, /interrupt: false.*after earlier speech/);
       assert.match(voice, /stop_speaking.*finish silently/);
       assert.doesNotMatch(instructions, /stop_speaking|interrupt: false/);

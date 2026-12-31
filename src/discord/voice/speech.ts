@@ -31,14 +31,18 @@ export interface Speech extends Synthesis {
 
 // Start each request when the previous synthesis finishes. Only the current
 // phrase and one successor can be buffered, each capped at 30 seconds by TTS.
-export async function* streamReply(tts: Synthesis, phrases: string[], signal: AbortSignal) {
+export async function* streamReply(
+  tts: Synthesis, phrases: string[], signal: AbortSignal, opening?: { replaceTail?: (rest: string[]) => void },
+) {
   if (!phrases.length) return;
   function prepare(text: string, previous?: Promise<number>) {
+    const cancel = new AbortController();
+    const active = AbortSignal.any([signal, cancel.signal]);
     let done!: Promise<number>;
     const audio = new ReadableStream<Buffer>({
       start(controller) {
         const generate = async (offset: number) => {
-          signal.throwIfAborted();
+          active.throwIfAborted();
           // Tiny reads can finish a frame begun by a previous read or phrase.
           // Batch them only until the player has one more complete frame.
           const parts: Buffer[] = [];
@@ -48,8 +52,8 @@ export async function* streamReply(tts: Synthesis, phrases: string[], signal: Ab
             offset = (offset + size) % OUTPUT_FRAME;
             parts.length = size = 0;
           }
-          await tts.stream(text, signal, pcm => {
-            signal.throwIfAborted();
+          await tts.stream(text, active, pcm => {
+            active.throwIfAborted();
             parts.push(pcm);
             size += pcm.length;
             if (offset + size >= OUTPUT_FRAME) flush();
@@ -62,15 +66,26 @@ export async function* streamReply(tts: Synthesis, phrases: string[], signal: Ab
         return done.then(() => {});
       },
     });
-    return { audio, done };
+    return { audio, done, cancel };
   }
   let current = prepare(phrases[0]);
-  for (let i = 1; i < phrases.length; ++i) {
-    const next = prepare(phrases[i], current.done);
-    yield* current.audio;
+  for (let i = 1; ; ++i) {
+    let next = phrases[i] ? prepare(phrases[i], current.done) : undefined;
+    // While the player is still reading the opening, its successor is
+    // speculative. A revision can replace it without restarting the player.
+    if (i === 1 && opening) opening.replaceTail = rest => {
+      next?.cancel.abort();
+      phrases = [phrases[0], ...rest];
+      next = rest.length ? prepare(rest[0], current.done) : undefined;
+    };
+    try {
+      yield* current.audio;
+    } finally {
+      if (i === 1 && opening) opening.replaceTail = undefined;
+    }
+    if (!next) return;
     current = next;
   }
-  yield* current.audio;
 }
 
 export function createLocalASR(root = process.cwd()) {

@@ -1118,6 +1118,87 @@ test('voice plays the first PCM while synthesis is open and reports a late error
   assert.deepEqual(f.played, [frame.toString(), '新しい返事。']);
 });
 
+test('a second send for one utterance can revise the tail without interrupting or repeating the greeting', async t => {
+  const { f, message, voice } = await playbackFixture(t);
+  const client = f.client as unknown as Client;
+  const history: string[] = [];
+  observeReplies(client, (_channel, _user, _source, _id, text) => history.push(text));
+  const { channelId, requesterId } = message;
+  const request = {
+    kind: 'voice' as const, channelId, requesterId, voice: { ...voice, sourceId: message.id },
+    model: 'test', queue: [], meter: { sent: 0, sentMessages() {} },
+  };
+  const play = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(async (audio, signal, onStart) => {
+    onStart?.();
+    for await (const pcm of audio) {
+      signal.throwIfAborted();
+      f.played.push(pcm.toString());
+      await play.promise;
+    }
+  });
+  const stream = t.mock.method(f.speech, 'stream');
+  const first = '[calm] おはようございます。前の続き。';
+  const updated = '[happy] おはようございます！新しい続きです。';
+  await sendDiscordMessage(client, { channelId, content: first }, request);
+  await setImmediate();
+  assert.deepEqual(f.played, ['おはようございます。']);
+  assert.equal(stream.mock.callCount(), 2);
+  await sendDiscordMessage(client, { channelId, content: updated }, request);
+  await setImmediate();
+  assert.deepEqual(stream.mock.calls.map(c => c.arguments[0]), [
+    '[calm] おはようございます。', '[calm] 前の続き。', '[happy] 新しい続きです。',
+  ]);
+  assert.equal(stream.mock.calls[1].arguments[1].aborted, true);
+  assert.equal(f.transport.play.mock.calls[0].arguments[1].aborted, false);
+  assert.equal(f.transport.play.mock.callCount(), 1);
+  assert.deepEqual(history, []);
+  play.resolve();
+  await setImmediate();
+  await sendDiscordMessage(client, { channelId, content: updated }, request);
+  await setImmediate();
+  assert.equal(f.transport.play.mock.callCount(), 1);
+  assert.deepEqual(f.played, ['おはようございます。', '新しい続きです。']);
+  assert.deepEqual(history, ['おはようございます！新しい続きです。']);
+});
+
+test('repeated voice deliveries are scoped to one utterance and allow explicit interrupts, continuations and retries', async t => {
+  const { f, voice } = await playbackFixture(t);
+  const text = '聞こえています。';
+  f.transport.play.mock.mockImplementationOnce(async () => { throw new Error('playback failed'); });
+  assert.equal(await voice.speak(text), false);
+  assert.equal(await voice.speak(text), true);
+  assert.equal(await voice.speak('[happy] ' + text), false);
+  assert.equal(await voice.speak(text, 'reply'), true);
+  assert.equal(await voice.speak(text, 'continuation'), true);
+  f.talk('もう一度');
+  await setImmediate();
+  const next = f.conversation.mock.calls[1].arguments[0].voice;
+  assert.equal(await next.speak(text), true);
+  assert.deepEqual(f.played, Array(4).fill(text));
+});
+
+test('changing the opening or interrupting explicitly still stops a revised voice reply', async t => {
+  const { f, voice } = await playbackFixture(t);
+  const release = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(async (audio, signal) => {
+    for await (const pcm of audio) {
+      f.played.push(pcm.toString());
+      await release.promise;
+      signal.throwIfAborted();
+    }
+  });
+  const first = voice.speak('聞こえています。');
+  await setImmediate();
+  const second = voice.speak('聞こえています。続けてください。');
+  assert.equal(await first, false);
+  const final = voice.speak('聞こえていますか？');
+  assert.equal(f.transport.play.mock.calls[0].arguments[1].aborted, true);
+  release.resolve();
+  assert.deepEqual(await Promise.all([second, final]), [false, true]);
+  assert.deepEqual(f.played, ['聞こえています。', '聞こえていますか？']);
+});
+
 test('only one phrase is prefetched and interrupt cancels pending synthesis as well as playback', async t => {
   const { f, voice } = await playbackFixture(t);
   const tail = Promise.withResolvers<void>();

@@ -46,14 +46,14 @@ function sentenceEnd(chars: string[], start: number) {
   return chars.length;
 }
 
-function render({ text, marks }: ReturnType<typeof parseLine>, cut?: number) {
+function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }: { cut?: number; skip?: number } = {}) {
   const chunks: string[] = [];
   const chars = Array.from(text);
   // The API counts code points, but annotations use JS string indices.
   const offsets = [0];
   for (const char of chars) offsets.push(offsets.at(-1)! + char.length);
   // API retries use their requested midpoint instead of splitting anew.
-  let stop = cut === undefined ? 0 : offsets.indexOf(cut);
+  let stop = offsets.indexOf(cut ?? skip);
   let boundary: ReturnType<typeof phraseBoundary> | undefined;
   let open: string[] = [];
   let initial = defaultTag;
@@ -128,7 +128,7 @@ function render({ text, marks }: ReturnType<typeof parseLine>, cut?: number) {
     const part = format(limit);
     const phrase = text.slice(offsets[start], offsets[limit]);
     if (!start && part.lead) initial = part.lead;
-    if (/[\p{L}\p{N}]/u.test(phrase)) chunks.push(plain ? defaultTag + phrase : part.input);
+    if (offsets[start] >= skip && /[\p{L}\p{N}]/u.test(phrase)) chunks.push(plain ? defaultTag + phrase : part.input);
     open = part.scopes;
     next = part.index;
     start = limit;
@@ -149,12 +149,30 @@ export function bisectSpeech(input: string) {
   const text = line?.text ?? input;
   const cut = speechMidpoint(text);
   if (!cut) return;
-  return line ? render(line, cut) : [text.slice(0, cut).trim(), text.slice(cut).trim()];
+  return line ? render(line, { cut }) : [text.slice(0, cut).trim(), text.slice(cut).trim()];
 }
 
-export function irodoriChunks(raw: string) {
+function synthesisLine(raw: string) {
   const line = parseLine(raw);
   // Keep numeric references audible. The server treats ASCII brackets as tags.
   line.text = line.text.replace(/\[(\p{N}[^\[\]\n]*)\]/gu, '［$1］');
-  return render(line);
+  return line;
+}
+
+export function irodoriChunks(raw: string) {
+  return render(synthesisLine(raw));
+}
+
+// A replacement may end the same greeting with ！ instead of 。. Reuse
+// only a whole spoken phrase, never an arbitrary shared word prefix.
+export function afterSpokenOpening(raw: string, opening: string) {
+  const spoken = irodoriTranscript(opening).trimEnd();
+  const prefix = spoken.replace(/[。｡！!]+$/u, '');
+  if (!prefix || prefix === spoken) return;
+  const line = synthesisLine(raw);
+  if (!line.text.startsWith(prefix)) return;
+  const ending = line.text.slice(prefix.length).match(/^[。｡！!]+/u);
+  if (!ending) return;
+  // Process skipped tags too, so scopes and the initial delivery carry over.
+  return render(line, { skip: prefix.length + ending[0].length });
 }
