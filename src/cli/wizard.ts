@@ -466,7 +466,7 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
       if (name !== undefined && !await yesNo(ask, id + ' を新規作成しますか')) throw new Cancelled();
     }
     const { policy, secrets }: { policy: Values; secrets: Values } = editing
-      ? existingSettings(p) : { policy: {}, secrets: {} };
+      ? existingSettings(p) : { policy: { AGENT_PROVIDER: 'codex', PERMISSION_AUTO_APPROVE: '' }, secrets: {} };
     const previous = { ...policy };
     const previousSecrets = { ...secrets };
     const chat = readConversation(editing ? p.work : p.template);
@@ -493,7 +493,6 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
     let personality = chat.personality ?? fallback.personality;
     const originalConfig = { ...config };
     const existingGit = editing && existsSync(safePath(path.join(p.work, '.git')));
-    if (!editing) policy.PERMISSION_AUTO_APPROVE = '';
     let localGit = !editing;
     let growthEdited = false;
     let inheritAdmins = false;

@@ -471,7 +471,7 @@ test('default setup creates a local history and only requires the Discord token 
   assert.equal(network.mock.callCount(), 0);
   const [confirmation, ...labels] = prompts.mock.calls.map(c => c.arguments[0]);
   assert.match(confirmation, /sakura.*新規作成.*\[n\]/);
-  assert.match(labels[0], /AI プロバイダー.*\[4\]$/);
+  assert.match(labels[0], /AI プロバイダー.*\[1\]$/);
   assert.deepEqual(labels.filter(s => !s.includes('（番号）') && !s.includes('(y/n)')).map(s => s.split('（')[0]),
     ['Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID']);
   assert.deepEqual(labels.map(label => label.split('（')[0]), [
@@ -490,7 +490,7 @@ test('default setup creates a local history and only requires the Discord token 
   assert.match(output, /【保存内容の確認】/);
   assert.doesNotMatch(output, /GROWTH/);
   const env = resolveBotEnv(p.id, {}, root);
-  assert.equal(env.AGENT_PROVIDER, 'copilot');
+  assert.equal(env.AGENT_PROVIDER, 'codex');
   assert.equal(env.AGENT_MODEL, '');
   assert.equal(env.PERMISSION_AUTO_APPROVE, '');
   assert.equal(env.GROWTH_ENABLED, '0');
@@ -624,7 +624,7 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
 
 test('setup can edit one section, go back from custom entry and keep unrelated files byte-for-byte', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id);
+  await saveWizard(choose({ 'AI プロバイダー': 'copilot', 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id);
   const envFile = path.join(p.state, '.env');
   const policyFile = path.join(p.state, 'policy.json');
   fs.appendFileSync(envFile, '# keep this comment\n');
@@ -896,10 +896,11 @@ test('BYOK endpoint and API type changes clear saved keys, provider switches cle
   const { root, p } = fixture(t);
   const current = () => resolveBotEnv(p.id, {}, root);
   await saveWizard(choose({
-    '認証方式': 'byok', '接続先 URL': 'https://first.invalid', 'API キー': apiKey,
+    'AI プロバイダー': '4', '認証方式': 'byok', '接続先 URL': 'https://first.invalid', 'API キー': apiKey,
     ...manual('モデル名', 'custom'), 'Discord Bot': token,
   }), root, p.id);
   await saveWizard(choose({}), root, p.id);
+  assert.equal(current().AGENT_PROVIDER, 'copilot');
   assert.equal(current().COPILOT_PROVIDER_API_KEY, apiKey);
   for (const fields of [{ '接続先 URL': 'https://second.invalid' }, { 'API 形式': 'azure' }]) {
     await saveWizard(choose({ ...fields, ...manual('モデル名', 'next') }), root, p.id);

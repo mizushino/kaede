@@ -33,10 +33,10 @@ npm ci
 
 | `AGENT_PROVIDER` | 認証とオプション |
 | --- | --- |
-| `codex` | [Codex](#codex) |
+| `codex`（新規作成時の既定） | [Codex](#codex) |
 | `claude` | [Claude](#claude) |
 | `antigravity` | [Antigravity CLI](#antigravity-cli) |
-| `copilot`（既定） | [GitHub Copilot](#github-copilot) |
+| `copilot` | [GitHub Copilot](#github-copilot) |
 | `acp` | [汎用 ACP](#汎用-acp) |
 
 ### 3. 対話形式でボットを作成する
@@ -51,7 +51,7 @@ npm run setup
 
 `npm run setup -- sakura` のように名前を直接指定することもできます。登録済みなら再設定に進みます。未登録なら新規作成の確認が表示されるので、`y` で続行するか、Enter で中止します。
 
-新規作成で既定の Copilot と CLI 認証を使う場合、[基本設定は 4 区分、計 12 問](docs/management.md#対話例)です。AI、Discord、会話スタイル、機能の順に進みます。モデル名や性格は番号で選べます。候補にないモデル名は「その他（手入力）」で指定できます。
+新規作成で既定の Codex と CLI 認証を使う場合、[基本設定は 4 区分、計 12 問](docs/management.md#対話例)です。AI、Discord、会話スタイル、機能の順に進みます。モデル名や性格は番号で選べます。候補にないモデル名は「その他（手入力）」で指定できます。
 
 Discord Bot トークンは必須です。トークンやキーの入力は表示されません。Bot 管理者には自分の Discord ユーザー ID を指定できます。**管理者が未設定の場合、`/restart`、`/function`、`/schedule` は使えず、ツールの承認依頼には Bot 以外のユーザーが回答できます。**
 
@@ -364,7 +364,7 @@ Linux では起動時に Landlock で読み書きを制限し、適用できな�
 
 ## プロバイダー別の設定
 
-`AGENT_PROVIDER` で接続先、`AGENT_MODEL` で起動時のモデルを選びます。各 SDK は [package.json](package.json) の `optionalDependencies` に含まれ、使用するプロバイダーの SDK を起動時に読み込みます。Antigravity と汎用 ACP の CLI は別途用意します。
+`AGENT_PROVIDER` で接続先、`AGENT_MODEL` で起動時のモデルを選びます。`setup` で新規作成するときの既定は Codex です。既存のボットで `AGENT_PROVIDER` が未設定の場合は、引き続き Copilot を使います。各 SDK は [package.json](package.json) の `optionalDependencies` に含まれ、使用するプロバイダーの SDK を起動時に読み込みます。Antigravity と汎用 ACP の CLI は別途用意します。
 
 ### Linux での CLI ログイン
 
