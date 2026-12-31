@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 import { resolveBotEnv } from '../src/core/config.js';
 import { chatInstructions, readConversation } from '../src/core/customization.js';
-import { Cancelled, terminal, type ConsoleIO } from '../src/cli/dialog.js';
+import { Cancelled, OperatorError, terminal, type ConsoleIO } from '../src/cli/dialog.js';
 import { locations, read, tree, transaction } from '../src/cli/files.js';
 import { doctor } from '../src/cli/inspect.js';
 import { backup, restore, saveWizard } from '../src/cli/manage.js';
@@ -22,19 +22,27 @@ const baseFiles = ['AGENTS.md', 'config.json', 'personality.md', 'prompts/comman
 const scheduledFiles = [...baseFiles, 'prompts/schedules/daily.md'];
 const basic = [
   'codex', 'key', apiKey, '', // AI
-  token, '123,456', '', '', // Discord
+  token, '', '', // Discord
   '5', '短く答えます。', '', // personality and clarification
   '', '', '', // tools, voice, growth
   '3', 'language', 'ja', '3', 'style', '簡潔', '1',
 ];
 
+// Use the same offline Discord response in the wizard and spawned CLI processes.
+async function discordApplication(url: string) {
+  if (url !== 'https://discord.com/api/v10/applications/@me') throw new Error('unexpected network request');
+  return Response.json({ owner: { id: '123' } });
+}
+const preload = 'data:text/javascript,' + encodeURIComponent('globalThis.fetch = ' + discordApplication.toString());
+
 function fixture(t: TestContext) {
+  const network = t.mock.method(globalThis, 'fetch', discordApplication);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-cli-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.cpSync('templates', path.join(root, 'templates'), { recursive: true });
   const p = locations(root, 'sakura');
   const cli = (args: string[], answers: string[] = [], status = 0, env: NodeJS.ProcessEnv = {}) => {
-    const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), script, ...args], {
+    const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), '--import', preload, script, ...args], {
       cwd: root, input: answers.join('\n') + '\n', encoding: 'utf8', timeout: 15000,
       env: { PATH: process.env.PATH, HOME: root, DISCORD_BOT_TOKEN: 'other-token', ...env },
     });
@@ -43,7 +51,7 @@ function fixture(t: TestContext) {
     assert.equal(result.status, status, output);
     return output;
   };
-  return { root, p, cli };
+  return { root, p, cli, network };
 }
 
 function input(answers: string[] = ['y']): ConsoleIO {
@@ -72,8 +80,9 @@ test('first setup skips the menu, creates a bot without echoing secrets and work
   ].join('\n') + '\n'));
   assert.match(output, /モデル名\n  1\) プロバイダーの既定モデル\n  2\) gpt-6\.3-astra/);
   assert.ok(output.includes([
-    '番号 [1] > ', '', '【2/4 Discord】', 'トークンの発行先（新しいアプリケーション → Bot → Token）',
-    'https://discord.com/developers/applications', 'Discord Bot トークン（非表示） > ', '', '管理者',
+    '番号 [1] > ', '', '【2/4 Discord】', 'Discord アプリの所有者を Bot 管理者に自動登録します。',
+    'トークンの発行先（新しいアプリケーション → Bot → Token）',
+    'https://discord.com/developers/applications', 'Discord Bot トークン（非表示） > ', '', '応答モード',
   ].join('\n')));
   assert.doesNotMatch(output, /\n{3,}/);
   assert.match(output, /設定を保存しました/);
@@ -87,7 +96,7 @@ test('first setup skips the menu, creates a bot without echoing secrets and work
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.DISCORD_BOT_TOKEN, token);
   assert.equal(env.CODEX_API_KEY, apiKey);
-  assert.equal(env.BOT_ADMIN_IDS, '123,456');
+  assert.equal(env.BOT_ADMIN_IDS, '123');
   assert.equal(env.RESPONSE_MODE, 'mention');
   assert.equal(env.SESSION_SCOPE, 'server');
   assert.equal(env.PERMISSION_AUTO_APPROVE, '');
@@ -209,7 +218,7 @@ test('the setup menu can go back and switch bots without changing the previous s
   assert.equal(resolveBotEnv('new', {}, root).ENABLE_FUNCTION_TOOLS, '1');
   const discord = cli(['setup', 'new'], ['discord', ':cancel']);
   assert.ok(discord.includes('既存のアプリケーションを選択 → Bot → Token）\nhttps://discord.com/developers/applications'));
-  assert.doesNotMatch(discord, /新しいアプリケーション/);
+  assert.doesNotMatch(discord, /新しいアプリケーション|管理者に自動登録/);
 });
 
 test('setup refuses incomplete or unreadable existing settings before asking to create a bot', async t => {
@@ -270,7 +279,7 @@ test('TTY setup selects with arrows, goes back, and saves without typing option 
   assert.match(await send('\r'), /✓ AI プロバイダー　codex\n\n◆ 認証方式/);
   assert.match(await send('\r'), /◆ モデル名\n  › プロバイダーの既定モデル/);
   assert.match(await send(down + '\r' + token + '\r'), /✓ モデル名　gpt-6\.3-astra\n\n【2\/4 Discord】/);
-  assert.match(await send('\r'.repeat(8)), /◆ 保存前の操作[\s\S]*› 中止する/);
+  assert.match(await send('\r'.repeat(7)), /◆ 保存前の操作[\s\S]*› 中止する/);
   assert.match(await send('1\r'), /› 中止する[\s\S]*文字入力は不要/);
   assert.equal(fs.existsSync(p.state), false);
   await send(down + '\r');
@@ -343,7 +352,7 @@ test('setup retains credentials and custom files, and never adds existing conten
 test('detailed wizard separates AI credentials and keeps only non-AI execution limits', async t => {
   const { root, p } = fixture(t);
   const detailed = [
-    'y', ...basic.slice(0, 4), token, '11', '', '', '', '', '', 'local',
+    'y', ...basic.slice(0, 5), '', '', '', '', '', 'local',
     'custom', '12', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'その他（手入力）', 'local', apiKey, 'n',
     'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n',
     '3', 'effort', 'medium', '3', 'approval', 'read',
@@ -544,21 +553,24 @@ function choose(overrides: Record<string, string | undefined>, edits: string[] =
   };
 }
 
-test('default setup creates a local history and only requires the Discord token and confirmations', async t => {
-  const { root, p } = fixture(t);
+test('default setup registers the Discord application owner and only asks for the token as free text', async t => {
+  const { root, p, network } = fixture(t);
   const io = choose({ 'Discord Bot': token });
   const prompts = t.mock.method(io, 'read');
   const log = t.mock.method(io, 'print');
-  const network = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network request'); });
   await saveWizard(io, root, p.id);
-  assert.equal(network.mock.callCount(), 0);
+  assert.equal(network.mock.callCount(), 1);
+  const [, request] = network.mock.calls[0].arguments;
+  assert.equal(new Headers(request?.headers).get('Authorization'), 'Bot ' + token);
+  assert.equal(request?.redirect, 'error');
+  assert.ok(request?.signal instanceof AbortSignal);
   const [confirmation, ...labels] = prompts.mock.calls.map(c => c.arguments[0]);
   assert.match(confirmation, /sakura.*新規作成.*\[n\]/);
   assert.match(labels[0], /AI プロバイダー.*番号 \[1\]$/s);
   assert.deepEqual(labels.filter(s => !s.includes('\n番号') && !s.includes('(y/n)')).map(s => s.split('（')[0]),
-    ['Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID']);
+    ['Discord Bot トークン']);
   assert.deepEqual(labels.map(label => label.split(/[（\n]/)[0]), [
-    'AI プロバイダー', '認証方式', 'モデル名', 'Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID',
+    'AI プロバイダー', '認証方式', 'モデル名', 'Discord Bot トークン',
     '応答モード', '会話履歴の共有範囲', '性格と話し方', '不明点への対応', '管理ツール', 'ボイスチャット',
     '成長機能の利用レベル', '保存前の操作',
   ]);
@@ -566,13 +578,14 @@ test('default setup creates a local history and only requires the Discord token 
   const output = log.mock.calls.map(call => call.arguments[0]).join('\n');
   assert.match(output, /【1\/4 AI】/);
   assert.match(output, /【4\/4 機能】/);
-  assert.match(output, /管理者を登録しない場合.*\/restart.*\/function.*\/schedule/);
-  assert.match(output, /Bot 以外の人なら誰でも/);
+  assert.match(output, /Discord アプリの所有者を Bot 管理者に自動登録/);
+  assert.match(output, /管理者 1人/);
   assert.match(output, /期限なしで保存/);
   assert.match(output, /料金が発生/);
   assert.match(output, /【保存内容の確認】/);
   assert.doesNotMatch(output, /GROWTH/);
   const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.BOT_ADMIN_IDS, '123');
   assert.equal(env.AGENT_PROVIDER, 'codex');
   assert.equal(env.AGENT_MODEL, '');
   assert.equal(env.PERMISSION_AUTO_APPROVE, '');
@@ -580,6 +593,61 @@ test('default setup creates a local history and only requires the Discord token 
   assert.equal(env.VOICE_ENABLED, '0');
   assert.equal(await git(p.work, ['remote']), '');
   assert.deepEqual((await git(p.work, ['ls-files'])).trim().split('\n').sort(), scheduledFiles);
+});
+
+test('changing the new bot token updates inherited admins to the team owner without repeating requests on :back', async t => {
+  const { root, p, network } = fixture(t);
+  const replacement = 'SAMPLE-token-replacement';
+  network.mock.mockImplementation(async (_url, request) => Response.json(
+    new Headers(request?.headers).get('Authorization') === 'Bot ' + replacement
+      ? { team: { owner_user_id: '987654321012345678' }, owner: { id: '456' } }
+      : { team: null, owner: { id: '123' } },
+  ));
+  await saveWizard(choose({ 'Discord Bot': token, '成長機能の利用レベル': 'local' }, [
+    'edit', 'token', replacement, 'edit', ':back',
+  ]), root, p.id);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(network.mock.callCount(), 2);
+  assert.equal(env.BOT_ADMIN_IDS, '987654321012345678');
+  assert.equal(env.GROWTH_ADMIN_IDS, env.BOT_ADMIN_IDS);
+});
+
+test('keeping the token in review and editing an existing bot both preserve manual admins', async t => {
+  const { root, p, network } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }, [
+    'edit', 'admin', '456,789', 'edit', 'token', '',
+  ]), root, p.id);
+  assert.equal(resolveBotEnv(p.id, {}, root).BOT_ADMIN_IDS, '456,789');
+  await saveWizard(choose({ '変更する項目': 'discord', 'Discord Bot': 'SAMPLE-token-rotated' }), root, p.id);
+  assert.equal(network.mock.callCount(), 1);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.DISCORD_BOT_TOKEN, 'SAMPLE-token-rotated');
+  assert.equal(env.BOT_ADMIN_IDS, '456,789');
+});
+
+test('unverified Discord ownership stops setup without exposing credentials or leaving files', async t => {
+  const { root, p, network } = fixture(t);
+  const before = fs.readdirSync(root);
+  for (const [result, message] of [
+    [new Error(token), /Discord に接続/],
+    [new Response(token, { status: 401 }), /トークンが無効/],
+    [new Response(token, { status: 503 }), /所有者を確認/],
+    [new Response(token), /所有者を確認/],
+    [Response.json({ owner: { id: '123,456' } }), /所有者を確認/],
+    [Response.json({ team: {}, owner: { id: '123' } }), /所有者を確認/],
+  ] as const) {
+    network.mock.mockImplementationOnce(async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    });
+    await assert.rejects(saveWizard(choose({ 'Discord Bot': token }), root, p.id), error => {
+      assert.ok(error instanceof OperatorError);
+      assert.match(error.message, message);
+      assert.doesNotMatch(error.message, /SAMPLE-token/);
+      return true;
+    });
+    assert.deepEqual(fs.readdirSync(root), before);
+  }
 });
 
 test('review edits just the selected questions, keeping answers and synchronizing new growth defaults', async t => {
@@ -593,7 +661,11 @@ test('review edits just the selected questions, keeping answers and synchronizin
     '2', '11', '2', // local voice
   ]);
   const prompts = t.mock.method(io, 'read');
+  const log = t.mock.method(io, 'print');
   await saveWizard(io, root, p.id);
+  const output = log.mock.calls.map(call => call.arguments[0]).join('\n');
+  assert.match(output, /管理者を登録しない場合.*\/restart.*\/function.*\/schedule/);
+  assert.match(output, /Bot 以外の人なら誰でも/);
   const labels = prompts.mock.calls.map(c => c.arguments[0]);
   for (const label of ['AI プロバイダー', '認証方式', 'Discord Bot トークン', '成長機能の利用レベル']) {
     assert.equal(labels.filter(p => p.startsWith(label)).length, 1);
@@ -614,7 +686,7 @@ test('review edits just the selected questions, keeping answers and synchronizin
 
 test('review cancellation discards all edits and :back replays only the answers before the edit', async t => {
   const { root, p } = fixture(t);
-  const basicAnswers = ['y', '', '', '', token, '', '', '', '', '', '', '', ''];
+  const basicAnswers = ['y', '', '', '', token, '', '', '', '', '', '', ''];
   const before = fs.readdirSync(root);
   for (const cancel of ['', '4', ':cancel']) {
     await assert.rejects(saveWizard(input([...basicAnswers, '2', '3', '2', '3', 'git', 'n', cancel]), root, p.id));
@@ -633,7 +705,7 @@ test('review cancellation discards all edits and :back replays only the answers 
 
 test('growth presets respect a Git opt-out unless the final selection requires a local history', async t => {
   const { root, p } = fixture(t);
-  const answers = ['y', '', '', '', token, '123', '', '', '', '', '', '', '2', '3', 'git', 'n', '2', '12', '5'];
+  const answers = ['y', '', '', '', token, '', '', '', '', '', '', '2', '3', 'git', 'n', '2', '12', '5'];
   await saveWizard(input([...answers, '1']), root, p.id);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.GROWTH_TRAINING_ENABLED, '1');
@@ -669,7 +741,7 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
   const { root, p } = fixture(t);
   const io = input([
     'y', '２', '1', '999', '2.5', '２', // Claude, CLI, invalid choices, sonnet
-    token, '123', '1', '2', '2', '2', // channel, polite, ask before answering
+    token, '1', '2', '2', '2', // channel, polite, ask before answering
     '2', '2', '6', // functions only, local voice, individual growth settings
     '', 'y', '1', '3', 'n', 'n', // chat with opus, no training or source changes
     '3', '1', '4', '3', '2', '2', '3', '3', '3', // high, Japanese, bullet points
@@ -908,11 +980,11 @@ test('setup adds only newly enabled templates and preserves user edits and delet
 });
 
 test('speech settings bind the hidden key to the remote endpoint and keep doctor offline', async t => {
-  const { root, p } = fixture(t);
+  const { root, p, network } = fixture(t);
   const current = () => resolveBotEnv(p.id, {}, root);
   const advanced = { '変更する項目': 'voice' };
   const io = input([
-    'y', ...basic.slice(0, 12), 'api', 'https://voice.invalid/wrong',
+    'y', ...basic.slice(0, 11), 'api', 'https://voice.invalid/wrong',
     'https://voice.invalid/v1/', apiKey, 'voice1', '', '1',
   ]);
   const output = t.mock.method(io, 'print');
@@ -932,10 +1004,10 @@ test('speech settings bind the hidden key to the remote endpoint and keep doctor
     assert.equal(current().VOICE_API_BASE_URL, 'https://voice.invalid/v1');
     assert.equal(current().VOICE_API_KEY, apiKey);
   }
-  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network request'); });
+  network.mock.resetCalls();
   const lines: string[] = [];
   await doctor({ ...input(), print: text => lines.push(text) }, root, p.id);
-  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(network.mock.callCount(), 0);
   assert.match(lines.join('\n'), /音声合成 API .*未確認.*voice:check -- sakura/);
   assert.doesNotMatch(lines.join('\n'), /private-test-key|voice\.invalid/);
   await saveWizard(choose({ ...advanced, '音声合成 API のベース URL': 'https://other.invalid/v1' }), root, p.id);
@@ -1032,7 +1104,7 @@ test('a freshly initialized workspace can submit a chat preference for review wi
   assert.equal(git('rev-parse','growth/sakura'),original);
   await evolveSource(env,metrics,{plan: async sources => {
     assert.deepEqual(Object.keys(sources).sort(), scheduledFiles);
-    assert.doesNotMatch(JSON.stringify(sources),/SAMPLE-token|private-test-key|123,456/);
+    assert.doesNotMatch(JSON.stringify(sources),/SAMPLE-token|private-test-key|\b123\b/);
     return {file:'config.json',find:'簡潔',replace:'箇条書き'};
   }});
   assert.equal(git('rev-parse','main'),original);

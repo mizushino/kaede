@@ -11,6 +11,7 @@ import { practiceEnabled } from '../growth/practice.js';
 import { curiosityEnabled, loadGrowthConfig } from '../growth/runner.js';
 import { acceptanceRules } from '../growth/review.js';
 import { Cancelled, dialog, displayValue, OperatorError, yesNo, type Ask, type Choice, type ConsoleIO } from './dialog.js';
+import { discordOwnerId } from './discord_owner.js';
 import { applyGrowthPreset, growthPreset } from './growth_presets.js';
 import { locations, managementWarning, readSettings, safePath, validName, watchSettings, type Paths, type Values } from './files.js';
 
@@ -24,7 +25,7 @@ const validUrl = (value: string) => {
 };
 
 const sections = [
-  ['ai', 'AI と認証'], ['discord', 'Discord と管理者'], ['chat', '会話スタイル'],
+  ['ai', 'AI と認証'], ['discord', 'Discord'], ['chat', '会話スタイル'],
   ['tools', '管理ツール'], ['voice', 'ボイスチャット'], ['growth', '成長'], ['details', '詳細設定'],
 ] as const;
 
@@ -445,6 +446,8 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
   // Keep the menu and each bot's original revision stable when :back replays answers.
   const bots = listBots(root);
   const revisions = new Map<string, () => void>();
+  // Replaying a draft with :back must not repeat a Discord request.
+  const owners = new Map<string, string>();
   return dialog(io, async (ask, print) => {
     if (name === undefined) print('【Kaede セットアップ】');
     const { id, editing } = name === undefined ? await selectBot(ask, bots) : { id: name, editing: bots.includes(name) };
@@ -498,11 +501,20 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
     let inheritAdmins = false;
     const needsGit = () => loadGrowthConfig(policy).source;
     const q = questions(ask, print, policy, secrets);
-    const token = () => {
+    const token = async () => {
       const application = editing ? '既存のアプリケーションを選択' : '新しいアプリケーション';
+      if (!editing) print('Discord アプリの所有者を Bot 管理者に自動登録します。');
       print(`トークンの発行先（${application} → Bot → Token）`);
       print('https://discord.com/developers/applications');
-      return q.secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
+      const previousToken = secrets.DISCORD_BOT_TOKEN;
+      await q.secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
+      const current = secrets.DISCORD_BOT_TOKEN;
+      if (editing || previousToken === current) return;
+      const owner = owners.get(current) ?? await discordOwnerId(current);
+      owners.set(current, owner);
+      policy.BOT_ADMIN_IDS = owner;
+      const previousOwner = owners.get(previousToken);
+      if (inheritAdmins || (previousOwner && policy.GROWTH_ADMIN_IDS === previousOwner)) policy.GROWTH_ADMIN_IDS = owner;
     };
     const admins = async () => {
       await configureAdmins(q);
@@ -538,7 +550,6 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
     if (all || selection === 'discord') {
       if (all) print('【2/4 Discord】');
       await token();
-      await admins();
       await configureResponse(q);
       await configureScope(q);
     }
