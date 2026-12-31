@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 import { resolveBotEnv } from '../src/core/config.js';
 import { chatInstructions, readConversation } from '../src/core/customization.js';
-import { terminal, type ConsoleIO } from '../src/cli/dialog.js';
+import { Cancelled, terminal, type ConsoleIO } from '../src/cli/dialog.js';
 import { locations, read, tree, transaction } from '../src/cli/files.js';
 import { doctor } from '../src/cli/inspect.js';
 import { backup, restore, saveWizard } from '../src/cli/manage.js';
@@ -63,6 +64,15 @@ test('first setup skips the menu, creates a bot without echoing secrets and work
   const output = cli(['setup'], ['../bad', 'sakura', ...basic]);
   assert.match(output, /Bot 名（英数字/);
   assert.doesNotMatch(output, /操作を選択してください|新規作成しますか/);
+  assert.ok(output.includes([
+    '【1/4 AI】', 'AI プロバイダー', '  1) codex', '  2) claude', '  3) antigravity', '  4) copilot', '  5) acp',
+    '番号 [1] > ', '',
+    '認証方式', '  1) CLI でログイン', '  2) API キー', '番号 [1] > ', '',
+    'CODEX_API_KEY（非表示） > ', '',
+  ].join('\n') + '\n'));
+  assert.match(output, /モデル名\n  1\) プロバイダーの既定モデル\n  2\) gpt-6\.3-astra/);
+  assert.match(output, /番号 \[1\] > \n\n【2\/4 Discord】\nDiscord Bot トークン（非表示） > \n\n管理者/);
+  assert.doesNotMatch(output, /\n{3,}/);
   assert.match(output, /設定を保存しました/);
   assert.match(output, /Git ローカルに作成/);
   assert.match(output, /成長機能の利用レベル/);
@@ -191,6 +201,7 @@ test('the setup menu can go back and switch bots without changing the previous s
   assert.equal(resolveBotEnv('new', {}, root).ENABLE_FUNCTION_TOOLS, '0');
   const named = cli(['setup', 'new'], ['5', '1', '1']);
   assert.match(named, /変更する項目/);
+  assert.match(named, /番号 \[1\] > \n\n管理ツール\n  1\) 関数と定期タスク/);
   assert.doesNotMatch(named, /新しい Bot を作成|新規作成しますか/);
   assert.equal(resolveBotEnv('new', {}, root).ENABLE_FUNCTION_TOOLS, '1');
 });
@@ -221,6 +232,72 @@ test('wizard supports retries, cancellation, EOF and safe name handling before w
   assert.match(cli(['setup', p.id], ['y', ...basic.slice(0, -1), 'n']), /中止/);
   cli(['setup', '../unsafe'], [], 1);
   assert.deepEqual(fs.readdirSync(root), before);
+});
+
+function interactiveSetup(t: TestContext) {
+  const stdin = Object.assign(new PassThrough(), { isTTY: true });
+  const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 24 });
+  const io = terminal(stdin, stdout);
+  t.after(() => io.close());
+  let log = '';
+  stdout.on('data', chunk => { log += chunk; });
+  const screen = () => stripVTControlCharacters(log);
+  const send = async (keys: string) => {
+    const start = log.length;
+    stdin.write(keys);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    return stripVTControlCharacters(log.slice(start));
+  };
+  return { io, send, screen };
+}
+
+test('TTY setup selects with arrows, goes back, and saves without typing option numbers', { timeout: 10000 }, async t => {
+  const { root, p } = fixture(t);
+  const { io, send, screen } = interactiveSetup(t);
+  const up = '\x1b[A', down = '\x1b[B', left = '\x1b[D';
+  const save = saveWizard(io, root, p.id);
+  assert.match(screen(), /新規作成しますか[\s\S]*› いいえ/);
+  assert.match(await send('y\r'), /› いいえ[\s\S]*文字入力は不要/);
+  assert.match(await send(up + '\r'), /【1\/4 AI】\n◆ AI プロバイダー\n  › codex/);
+  assert.match(await send(down + '\r'), /✓ AI プロバイダー　claude\n\n◆ 認証方式/);
+  assert.match(await send(left), /◆ AI プロバイダー\n  › codex/);
+  assert.match(await send('\r'), /✓ AI プロバイダー　codex\n\n◆ 認証方式/);
+  assert.match(await send('\r'), /◆ モデル名\n  › プロバイダーの既定モデル/);
+  assert.match(await send(down + '\r' + token + '\r'), /✓ モデル名　gpt-6\.3-astra\n\n【2\/4 Discord】/);
+  assert.match(await send('\r'.repeat(8)), /◆ 保存前の操作[\s\S]*› 中止する/);
+  assert.match(await send('1\r'), /› 中止する[\s\S]*文字入力は不要/);
+  assert.equal(fs.existsSync(p.state), false);
+  await send(down + '\r');
+  await save;
+  assert.doesNotMatch(screen(), /番号 \[|SAMPLE-token|private-test-key/);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.DISCORD_BOT_TOKEN, token);
+  assert.equal(env.AGENT_PROVIDER, 'codex');
+  assert.equal(env.AGENT_MODEL, 'gpt-6.3-astra');
+});
+
+test('TTY setup handles Ctrl+C at a menu without writing any files', async t => {
+  const { root, p } = fixture(t);
+  const { io, send } = interactiveSetup(t);
+  const cancelled = assert.rejects(saveWizard(io, root), Cancelled);
+  assert.match(await send(p.id + '\r'), /◆ AI プロバイダー/);
+  await send('\x03');
+  await cancelled;
+  assert.equal(fs.existsSync(p.work), false);
+  assert.equal(fs.existsSync(p.state), false);
+});
+
+test('TTY setup keeps a previously saved model outside the current Codex suggestions', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token, ...manual('モデル名', 'gpt-5.5') }), root, p.id);
+  const { io, send } = interactiveSetup(t);
+  const save = saveWizard(io, root, p.id);
+  const ai = await send('\x1b[B\r\r\r');
+  assert.match(ai, /› 現在のモデル（gpt-5\.5）/);
+  assert.match(await send('\r'), /› 中止する/);
+  await send('\x1b[B\r');
+  await save;
+  assert.equal(resolveBotEnv(p.id, {}, root).AGENT_MODEL, 'gpt-5.5');
 });
 
 test('TTY does not echo secrets pasted together with the preceding visible answer', async t => {
@@ -471,17 +548,17 @@ test('default setup creates a local history and only requires the Discord token 
   assert.equal(network.mock.callCount(), 0);
   const [confirmation, ...labels] = prompts.mock.calls.map(c => c.arguments[0]);
   assert.match(confirmation, /sakura.*新規作成.*\[n\]/);
-  assert.match(labels[0], /AI プロバイダー.*\[1\]$/);
-  assert.deepEqual(labels.filter(s => !s.includes('（番号）') && !s.includes('(y/n)')).map(s => s.split('（')[0]),
+  assert.match(labels[0], /AI プロバイダー.*番号 \[1\]$/s);
+  assert.deepEqual(labels.filter(s => !s.includes('\n番号') && !s.includes('(y/n)')).map(s => s.split('（')[0]),
     ['Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID']);
-  assert.deepEqual(labels.map(label => label.split('（')[0]), [
+  assert.deepEqual(labels.map(label => label.split(/[（\n]/)[0]), [
     'AI プロバイダー', '認証方式', 'モデル名', 'Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID',
     '応答モード', '会話履歴の共有範囲', '性格と話し方', '不明点への対応', '管理ツール', 'ボイスチャット',
     '成長機能の利用レベル', '保存前の操作',
   ]);
   assert.ok(labels.at(-1)?.endsWith('[4]'));
   const output = log.mock.calls.map(call => call.arguments[0]).join('\n');
-  assert.ok(output.includes('【1/4 AI】\n  1) codex\n  2) claude\n  3) antigravity\n  4) copilot\n  5) acp'));
+  assert.match(output, /【1\/4 AI】/);
   assert.match(output, /【4\/4 機能】/);
   assert.match(output, /管理者を登録しない場合.*\/restart.*\/function.*\/schedule/);
   assert.match(output, /Bot 以外の人なら誰でも/);
@@ -594,10 +671,12 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
     '3', '7', '2', '2', '3', '', '', '', '', '1',
   ]);
   const log = t.mock.method(io, 'print');
+  const prompts = t.mock.method(io, 'read');
   await saveWizard(io, root, p.id);
   const output = log.mock.calls.map(c => c.arguments[0]).join('\n');
-  assert.match(output, /2\) sonnet/);
-  assert.match(output, /3\) opus/);
+  const questions = prompts.mock.calls.map(c => c.arguments[0]).join('\n');
+  assert.match(questions, /2\) sonnet/);
+  assert.match(questions, /3\) opus/);
   assert.equal(output.match(/一覧の番号/g)?.length, 2);
   assert.match(output, /成長、好奇心/);
   assert.match(output, /会話　日本語 \/ 箇条書き/);

@@ -85,7 +85,7 @@ async function configureAI(q: Questions, start: 'provider' | 'auth' = 'provider'
   const { ask, policy, secrets, field, secret, clearCredentials } = q;
   const previous = { ...policy };
   const current = policy.AGENT_PROVIDER || 'copilot';
-  const provider = start === 'auth' ? current : await ask('AI プロバイダー', { choices: providers, initial: current, compact: true });
+  const provider = start === 'auth' ? current : await ask('AI プロバイダー', { choices: providers, initial: current });
   policy.AGENT_PROVIDER = provider;
   let changed = provider !== current;
   const key = ({ copilot: 'GITHUB_TOKEN', claude: 'ANTHROPIC_API_KEY', codex: 'CODEX_API_KEY' } as Values)[provider];
@@ -244,7 +244,7 @@ async function configureVoice({ ask, policy, secrets, secret, clearCredentials, 
 async function configureGrowth(q: Questions) {
   const { ask, policy, secrets, print } = q;
   print('成長を有効にすると全サーバーの応答対象の会話を期限なしで保存します。');
-  print('3〜5 は会話本文を通常の AI に送信します。4・5 は会話のない日も自主練習し、5 はコミット済みの対象ファイルも AI に送ります。');
+  print('AI で振り返る場合は会話本文を送信します。自主練習では会話のない日も AI を使い、自己改修ではコミット済みの対象ファイルも送信します。');
   print('AI の利用には料金が発生する場合があります。自動採用や GitHub への送信は個別に設定できます。');
   const current = growthPreset(policy);
   const choices: Choice[] = [
@@ -393,7 +393,7 @@ function preview(print: ConsoleIO['print'], id: string, policy: Values, config: 
   // Never echo arbitrary text from the workspace, including damaged settings.
   const language = languages.find(([code]) => code === config.language)?.[1] ?? '個別指定';
   const style = config.replyStyle === 'natural' ? '自然な文章' : styles.includes(config.replyStyle) ? config.replyStyle : '個別指定';
-  print('\n【保存内容の確認】');
+  print('【保存内容の確認】');
   print('Bot　' + id + ' / ' + (policy.AGENT_PROVIDER || 'copilot') + ' / モデル ' + displayValue(policy.AGENT_MODEL || '既定') +
     ' / 推論 ' + displayValue(policy.AGENT_REASONING_EFFORT || '既定'));
   print('Discord　応答 ' + (policy.RESPONSE_MODE || 'mention') + ' / 履歴 ' + (policy.SESSION_SCOPE || 'server') +
@@ -446,7 +446,7 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
   const bots = listBots(root);
   const revisions = new Map<string, () => void>();
   return dialog(io, async (ask, print) => {
-    if (name === undefined) print('\n【Kaede セットアップ】');
+    if (name === undefined) print('【Kaede セットアップ】');
     const { id, editing } = name === undefined ? await selectBot(ask, bots) : { id: name, editing: bots.includes(name) };
     const p = locations(root, id);
     const warning = managementWarning(root, id);
@@ -522,28 +522,27 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
       inheritAdmins = false;
     });
 
-    print('一覧から番号で選択できます。');
     const selection = editing && !repairs.length ? await ask('変更する項目', {
       choices: [['all', '基本設定をすべて確認'], ...sections], initial: 'all',
     }) : 'all';
     const all = selection === 'all';
     if (all || selection === 'ai') {
-      if (all) print('\n【1/4 AI】');
+      if (all) print('【1/4 AI】');
       await configureAI(q);
     }
     if (all || selection === 'discord') {
-      if (all) print('\n【2/4 Discord】');
+      if (all) print('【2/4 Discord】');
       await token();
       await admins();
       await configureResponse(q);
       await configureScope(q);
     }
     if (all || selection === 'chat') {
-      if (all) print('\n【3/4 会話スタイル】');
+      if (all) print('【3/4 会話スタイル】');
       await editPersonality();
       await configureClarification(ask, config);
     }
-    if (all) print('\n【4/4 機能】');
+    if (all) print('【4/4 機能】');
     if (all || selection === 'tools') await configureTools(q);
     if (all || selection === 'voice') await configureVoice(q);
     if (all || selection === 'growth') await growth();

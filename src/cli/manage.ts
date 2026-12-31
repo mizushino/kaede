@@ -26,7 +26,8 @@ export function checkPaths(p: Paths, exclude?: string) {
 }
 
 async function confirmStopped(io: ConsoleIO) {
-  if (!await dialog(io, ask => yesNo(ask, '対象 Bot と関連する CLI を停止しましたか。続行しますか'))) {
+  // Keep the explicit y/n confirmation for backup and restore.
+  if (!await dialog({ ...io, select: undefined }, ask => yesNo(ask, '対象 Bot と関連する CLI を停止しましたか。続行しますか'))) {
     throw new Cancelled();
   }
 }
