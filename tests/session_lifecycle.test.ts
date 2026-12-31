@@ -379,6 +379,7 @@ test('Codex replaces only a missing saved thread before any events arrive', asyn
   const file = sessionFile('codex-threads', context.sessionKey);
   await writeSessionFile(file, { threadId: 'kept' });
   const provider = new CodexCodeProvider(context);
+  process.env.CODEX_APPROVAL_POLICY = 'on-failure';
   const missing = (id: string) => new Error('Codex Exec exited with code 1: Reading prompt from stdin...\n' +
     `Error: thread/resume: thread/resume failed: no rollout found for thread id ${id} (code -32600)\n`);
   let failure = new Error('connection failed');
@@ -461,3 +462,76 @@ for (const Provider of [GenericAcpProvider, AntigravityCodeProvider]) {
     assert.equal(fs.existsSync(file), false);
   });
 }
+
+test('Codex keeps the app-server warm, resumes saved threads, and checks auth before each turn', async t => {
+  const context = setup(t);
+  fs.mkdirSync(context.workspaceDir, { recursive: true });
+  const calls = path.join(context.workspaceDir, 'calls');
+  const cli = path.join(context.workspaceDir, 'codex.cjs');
+  const account = path.join(context.workspaceDir, 'account');
+  fs.writeFileSync(account, 'chatgpt');
+  process.env.CODEX_PATH = cli;
+  fs.writeFileSync(cli, `#!${process.execPath}
+const fs = require('node:fs');
+const { createInterface } = require('node:readline');
+const send = value => console.log(JSON.stringify(value));
+if (process.argv[2] !== 'app-server') process.exit(2);
+createInterface({input:process.stdin}).on('line', line => {
+  const { method, id, params } = JSON.parse(line);
+  fs.appendFileSync('calls', JSON.stringify({ method, pid: process.pid, params })+'\\n');
+  const reply = result => send({id, result});
+  if (method === 'initialize') reply({});
+  if (method === 'account/read') reply({account:{type:fs.readFileSync('account','utf8')}});
+  if (method === 'thread/resume' && params.threadId === 'missing') {
+    send({id,error:{code:-32600,message:'no rollout found for thread id missing'}});
+  } else if (method === 'thread/start' || method === 'thread/resume') {
+    reply({thread:{id:'saved'}});
+  }
+  if (method === 'turn/start') {
+    const threadId = params.threadId, turnId = 'turn-' + id;
+    const item = {type:'mcpToolCall',id:'tool',server:'discord',tool:'send_message',status:'inProgress',arguments:{}};
+    send({method:'item/started',params:{threadId,turnId,item}});
+    reply({turn:{id:turnId}});
+    if (params.input[0].text !== 'wait') {
+      send({method:'item/completed',params:{threadId,turnId,item:{...item,status:'failed'}}});
+      send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed'}}});
+    }
+  }
+});
+`, { mode: 0o700 });
+  const records = () => fs.readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  const failures = t.mock.fn();
+  const onTool = t.mock.fn();
+  context.messenger = { activeRequest: {}, clearStatus() {}, stopTyping() {}, setStatus: onTool, onToolFailure: failures } as unknown as Messenger;
+  const file = sessionFile('codex-threads', context.sessionKey);
+  await writeSessionFile(file, { threadId: 'missing' });
+  const first = new CodexCodeProvider(context);
+  t.after(() => first.dispose());
+  const options = { model:'test', reasoningEffort:'low' as const };
+  await first.sendPrompt('hello', options);
+  await first.sendPrompt('again', options);
+  assert.equal((await readSessionFile(file, 'threadId'))?.id, 'saved');
+  assert.equal(new Set(records().map(r => r.pid)).size, 1);
+  assert.deepEqual(records().map(r => r.method), ['initialize','initialized','account/read','thread/resume',
+    'thread/start','turn/start','account/read','turn/start']);
+  const opened = records().find(r => r.method === 'thread/start').params;
+  assert.equal(opened.cwd, context.workspaceDir);
+  assert.equal(opened.sandbox, 'workspace-write');
+  assert.ok(opened.config.mcp_servers.discord);
+  assert.equal(records().find(r => r.method === 'turn/start').params.effort, 'low');
+  assert.equal(failures.mock.callCount(), 2);
+  assert.equal(context.messenger.activeRequest!.toolStarted, true);
+  first.dispose();
+
+  const next = new CodexCodeProvider(context);
+  t.after(() => next.dispose());
+  await next.sendPrompt('resume', options);
+  assert.equal(records().filter(r => r.method === 'thread/resume').at(-1).params.threadId, 'saved');
+
+  const started = Promise.withResolvers<void>();
+  onTool.mock.mockImplementation(() => started.resolve());
+  const pending = next.sendPrompt('wait', options);
+  await started.promise;
+  next.sendToTerminal('\x03');
+  await assert.rejects(pending, { name: 'AbortError' });
+});

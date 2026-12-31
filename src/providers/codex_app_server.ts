@@ -1,0 +1,220 @@
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import type { CodexOptions, ThreadEvent, ThreadItem, ThreadOptions, Usage } from '@openai/codex-sdk';
+
+interface RpcMessage {
+  id?: number | string;
+  method?: string;
+  params?: Notice;
+  result?: unknown;
+  error?: { code: number; message: string };
+}
+
+interface Notice {
+  threadId: string;
+  turnId?: string;
+  turn?: { id: string; status: string; error?: { message: string } };
+  item?: AppItem;
+  tokenUsage?: { last: {
+    inputTokens: number; outputTokens: number; cachedInputTokens: number;
+    reasoningOutputTokens: number; cacheWriteInputTokens: number;
+  } };
+}
+
+type AppItem = { id: string } & (
+  | { type: 'commandExecution'; command: string; exitCode?: number; aggregatedOutput?: string; status: string }
+  | { type: 'fileChange'; changes: { path: string; kind: { type: 'add' | 'delete' | 'update' } }[]; status: string }
+  | { type: 'mcpToolCall'; server: string; tool: string; arguments: unknown; status: string }
+  | { type: 'agentMessage'; text: string; phase?: string }
+  | { type: 'reasoning' | 'plan' }
+  | { type: 'webSearch'; query: string }
+);
+
+function sdkItem(item: AppItem): ThreadItem | undefined {
+  const id = item.id;
+  switch (item.type) {
+    case 'commandExecution':
+      return { id, type: 'command_execution', command: item.command, exit_code: item.exitCode,
+        aggregated_output: item.aggregatedOutput ?? '', status: status(item.status) };
+    case 'fileChange':
+      return { id, type: 'file_change', changes: item.changes.map(c => ({ path: c.path, kind: c.kind.type })),
+        status: item.status === 'failed' ? 'failed' : 'completed' };
+    case 'mcpToolCall':
+      return { id, type: 'mcp_tool_call', server: item.server, tool: item.tool,
+        arguments: item.arguments, status: status(item.status) };
+    case 'reasoning': return { id, type: 'reasoning', text: '' };
+    case 'plan': return { id, type: 'todo_list', items: [] };
+    case 'webSearch': return { id, type: 'web_search', query: item.query };
+    case 'agentMessage':
+      if (item.phase !== 'commentary') return { id, type: 'agent_message', text: item.text };
+  }
+}
+
+function status(value: string) {
+  if (value === 'completed') return 'completed';
+  if (value === 'failed' || value === 'declined') return 'failed';
+  return 'in_progress';
+}
+
+class RpcError extends Error {
+  constructor(readonly code: number, message: string) { super(message); }
+}
+
+export function usesCustomCodexEndpoint(env: NodeJS.ProcessEnv, config?: CodexOptions['config']) {
+  return Boolean(env.CODEX_BASE_URL || env.OPENAI_BASE_URL || config?.openai_base_url ||
+    (config?.model_provider && config.model_provider !== 'openai'));
+}
+
+// One stdio connection per Discord conversation. Only one turn owns its reader.
+export class CodexAppServer {
+  private readonly child;
+  private readonly reader;
+  private readonly lines;
+  private seq = 0;
+  private initialized = false;
+  private failure?: Error;
+  private thread?: string;
+  private settings?: string;
+  private activeTurn?: string;
+
+  constructor(auth: CodexOptions, cwd: string, isolated = false) {
+    const args = ['app-server', '--stdio'];
+    const env = auth.env ?? process.env;
+    if (isolated) args.push('--disable', 'shell_tool', '-c', 'mcp_servers={}', '-c', 'web_search="disabled"');
+    let executable = auth.codexPathOverride;
+    if (!executable) {
+      const require = createRequire(import.meta.url);
+      args.unshift(path.join(path.dirname(require.resolve('@openai/codex/package.json')), 'bin/codex.js'));
+      executable = process.execPath;
+    }
+    this.child = spawn(executable, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
+    this.reader = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
+    this.lines = this.reader[Symbol.asyncIterator]();
+    const failed = (err: Error) => this.close(err);
+    this.child.on('error', failed);
+    this.child.stdin.on('error', failed);
+    this.child.stdout.on('error', failed);
+  }
+
+  close(error = new Error('Codex app-server closed')) {
+    if (this.failure) return;
+    this.failure = error;
+    if (this.activeTurn && this.child.stdin.writable) {
+      this.send({ id: ++this.seq, method: 'turn/interrupt', params: { threadId: this.thread, turnId: this.activeTurn } });
+    }
+    this.child.stdin.end();
+    this.reader.close();
+    this.child.kill();
+    const kill = setTimeout(() => this.child.kill('SIGKILL'), 1500);
+    kill.unref();
+    this.child.once('close', () => clearTimeout(kill));
+  }
+
+  private send(message: object) {
+    this.child.stdin.write(JSON.stringify(message) + '\n');
+  }
+
+  private async read(): Promise<RpcMessage> {
+    while (true) {
+      if (this.failure) throw this.failure;
+      const line = await this.lines.next();
+      if (line.done) throw this.failure ?? new Error('Codex app-server disconnected');
+      const message: RpcMessage = JSON.parse(line.value);
+      if (message.method && message.id != null) {
+        // Kaede has no interactive approval UI for Codex. Fail closed.
+        this.send({ id: message.id, error: { code: -32601, message: 'Unsupported client request' } });
+      } else {
+        return message;
+      }
+    }
+  }
+
+  private async rpc<T>(method: string, params: object, notices?: RpcMessage[]): Promise<T> {
+    const id = ++this.seq;
+    if (this.failure) throw this.failure;
+    this.send({ id, method, params });
+    const timeout = setTimeout(() => this.close(new Error('Codex app-server timed out during ' + method)), 60_000);
+    try {
+      while (true) {
+        const message = await this.read();
+        if (message.id !== id) {
+          if (message.method) notices?.push(message);
+          continue;
+        }
+        if (message.error) throw new RpcError(message.error.code, message.error.message);
+        return message.result as T;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async supportsActiveAccount() {
+    if (!this.initialized) {
+      await this.rpc('initialize', { clientInfo: { name: 'kaede', version: '1.0' } });
+      this.send({ method: 'initialized' });
+      this.initialized = true;
+    }
+    const { account } = await this.rpc<{ account: { type: string } | null }>('account/read', {});
+    return account?.type === 'chatgpt';
+  }
+
+  async *events(prompt: string, saved: string | null, options: ThreadOptions,
+    config: CodexOptions['config'], ephemeral = false): AsyncGenerator<ThreadEvent> {
+    const params = {
+      cwd: options.workingDirectory, model: options.model, sandbox: options.sandboxMode,
+      approvalPolicy: options.approvalPolicy,
+      config: { ...config, 'sandbox_workspace_write.network_access': options.networkAccessEnabled,
+        web_search: options.webSearchMode ?? (options.webSearchEnabled ? 'live' : 'disabled'),
+        ...(options.modelReasoningEffort ? { model_reasoning_effort: options.modelReasoningEffort } : {}) },
+    };
+    const settings = JSON.stringify(params);
+    if (!this.thread || saved !== this.thread || settings !== this.settings) {
+      type Opened = { thread: { id: string } };
+      let opened: Opened | undefined;
+      if (saved) {
+        try {
+          opened = await this.rpc<Opened>('thread/resume', { ...params, threadId: saved, excludeTurns: true });
+        } catch (error) {
+          if (!(error instanceof RpcError && error.code === -32600 &&
+            [`no rollout found for thread id ${saved}`, `thread/resume failed: no rollout found for thread id ${saved}`].includes(error.message))) throw error;
+        }
+      }
+      opened ??= await this.rpc<Opened>('thread/start', { ...params, ephemeral });
+      this.thread = opened.thread.id;
+      this.settings = settings;
+      yield { type: 'thread.started', thread_id: this.thread };
+    }
+
+    // Servers can publish notifications before acknowledging turn/start.
+    const early: RpcMessage[] = [];
+    const { turn } = await this.rpc<{ turn: { id: string } }>('turn/start', {
+      threadId: this.thread, model: options.model, effort: options.modelReasoningEffort,
+      input: [{ type: 'text', text: prompt, text_elements: [] }],
+    }, early);
+    this.activeTurn = turn.id;
+    yield { type: 'turn.started' };
+    let usage: Usage = { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, reasoning_output_tokens: 0 };
+    while (true) {
+      const { method, params: p } = early.shift() ?? await this.read();
+      if (p?.threadId !== this.thread || (p.turnId ?? p.turn?.id) !== turn.id) continue;
+      if (method === 'thread/tokenUsage/updated' && p.tokenUsage) {
+        const u = p.tokenUsage.last;
+        usage = { input_tokens: u.inputTokens, output_tokens: u.outputTokens, cached_input_tokens: u.cachedInputTokens,
+          cache_write_input_tokens: u.cacheWriteInputTokens, reasoning_output_tokens: u.reasoningOutputTokens };
+      }
+      if ((method === 'item/started' || method === 'item/completed') && p.item) {
+        const item = sdkItem(p.item);
+        if (item) yield { type: method === 'item/started' ? 'item.started' : 'item.completed', item };
+      }
+      if (method === 'turn/completed' && p.turn) {
+        this.activeTurn = undefined;
+        if (p.turn.status !== 'completed') throw new Error(p.turn.error?.message ?? 'Codex turn ' + p.turn.status);
+        yield { type: 'turn.completed', usage };
+        return;
+      }
+    }
+  }
+}

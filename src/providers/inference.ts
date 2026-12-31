@@ -91,8 +91,32 @@ async function requestProvider(
       const { codexAuthOptions } = await import('./codex.js');
       const { Codex } = await import('@openai/codex-sdk');
       const extra = JSON.parse(env.CODEX_CONFIG_JSON?.trim() || '{}') ?? {};
+      const auth = { env, ...codexAuthOptions(env, cwd) };
+      const { CodexAppServer, usesCustomCodexEndpoint } = await import('./codex_app_server.js');
+      if (!env.CODEX_API_KEY && !usesCustomCodexEndpoint(env, extra)) {
+        const server = new CodexAppServer(auth, cwd, true);
+        const cancel = () => server.close(signal.reason);
+        signal.addEventListener('abort', cancel, { once: true });
+        try {
+          signal.throwIfAborted();
+          if (await server.supportsActiveAccount()) {
+            let response = '';
+            for await (const event of server.events(prompt, null, {
+              workingDirectory: cwd, model, sandboxMode: 'read-only', approvalPolicy: 'never',
+              networkAccessEnabled: false, webSearchMode: 'disabled',
+            }, undefined, true)) {
+              if (event.type === 'item.completed' && event.item.type === 'agent_message') response = event.item.text;
+              if (event.type === 'turn.completed') usage?.(event.usage.input_tokens, event.usage.output_tokens);
+            }
+            return response;
+          }
+        } finally {
+          signal.removeEventListener('abort', cancel);
+          server.close();
+        }
+      }
       const client = new Codex({
-        env, ...codexAuthOptions(env, cwd),
+        ...auth,
         config: {
           model_provider: extra.model_provider, model_providers: extra.model_providers,
           features: { shell_tool: false }, history: { persistence: 'none' },

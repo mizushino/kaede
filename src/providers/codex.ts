@@ -1,3 +1,4 @@
+import { CodexAppServer, usesCustomCodexEndpoint } from './codex_app_server.js';
 import { providerLaunch } from '../security/provider.js';
 import { discordMcp } from '../mcp/bridge.js';
 import path from 'path';
@@ -62,6 +63,7 @@ export class CodexCodeProvider extends BaseProvider {
   }
 
   private codex?: Codex;
+  private appServer?: CodexAppServer;
   private threadId: string | null = null;
   private threadStateLoaded = false;
   private currentAbort?: AbortController;
@@ -89,6 +91,8 @@ export class CodexCodeProvider extends BaseProvider {
   dispose(): void {
     this.currentAbort?.abort();
     this.currentAbort = undefined;
+    this.appServer?.close();
+    this.appServer = undefined;
     super.dispose();
   }
 
@@ -101,16 +105,19 @@ export class CodexCodeProvider extends BaseProvider {
 
   async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
     await this.ensureThreadStateLoaded();
+    if (this.currentAbort) throw new Error('Codex turn already in progress');
     this.context.messenger.activeRequest?.signal?.throwIfAborted();
 
     const abort = new AbortController();
     this.currentAbort = abort;
 
+    const signal = this.context.messenger.activeRequest?.signal;
+    const turnSignal = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
     let turnFailed: string | null = null;
 
     try {
       logger.log(`[${this.name}] Sending turn (thread=${this.threadId ?? 'new'})`);
-      for await (const event of this.threadEvents(prompt, this.buildThreadOptions(options), abort.signal)) {
+      for await (const event of this.threadEvents(prompt, this.buildThreadOptions(options), turnSignal)) {
         if (event.type === 'thread.started') {
           this.threadId = event.thread_id;
           await this.persistThreadState();
@@ -136,6 +143,29 @@ export class CodexCodeProvider extends BaseProvider {
   }
 
   private async *threadEvents(prompt: string, options: ThreadOptions, signal: AbortSignal) {
+    const config = this.buildCodexConfig();
+    if (!process.env.CODEX_API_KEY && !usesCustomCodexEndpoint(process.env, config) && options.approvalPolicy !== 'on-failure') {
+      const server = this.appServer ??= new CodexAppServer(codexAuthOptions(), options.workingDirectory!);
+      const close = () => {
+        server.close(signal.aborted ? signal.reason : undefined);
+        if (this.appServer === server) this.appServer = undefined;
+      };
+      signal.addEventListener('abort', close, { once: true });
+      try {
+        signal.throwIfAborted();
+        if (await server.supportsActiveAccount()) {
+          yield* server.events(prompt, this.threadId, options, config);
+          return;
+        }
+      } catch (error) {
+        close();
+        throw error;
+      } finally {
+        signal.removeEventListener('abort', close);
+      }
+      close();
+    }
+    signal.throwIfAborted();
     const codex = this.getCodex();
     const id = this.threadId;
     if (id) {

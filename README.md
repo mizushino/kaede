@@ -468,7 +468,7 @@ AGENT_MODEL=llama3
 
 ### Codex
 
-`AGENT_PROVIDER=codex` では `CODEX_API_KEY` を設定するか、`npm run login -- sakura` で Codex CLI にログインします。
+`AGENT_PROVIDER=codex` では `CODEX_API_KEY` を設定するか、`npm run login -- sakura` で Codex CLI にログインします。ChatGPT ログインでは、会話ごとに `codex app-server` を起動し、次のターンでも同じプロセスを使います。API キー認証、独自の接続先、または `on-failure` 承認を使う場合は Codex SDK の `exec` 経由です。
 
 | 設定 | 用途 |
 | --- | --- |
