@@ -111,7 +111,7 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
     const repairable = kind !== 'unsafe' && (file === 'config.json' || file === 'personality.md');
     io.print('⚠️ 会話設定 ' + file + '　' + detail + (repairable ? '。npm run setup -- ' + id + ' で修復できます。' : ''));
   }
-  const valid = await check('GROWTH の教材と定期設定', () => {
+  const valid = await check('成長の教材と定期設定', () => {
     validateGrowthMaterials({ WORKSPACE_DIR: paths.workspace });
     new Intl.DateTimeFormat('ja', { timeZone: growth.timezone });
     return !growth.cron || validCron(growth.cron);

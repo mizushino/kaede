@@ -19,7 +19,13 @@ const token = 'SAMPLE-token#with=META';
 const apiKey = 'private-test-key';
 const baseFiles = ['AGENTS.md', 'config.json', 'personality.md', 'prompts/commands/summary.prompt.md'];
 const scheduledFiles = [...baseFiles, 'prompts/schedules/daily.md'];
-const basic = ['codex', 'key', apiKey, '', token, '', '', '短く答えます。', 'ja', '簡潔', '', '', '', '123,456', '', '', 'y'];
+const basic = [
+  'codex', 'key', apiKey, '', // AI
+  token, '123,456', '', '', // Discord
+  '5', '短く答えます。', '', // personality and clarification
+  '', '', '', // tools, voice, growth
+  '3', 'language', 'ja', '3', 'style', '簡潔', '1',
+];
 
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-cli-'));
@@ -56,7 +62,9 @@ test('init prompts without echo, commits only workspace templates and works with
   const { root, p, cli } = fixture(t);
   const output = cli(['init'], ['../bad', 'sakura', ...basic]);
   assert.match(output, /設定を保存しました/);
-  assert.match(output, /ワークスペース専用の Git 履歴をローカルに作成 .*\[y\]/);
+  assert.match(output, /Git ローカルに作成/);
+  assert.match(output, /成長機能の利用レベル/);
+  assert.doesNotMatch(output, /GROWTH/);
   assert.equal(execFileSync('git', ['remote'], { cwd: p.work, encoding: 'utf8' }), '');
   assert.match(output, /閲覧権限の異なるチャンネル/);
   assert.match(output, /global .*全サーバー/);
@@ -175,10 +183,11 @@ test('TTY does not echo secrets pasted together with the preceding visible answe
 
 test('setup retains credentials and custom files, and never adds existing contents to Git', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(input([...basic.slice(0, -3), 'n', 'n', 'y']), root, p.id, false);
+  await saveWizard(input([...basic.slice(0, -1), '3', 'git', 'n', '1']), root, p.id, false);
   fs.writeFileSync(path.join(p.work, 'notes'), 'private');
   await assert.rejects(saveWizard(input(basic), root, p.id, false));
-  await saveWizard(input(['', '', '', '', '', 'keyword', 'さくら', '', '', '', '見出し付き', '', '', '', '', 'y', '', 'y']), root, p.id, true);
+  await saveWizard(choose({ '応答モード': 'keyword', 'キーワード': 'さくら' },
+    ['3', 'style', 'その他（手入力）', '見出し付き', '3', 'git', 'y']), root, p.id, true);
   const env = resolveBotEnv(p.id, {}, root);
   assert.equal(env.CODEX_API_KEY, apiKey);
   assert.equal(env.DISCORD_BOT_TOKEN, token);
@@ -191,9 +200,11 @@ test('setup retains credentials and custom files, and never adds existing conten
 test('detailed wizard separates AI credentials and keeps only non-AI execution limits', async t => {
   const { root, p } = fixture(t);
   const detailed = [
-    ...basic.slice(0, 12), 'y', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'その他（手入力）', 'local', apiKey, 'n',
-    'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n', '11', '12',
-    'y', 'y', '', 'read', 'medium', 'off', 'Asia/Tokyo', '会話を簡潔に', '3', '2', '15', '3', 'y',
+    ...basic.slice(0, 4), token, '11', '', '', '', '', '', 'local',
+    'custom', '12', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'その他（手入力）', 'local', apiKey, 'n',
+    'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n',
+    '3', 'effort', 'medium', '3', 'approval', 'read',
+    '3', 'schedule', 'off', 'Asia/Tokyo', '会話を簡潔に', '3', '2', '15', '3', '1',
   ];
   const io = input(detailed);
   const output = t.mock.method(io, 'print');
@@ -353,7 +364,7 @@ test('credential rotation and choice of provider cover BYOK, Claude, ACP and Ant
     ['acp', ['example', '--acp', apiKey, '']],
     ['antigravity', ['', '']],
   ] as const) {
-    const answers = [provider, ...setup, ...basic.slice(4, -3), 'n', '', 'yes'];
+    const answers = [provider, ...setup, ...basic.slice(4, -1), '3', 'git', 'n', '1'];
     await saveWizard(input(answers), root, provider, false);
     const paths = locations(root, provider);
     const env = resolveBotEnv(provider, {}, root);
@@ -372,16 +383,117 @@ function manual(label: string, value: string) {
 
 // Enter accepts every suggested value except for the named choices. In
 // particular, secrets from another destination must never be suggested.
-function choose(overrides: Record<string, string | undefined>): ConsoleIO {
+function choose(overrides: Record<string, string | undefined>, edits: string[] = []): ConsoleIO {
+  let last = '';
+  let reviewing = false;
+  const remaining = [...edits, '1'];
   return {
     ...input(),
     read: async label => {
       assert.doesNotMatch(label, /SAMPLE-token|private-test-key/);
-      if (label.startsWith('設定を保存')) return 'y';
+      assert.notEqual(label, last, 'unexpected retry: ' + label);
+      last = label;
+      if (label.startsWith('保存前の操作')) reviewing = true;
+      if (reviewing) return remaining.shift();
       return Object.entries(overrides).find(([key]) => label.startsWith(key))?.[1] ?? '';
     },
   };
 }
+
+test('default init only needs the Discord token and save confirmation and creates a local history', async t => {
+  const { root, p } = fixture(t);
+  const io = choose({ 'Discord Bot': token });
+  const prompts = t.mock.method(io, 'read');
+  const log = t.mock.method(io, 'print');
+  const network = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network request'); });
+  await saveWizard(io, root, p.id, false);
+  assert.equal(network.mock.callCount(), 0);
+  const labels = prompts.mock.calls.map(c => c.arguments[0]);
+  assert.deepEqual(labels.filter(s => !s.includes('（番号）') && !s.includes('(y/n)')).map(s => s.split('（')[0]),
+    ['Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID']);
+  assert.deepEqual(labels.map(label => label.split('（')[0]), [
+    'AI プロバイダー', '認証方式', 'モデル名', 'Discord Bot トークン', 'Bot 管理者の Discord ユーザー ID',
+    '応答モード', '会話履歴の共有範囲', '性格と話し方', '不明点への対応', '管理ツール', 'ボイスチャット',
+    '成長機能の利用レベル', '保存前の操作',
+  ]);
+  assert.ok(labels.at(-1)?.endsWith('[4]'));
+  const output = log.mock.calls.map(call => call.arguments[0]).join('\n');
+  assert.match(output, /【1\/4 AI】/);
+  assert.match(output, /【4\/4 機能】/);
+  assert.match(output, /管理者を登録しない場合.*\/restart.*\/function.*\/schedule/);
+  assert.match(output, /Bot 以外の人なら誰でも/);
+  assert.match(output, /期限なしで保存/);
+  assert.match(output, /料金が発生/);
+  assert.match(output, /【保存内容の確認】/);
+  assert.doesNotMatch(output, /GROWTH/);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.AGENT_PROVIDER, 'copilot');
+  assert.equal(env.AGENT_MODEL, '');
+  assert.equal(env.PERMISSION_AUTO_APPROVE, '');
+  assert.equal(env.GROWTH_ENABLED, '0');
+  assert.equal(env.VOICE_ENABLED, '0');
+  assert.equal(await git(p.work, ['remote']), '');
+  assert.deepEqual((await git(p.work, ['ls-files'])).trim().split('\n').sort(), scheduledFiles);
+});
+
+test('review cancellation discards all edits and :back replays only the answers before the edit', async t => {
+  const { root, p } = fixture(t);
+  const basicAnswers = ['', '', '', token, '', '', '', '', '', '', '', ''];
+  const before = fs.readdirSync(root);
+  for (const cancel of ['', '4', ':cancel']) {
+    await assert.rejects(saveWizard(input([...basicAnswers, '2', '3', '2', '3', 'git', 'n', cancel]), root, p.id, false));
+    assert.deepEqual(fs.readdirSync(root), before);
+  }
+  await saveWizard(input([...basicAnswers, '2', '9', '2', '2', '6', '2', ':back', '3', '1']), root, p.id, false);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.RESPONSE_MODE, 'all');
+  assert.equal(env.RESPONSE_KEYWORDS, undefined);
+  assert.equal(readConversation(p.work).config?.clarification, 'ask');
+  const original = tree(p.work).digest;
+  await assert.rejects(saveWizard(input(['8', 'style', '2', '2', '4', 'unused-token', '4']), root, p.id, true));
+  assert.equal(tree(p.work).digest, original);
+  assert.equal(resolveBotEnv(p.id, {}, root).DISCORD_BOT_TOKEN, token);
+});
+
+test('numbered presets cover chat, tools, voice and growth without an AI connection', async t => {
+  const { root, p } = fixture(t);
+  const io = input([
+    '２', '1', '999', '2.5', '２', // Claude, CLI, invalid choices, sonnet
+    token, '123', '1', '2', '2', '2', // channel, polite, ask before answering
+    '2', '2', '2', // functions only, local voice, individual growth settings
+    '', 'y', '1', '3', 'n', 'n', // chat with opus, no training or source changes
+    '3', '1', '4', '3', '2', '2', '3', '3', '3', // high, Japanese, bullet points
+    '3', '4', '2', '3', '5', 'n', // approve reads, skip Git
+    '3', '7', '2', '2', '3', '', '', '', '', '1',
+  ]);
+  const log = t.mock.method(io, 'print');
+  await saveWizard(io, root, p.id, false);
+  const output = log.mock.calls.map(c => c.arguments[0]).join('\n');
+  assert.match(output, /2\) sonnet/);
+  assert.match(output, /3\) opus/);
+  assert.equal(output.match(/一覧の番号/g)?.length, 2);
+  assert.match(output, /成長、好奇心/);
+  assert.match(output, /会話　日本語 \/ 箇条書き/);
+  assert.match(output, /振り返り　通常会話の接続先 \/ モデル opus/);
+  const env = resolveBotEnv(p.id, {}, root);
+  assert.equal(env.AGENT_PROVIDER, 'claude');
+  assert.equal(env.AGENT_MODEL, 'sonnet');
+  assert.equal(env.AGENT_REASONING_EFFORT, 'high');
+  assert.equal(env.SESSION_SCOPE, 'channel');
+  assert.equal(env.ENABLE_FUNCTION_TOOLS, '1');
+  assert.equal(env.ENABLE_SCHEDULE_TOOLS, '0');
+  assert.equal(env.PERMISSION_AUTO_APPROVE, 'read');
+  assert.equal(env.VOICE_ENABLED, '1');
+  assert.equal(env.VOICE_API_BASE_URL, undefined);
+  assert.equal(env.GROWTH_ADMIN_IDS, '123');
+  assert.equal(env.GROWTH_MODEL, 'opus');
+  assert.equal(env.GROWTH_CRON, '0 6 * * *');
+  assert.equal(env.GROWTH_TIMEZONE, 'UTC');
+  assert.equal(env.GROWTH_OBJECTIVES, '説明をわかりやすく');
+  assert.match(read(path.join(p.work, 'personality.md')), /丁寧で落ち着いた/);
+  assert.deepEqual(readConversation(p.work).config, { language: 'ja', replyStyle: '箇条書き', clarification: 'ask' });
+  assert.equal(fs.existsSync(path.join(p.work, '.git')), false);
+});
 
 test('setup preserves channel and global scopes unless the operator changes them', async t => {
   const { root, p } = fixture(t);
@@ -400,7 +512,7 @@ test('setup preserves channel and global scopes unless the operator changes them
 
 test('setup rejects stale answers after a concurrent change, including repairs and going back', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token, '回答の言語': 'ja' }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'language', 'ja']), root, p.id, false);
   const settings = path.join(p.work, 'config.json');
   const personality = path.join(p.work, 'personality.md');
   const policy = path.join(p.state, 'policy.json');
@@ -413,10 +525,10 @@ test('setup rejects stale answers after a concurrent change, including repairs a
     [personality, undefined, false],
     [personality, 'created during repair', false],
   ] as const) {
-    const io = choose({ '回答の言語': 'en', '性格と話し方': 'proposed' });
+    const io = choose({ ...manual('性格と話し方', 'proposed') }, ['3', 'language', 'en']);
     let changed = false;
     const concurrent = { ...io, read: async (prompt: string, hidden?: boolean) => {
-      if (!changed && prompt.startsWith('設定を保存')) {
+      if (!changed && prompt.startsWith('保存前の操作')) {
         changed = true;
         if (replacement === undefined) fs.unlinkSync(file);
         else fs.writeFileSync(file, replacement);
@@ -446,7 +558,7 @@ test('doctor reports the same oversized conversation files that runtime skips, w
   }
   assert.doesNotMatch(lines.join('\n'), /SAMPLE-token|old-style/);
   assert.doesNotMatch(chatInstructions(p.work), /SAMPLE-token|old-style/);
-  await saveWizard(choose({ '性格と話し方': '新しい口調' }), root, p.id, true);
+  await saveWizard(choose({ ...manual('性格と話し方', '新しい口調') }), root, p.id, true);
   assert.equal(read(path.join(p.work, 'personality.md')), '新しい口調\n');
   assert.equal(read(path.join(p.work, 'AGENTS.md')), oversized);
   assert.equal(read(path.join(p.work, 'prompts/chat.md')), oversized);
@@ -476,7 +588,7 @@ test('setup repairs invalid chat settings on save, preserves valid fields and st
   assert.equal(read(path.join(p.backups, recovery, 'config.json')), original);
   assert.deepEqual(readConversation(p.work).issues, []);
   fs.writeFileSync(file, '{bad JSON');
-  await saveWizard(choose({ '回答の言語': 'ja' }), root, p.id, true);
+  await saveWizard(choose({}, ['3', 'language', 'ja']), root, p.id, true);
   assert.equal(JSON.parse(read(file)).language, 'ja');
 });
 
@@ -499,9 +611,9 @@ test('setup never follows or replaces unsafe required or optional conversation f
 
 test('setup and doctor count eligible sources separately from local changes without disclosing or adding them', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token, 'ワークスペース専用': 'n' }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id, false);
   const out: string[] = [];
-  const io = { ...choose({ 'GROWTH を有効化': 'y', '自己改修': 'y' }), print: (line: string) => out.push(line) };
+  const io = { ...choose({ '変更する項目': 'growth', '成長機能の利用レベル': 'custom', '自己改修': 'y' }), print: (line: string) => out.push(line) };
   fs.writeFileSync(path.join(p.work, 'private-notes.md'), 'private@example.org');
   await saveWizard(io, root, p.id, true);
   const all = tree(p.template).files.length + 1;
@@ -522,14 +634,14 @@ test('setup and doctor count eligible sources separately from local changes with
 
 test('setup adds only newly enabled templates and preserves user edits and deletions', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token, '定期タスク管理': 'n', 'ワークスペース専用': 'n' }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, '管理ツール': 'functions' }, ['3', 'git', 'n']), root, p.id, false);
   assert.deepEqual(tree(p.work).files.sort(), baseFiles);
   assert.equal(fs.existsSync(path.join(p.work, 'prompts/schedules')), false);
   fs.mkdirSync(path.join(p.work, 'growth'));
   const keywords = path.join(p.work, 'growth/keywords.json');
   const custom = '{"rain":["雨具"]}';
   fs.writeFileSync(keywords, custom);
-  await saveWizard(choose({ '定期タスク管理': 'y', 'GROWTH を有効化': 'y', '好奇心': 'n' }), root, p.id, true);
+  await saveWizard(choose({ '管理ツール': 'both', '成長機能の利用レベル': 'custom', '好奇心': 'n' }), root, p.id, true);
   const daily = path.join(p.work, 'prompts/schedules/daily.md');
   assert.equal(read(daily), read(path.join(p.template, 'prompts/schedules/daily.md')));
   assert.equal(read(keywords), custom);
@@ -537,20 +649,20 @@ test('setup adds only newly enabled templates and preserves user edits and delet
   assert.equal(fs.existsSync(path.join(p.work, 'growth/interests.json')), false);
   assert.equal(fs.existsSync(path.join(p.work, 'knowledge')), false);
   fs.unlinkSync(daily);
-  await saveWizard(choose({ '好奇心': 'y' }), root, p.id, true);
+  await saveWizard(choose({ '成長機能の利用レベル': 'custom', '好奇心': 'y' }), root, p.id, true);
   assert.ok(fs.existsSync(path.join(p.work, 'growth/interests.json')));
   assert.equal(fs.existsSync(daily), false);
-  await saveWizard(choose({ 'GROWTH を有効化': 'n' }), root, p.id, true);
+  await saveWizard(choose({ '成長機能の利用レベル': 'off' }), root, p.id, true);
   assert.equal(read(keywords), custom);
 });
 
 test('speech settings bind the hidden key to the remote endpoint and keep doctor offline', async t => {
   const { root, p } = fixture(t);
   const current = () => resolveBotEnv(p.id, {}, root);
-  const advanced = { '詳細設定': 'y' };
+  const advanced = { '変更する項目': 'voice' };
   const io = input([
-    ...basic.slice(0, 14), 'n', 'y', 'y', 'https://voice.invalid/wrong',
-    'https://voice.invalid/v1/', apiKey, 'voice1', '', '', 'y',
+    ...basic.slice(0, 12), 'api', 'https://voice.invalid/wrong',
+    'https://voice.invalid/v1/', apiKey, 'voice1', '', '1',
   ]);
   const output = t.mock.method(io, 'print');
   await saveWizard(io, root, p.id, false);
@@ -580,7 +692,7 @@ test('speech settings bind the hidden key to the remote endpoint and keep doctor
   assert.equal(current().VOICE_API_VOICE, 'custom');
   await saveWizard(choose({ ...advanced, '音声合成 API キー': apiKey }), root, p.id, true);
   assert.equal(current().VOICE_API_KEY, apiKey);
-  await saveWizard(choose({ ...advanced, '音声合成 API のベース URL': ':clear' }), root, p.id, true);
+  await saveWizard(choose({ ...advanced, 'ボイスチャット': 'local' }), root, p.id, true);
   assert.equal(current().VOICE_ENABLED, '1');
   assert.equal(current().VOICE_API_BASE_URL, undefined);
   assert.equal(current().VOICE_API_KEY, undefined);
@@ -591,20 +703,20 @@ test('setup binds the Growth API key and model to the selected endpoint and forg
   const { root, p } = fixture(t);
   const current = () => resolveBotEnv(p.id, {}, root);
   const custom = {
-    '振り返り用 AI': 'custom', '振り返り先 URL': 'https://a.invalid/v1/chat/completions',
+    '成長機能の利用レベル': 'custom', '振り返り用 AI': 'custom', '振り返り先 URL': 'https://a.invalid/v1/chat/completions',
     ...manual('専用モデル名', 'growth-only'), '専用 API キー': apiKey,
   };
-  await saveWizard(choose({ 'Discord Bot': token, ...manual('モデル名', 'chat-only'), 'GROWTH を有効化': 'y', ...custom }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, ...manual('モデル名', 'chat-only'), ...custom }), root, p.id, false);
   await saveWizard(choose({}), root, p.id, true);
   assert.equal(current().GROWTH_API_KEY, apiKey);
   assert.equal(current().GROWTH_MODEL, 'growth-only');
 
-  await saveWizard(choose({ '振り返り先 URL': 'https://b.invalid/v1/chat/completions', ...manual('専用モデル名', 'new') }), root, p.id, true);
+  await saveWizard(choose({ '成長機能の利用レベル': 'custom', '振り返り先 URL': 'https://b.invalid/v1/chat/completions', ...manual('専用モデル名', 'new') }), root, p.id, true);
   assert.equal(current().GROWTH_API_KEY, undefined);
   assert.equal(current().GROWTH_MODEL, 'new');
   for (const mode of ['chat', 'local']) {
     await saveWizard(choose(custom), root, p.id, true);
-    await saveWizard(choose({ '振り返り用 AI': mode }), root, p.id, true);
+    await saveWizard(choose({ '成長機能の利用レベル': 'custom', '振り返り用 AI': mode }), root, p.id, true);
     const env = current();
     assert.equal(env.GROWTH_CHAT_URL, undefined);
     assert.equal(env.GROWTH_API_KEY, undefined);

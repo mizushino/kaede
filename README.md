@@ -16,7 +16,7 @@ Kaede は Discord のチャンネルやフォーラムのスレッドで使え�
 
 ### 1. 実行環境を用意する
 
-[Node.js 24](https://nodejs.org/ja/download) と Git を用意します。Linux では x86_64 または aarch64、`/usr/bin/python3`（標準ライブラリのみ）、[Landlock](https://docs.kernel.org/userspace-api/landlock.html) ABI 3 以上が必要です。GROWTH を使う場合は Linux を選んでください。
+[Node.js 24](https://nodejs.org/ja/download) と Git を用意します。Linux では x86_64 または aarch64、`/usr/bin/python3`（標準ライブラリのみ）、[Landlock](https://docs.kernel.org/userspace-api/landlock.html) ABI 3 以上が必要です。成長機能を使う場合は Linux を選んでください。
 
 ```sh
 git clone https://github.com/mizushino/kaede.git
@@ -47,7 +47,13 @@ Kaede のルートで実行します。ここではボット名を `sakura` と�
 npm run init -- sakura
 ```
 
-プロバイダーと認証、Discord トークン、応答モード、会話履歴の共有範囲、性格・言語・回答形式、ツール、GROWTH、管理者、Git を順に設定します。**新規作成の既定値はメンションと返信、サーバー単位の会話、ツールの手動承認、GROWTH 無効**です。Enter で既定値、`:back` で前の質問に戻り、`:cancel` で中止できます。秘密の入力は表示されません。
+ボット名を指定し、既定の Copilot と CLI 認証で始める場合、[基本設定は 4 区分、計 12 問](docs/management.md#対話例)です。AI、Discord、会話スタイル、機能の順に進みます。モデル名や性格は番号で選べます。候補にないモデル名は「その他（手入力）」で指定できます。
+
+Discord Bot トークンは必須です。トークンやキーの入力は表示されません。Bot 管理者には自分の Discord ユーザー ID を指定できます。**管理者が未設定の場合、`/restart`、`/function`、`/schedule` は使えず、ツールの承認依頼には Bot 以外のユーザーが回答できます。**
+
+質問では Enter で既定値を選び、`:back` で前の質問に戻り、`:cancel` で中止できます。既定ではメンションと返信に応答し、会話履歴をサーバー内で共有します。ツールの承認は手動で、ボイスチャットと成長は無効です。
+
+**最後の確認画面では `1` で保存し、`4` または Enter で保存せずに中止します。** `2` で基本設定の項目を選んで修正し、`3` で推論レベルや回答言語、ローカル Git などの[詳細設定](docs/management.md#保存前の確認と詳細設定)を編集できます。編集後は確認画面に戻ります。
 
 **新規作成ではワークスペース専用のローカル Git 履歴が既定で有効です。** 保存時に `workspace/sakura/` の[初期ファイル](docs/management.md#保存先と起動)（既定で 5 件）をコミットします。GitHub への接続や送信は行いません。性格や回答形式には公開できる内容だけを書いてください。認証情報と管理設定は `.kaede/sakura/` に分けて保存します。
 
@@ -66,7 +72,7 @@ AGENT=sakura npm start
 | 操作 | コマンド |
 | --- | --- |
 | 登録済みボットを一覧表示 | `npm run list` |
-| 対話形式で再設定し、保存後に再起動 | `npm run setup -- sakura` |
+| 変更する項目を選んで再設定（保存後に手動で再起動） | `npm run setup -- sakura` |
 | 認証情報を含む設定とワークスペースを保存 | `npm run backup -- sakura` |
 | 最新の保存分を復元 | `npm run restore -- sakura` |
 
@@ -149,8 +155,8 @@ AI は発話の内容に応じて、読み上げの割り込み、順番待ち�
 
 1. Linux で通常のセットアップに加え、Python 3.12 と venv、Bash、curl、sha256sum、tar、gzip を用意します。ローカル合成は x86_64 または arm64、glibc 2.34 以上に対応します。通話の開始には対象チャンネルの「チャンネルを見る」「接続」「発言」権限が必要です。途中参加時の案内や承認依頼には「メッセージを送信」を許可し、履歴の参照やリアクションにも必要な権限を付けてください。
 2. ローカル合成には `npm run voice:setup` を実行します。認識・合成用のファイルを共有の `.voice/` に取得し、定型文で動作を確認します。新規導入時の目安は約 2.6 GiB です。x86_64 では CPU 版と Vulkan 版の両方を取得します。GPU を使うにはホストに Vulkan ドライバーと `libvulkan.so.1` が必要です。外部 API だけを使うホストでは `npm run voice:setup -- --asr-only` で認識だけを準備できます。
-3. `npm run setup -- wakaba` の「詳細設定を編集」で「ボイスチャットを有効化」を選びます。`VOICE_ENABLED` は `"1"` で有効、`"0"` または未設定で無効です。
-4. ローカル合成なら API のベース URL は空欄にします。すでに URL が入っている場合は `:clear` で消します。外部合成なら `https://voice.example/v1` のように末尾が `/v1` の URL を指定し、次の非表示の入力欄に音声 API 専用キーを入力します。先頭の `Bearer ` はボットが付けます。HTTP ではキーと返答本文が暗号化されないため HTTPS を推奨します。
+3. `npm run setup -- wakaba` の「変更する項目」で「ボイスチャット」を選び、ローカル合成（`local`）、外部 API（`api`）、無効（`off`）のいずれかを選びます。`VOICE_ENABLED` は `"1"` で有効、`"0"` または未設定で無効です。
+4. 外部 API を使う場合は `https://voice.example/v1` のように末尾が `/v1` の URL を指定し、必要なら次の非表示の入力欄に音声 API 専用キーを入力します。先頭の `Bearer ` はボットが付けます。HTTP ではキーと返答本文が暗号化されないため HTTPS を推奨します。ローカル合成に戻すと、保存済みの URL、キー、外部 API の声の設定が削除されます。
 5. 外部合成では接続先の API が対応する声を選びます。`custom`（初期値）は声の説明文を使い、`voice1`、`voice2`、`voice3` はサーバーの登録音声を使います。ここで選んだ声はボットの既定値として `policy.json` の `VOICE_API_VOICE` に保存します。
 6. 保存後は `npm run doctor -- wakaba` でオフライン診断、`npm run voice:check -- wakaba` で実際の設定による定型文の合成・Opus 変換・認識を確認します。接続できてからボットを再起動します。
 
@@ -450,7 +456,7 @@ Codex の承認要求は Discord で処理できません。`on-request` と `un
 
 ## GROWTH の設定
 
-GROWTH は既定で無効です。`npm run setup -- sakura` で有効にして再起動します。
+成長機能は既定で無効です。`npm run setup -- sakura` の「成長」で有効にし、保存後にボットを再起動します。成長機能の管理者の初期値は Bot 管理者と同じです。管理者や AI の接続先、実行時刻などを変えるには詳細設定を開きます。設定名には引き続き `GROWTH_` を使います。
 
 ```dotenv
 GROWTH_ENABLED=1
@@ -618,7 +624,7 @@ AI の学習提案に形式の誤りや存在しない会話への参照があ�
 
 ### 1. ワークスペース専用の Git 履歴を作る
 
-`npm run init -- sakura` では既定で `workspace/sakura/` にローカルの Git 履歴を作成します。履歴がない既存ワークスペースでは、`npm run setup -- sakura` でローカル Git を有効にするか、Kaede のルートから次を一度だけ実行します。
+`npm run init -- sakura` では既定で `workspace/sakura/` にローカルの Git 履歴を作成します。履歴がない既存ワークスペースでは、`npm run setup -- sakura` の詳細設定でローカル Git を有効にするか、Kaede のルートから次を一度だけ実行します。
 
 ```sh
 export AGENT=sakura
