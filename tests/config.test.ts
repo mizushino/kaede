@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { Bot } from '../src/core/bot.js';
-import { assertAvailableWorkspace, listBots, loadBotEnvironment, resolveBotEnv, runtimeConfig, validatePolicy } from '../src/core/config.js';
+import { assertAvailableWorkspace, listBots, loadBotEnvironment, resolveBotEnv, runtimeConfig, validatePolicy, voiceSilenceMs } from '../src/core/config.js';
 
 test('only named bots use their own policy, credentials and paths', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'config-'));
@@ -59,6 +59,16 @@ test('unsupported settings cannot be silently dropped', () => {
   assert.equal(validatePolicy({ COPILOT_TURN_TIMEOUT_MS: '900000' }).COPILOT_TURN_TIMEOUT_MS, '900000');
   for (const value of ['0', '-1', '1.5', '2147483648', 'bad', '']) {
     assert.throws(() => validatePolicy({ COPILOT_TURN_TIMEOUT_MS: value }), /COPILOT_TURN_TIMEOUT_MS/);
+  }
+});
+
+test('voice silence defaults to 400 ms and accepts whole milliseconds in the supported range', () => {
+  assert.equal(voiceSilenceMs(validatePolicy({})), 400);
+  for (const ms of [100, 300, 5000]) {
+    assert.equal(voiceSilenceMs(validatePolicy({ VOICE_SILENCE_MS: String(ms) })), ms);
+  }
+  for (const value of ['', '0', '-1', '99', '5001', '300.5', '300ms', '3e2']) {
+    assert.throws(() => validatePolicy({ VOICE_SILENCE_MS: value }), /VOICE_SILENCE_MS/);
   }
 });
 

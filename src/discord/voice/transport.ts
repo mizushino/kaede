@@ -4,6 +4,7 @@ import {
   NetworkingStatusCode, RTP_OPUS_PAYLOAD_TYPE, StreamType, VoiceConnectionStatus, type AudioReceiveStream, type VoiceUserData,
 } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
+import { voiceSilenceMs } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { OpusCodec } from './opus.js';
 import { bufferedPlaybackFrames, MAX_PCM_BYTES } from './pcm.js';
@@ -32,7 +33,6 @@ interface Hooks {
   error(): void;
 }
 
-const SILENCE_MS = 400;
 const PREVIEW_MS = 120;
 const INPUT_BYTES_PER_MS = 16 * 2; // 16 kHz mono PCM16
 const MIN_VOICE_BYTES = 100 * INPUT_BYTES_PER_MS;
@@ -69,7 +69,7 @@ type Reception = { received: number; decoded: number; silence: number };
 
 // Discord can send either a gap in packets or a run of encoded silence.
 // Keep the decoder local to one speaker, including across short pauses.
-function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats: Reception) {
+function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats: Reception, silenceMs: number) {
   const decoder = new OpusCodec(16_000, 2);
   const frames: Buffer[] = [];
   let bytes = 0, voiced = 0, quiet = 0, peakRms = 0;
@@ -128,7 +128,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
       else hooks.input?.(userId, peakRms <= 1 ? 'silent' : 'quiet');
     }
     stream.destroy();
-  }, SILENCE_MS);
+  }, silenceMs);
   stream.once('close', () => {
     clearTimeout(idle);
     clearTimeout(utteranceEnd);
@@ -165,7 +165,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
       // A few quiet packets can precede a gap. They keep the subscription
       // alive but must not restart the silence wait for this utterance.
       if (utteranceEnd) utteranceEnd.refresh();
-      else utteranceEnd = setTimeout(flush, SILENCE_MS);
+      else utteranceEnd = setTimeout(flush, silenceMs);
       const before = voiced;
       voiced += frame.length;
       if (before < MIN_VOICE_BYTES && voiced >= MIN_VOICE_BYTES) {
@@ -187,7 +187,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
       if (!gap) gap = setTimeout(preview, PREVIEW_MS);
       else if (!quiet) gap.refresh();
     }
-    if (bytes === MAX_TURN_BYTES || quiet >= SILENCE_MS * INPUT_BYTES_PER_MS) flush();
+    if (bytes === MAX_TURN_BYTES || quiet >= silenceMs * INPUT_BYTES_PER_MS) flush();
   });
 }
 
@@ -238,6 +238,7 @@ async function* packets(pcm: Output, hooks: Hooks, signal: AbortSignal, idle: No
 }
 
 export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTransport {
+  const silenceMs = voiceSilenceMs();
   const connection = joinVoiceChannel({
     channelId: channel.id, guildId: channel.guild.id, adapterCreator: channel.guild.voiceAdapterCreator,
     selfDeaf: false, selfMute: false, daveEncryption: true,
@@ -310,7 +311,7 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
     hooks.input?.(userId, 'packet');
     stream.on('error', () => hooks.error());
     try {
-      listen(stream, userId, hooks, stats);
+      listen(stream, userId, hooks, stats, silenceMs);
       // The library removes destroyed subscriptions asynchronously on close.
       stream.once('close', resumeTalkers);
     }

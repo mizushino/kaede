@@ -6,7 +6,7 @@ import {
   type RESTGetAPIApplicationCommandsResult,
 } from 'discord.js';
 import type { startGrowth } from './growth.js';
-import { growthEnabled, sessionScope } from '../core/config.js';
+import { growthEnabled, sessionScope, voiceSilenceMs } from '../core/config.js';
 import { GuildOverrides } from './guild_overrides.js';
 import { Bot } from '../core/bot.js';
 import type { Messenger } from '../core/messenger.js';
@@ -189,6 +189,7 @@ export class DiscordBot extends Bot {
     try {
       if (process.env.VOICE_ENABLED === '1') {
         const { VoiceChat } = await import('./voice/chat.js');
+        logger.log(`[Voice] 発話終了と判定する無音時間は ${voiceSilenceMs()} ms です。`);
         this.voice = new VoiceChat(this.discord, (message, guildId) =>
           processConversation(this.messageContext(), message, guildId),
           undefined, undefined, async (channel, guild, _user, signal) => {

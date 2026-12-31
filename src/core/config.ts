@@ -28,7 +28,8 @@ export function isSecretKey(key: string) {
 }
 
 const policyKeys = new Set(`AGENT_MODEL AGENT_PROVIDER AGENT_REASONING_EFFORT BOT_ADMIN_IDS
-ENABLE_FUNCTION_TOOLS ENABLE_SCHEDULE_TOOLS VOICE_ENABLED VOICE_API_BASE_URL VOICE_API_VOICE MAX_RETRIES PERMISSION_AUTO_APPROVE RESPONSE_KEYWORDS
+ENABLE_FUNCTION_TOOLS ENABLE_SCHEDULE_TOOLS VOICE_ENABLED VOICE_SILENCE_MS VOICE_API_BASE_URL VOICE_API_VOICE
+MAX_RETRIES PERMISSION_AUTO_APPROVE RESPONSE_KEYWORDS
 RESPONSE_MODE SESSION_SCOPE USER_RESPONSE_TIMEOUT_MS AUTO_COMPACT_THRESHOLD
 ACP_APPROVAL_MODE ACP_ARGS ACP_AUTH_ERROR_MATCH ACP_COMMAND ACP_CONTEXT_WINDOW ACP_DISPLAY_NAME
 ACP_ICON ACP_NAME ACP_PROMPT_HEADING ACP_STATE_SUBDIR
@@ -55,6 +56,16 @@ export function voiceApiBaseUrl(value: string): string {
   throw new Error('Invalid VOICE_API_BASE_URL');
 }
 
+export function voiceSilenceMs(env: NodeJS.ProcessEnv = process.env) {
+  const value = env.VOICE_SILENCE_MS;
+  if (value === undefined) return 400;
+  const ms = Number(value);
+  if (!/^\d+$/.test(value) || ms < 100 || ms > 5000) {
+    throw new Error('Invalid VOICE_SILENCE_MS (expected 100–5000)');
+  }
+  return ms;
+}
+
 export function validatePolicy(input: unknown): Record<string, string> {
   const data = z.record(z.string(), z.string()).parse(input);
   for (const [key, value] of Object.entries(data)) {
@@ -63,6 +74,7 @@ export function validatePolicy(input: unknown): Record<string, string> {
   }
   if (data.AGENT_PROVIDER) z.enum(providers).parse(data.AGENT_PROVIDER);
   if (data.VOICE_ENABLED !== undefined) z.enum(['0', '1']).parse(data.VOICE_ENABLED);
+  if (data.VOICE_SILENCE_MS !== undefined) voiceSilenceMs(data);
   if (data.VOICE_API_BASE_URL !== undefined) data.VOICE_API_BASE_URL = voiceApiBaseUrl(data.VOICE_API_BASE_URL);
   if (data.VOICE_API_VOICE !== undefined) apiVoice.parse(data.VOICE_API_VOICE);
   if (data.RESPONSE_MODE) z.enum(['mention', 'keyword', 'all', 'off']).parse(data.RESPONSE_MODE);

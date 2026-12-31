@@ -392,6 +392,40 @@ function mockRefreshableTimers(t: TestContext) {
   t.mock.method(globalThis, 'clearTimeout', (handle: NodeJS.Timeout) => cancel(pending.get(handle) ?? handle));
 }
 
+test('VOICE_SILENCE_MS applies to decoded silence, packet gaps and idle cleanup', async t => {
+  const previous = process.env;
+  process.env = { ...previous, VOICE_SILENCE_MS: '300' };
+  t.after(() => { process.env = previous; });
+  mockRefreshableTimers(t);
+  mockDecodedFrames(t);
+  const { online, start, incoming } = fixture(t);
+  online();
+  const packets = start('speaker')!, gap = start('other')!;
+  await setImmediate();
+  for (let n = 0; n < 10; n++) {
+    packets.push(tone);
+    gap.push(tone);
+  }
+  // Decode 20 ms frames without advancing the clock to isolate the sample count.
+  for (let n = 0; n < 14; n++) packets.push(silence);
+  assert.equal(incoming.length, 0);
+  packets.push(silence);
+  assert.deepEqual(incoming.map(([id]) => id), ['speaker']);
+
+  t.mock.timers.tick(20);
+  gap.push(silence);
+  t.mock.timers.tick(279);
+  assert.equal(incoming.length, 1);
+  assert.equal(packets.destroyed, false);
+  t.mock.timers.tick(1);
+  assert.deepEqual(incoming.map(([id]) => id), ['speaker', 'other']);
+  assert.equal(packets.destroyed, true);
+  assert.equal(gap.destroyed, false);
+  t.mock.timers.tick(20);
+  assert.equal(gap.destroyed, true);
+  assert.equal(incoming.length, 2);
+});
+
 test('trailing silence counts towards the 400 ms deadline even when packets stop', async t => {
   mockRefreshableTimers(t);
   mockDecodedFrames(t);

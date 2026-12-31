@@ -50,7 +50,7 @@ test('start selects the requested bot, preserving AGENT and PM2 worker selection
   assert.equal(start(['kaede-voice', 'other'], {}, 1), help);
 });
 
-test('only local voice startup registers recordings before entering the read-only runtime', {
+test('voice startup passes the silence setting to both modes and registers recordings only locally', {
   skip: process.platform !== 'linux',
 }, t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-start-voice-'));
@@ -70,6 +70,7 @@ test('only local voice startup registers recordings before entering the read-onl
     import fs from 'node:fs';
     process.execve = (file, args, env) => {
       const refs = JSON.parse(env.KAEDE_VOICE_REFERENCES || '{}');
+      if (env.VOICE_SILENCE_MS) console.log(env.VOICE_SILENCE_MS);
       for (const [name, path] of Object.entries(refs)) console.log(name, fs.readFileSync(path, 'utf8'));
       process.exit(0);
     };
@@ -86,7 +87,9 @@ test('only local voice startup registers recordings before entering the read-onl
     return result.stdout;
   }
   assert.equal(start({}), '');
-  assert.equal(start({ VOICE_ENABLED: '1', VOICE_API_BASE_URL: 'https://voice.invalid/v1' }), '');
+  const voice = { VOICE_ENABLED: '1', VOICE_SILENCE_MS: '300' };
+  assert.equal(start({ VOICE_ENABLED: '0', VOICE_SILENCE_MS: '300' }), '');
+  assert.equal(start({ ...voice, VOICE_API_BASE_URL: 'https://voice.invalid/v1' }), '300\n');
   assert.ok(!fs.existsSync(path.join(model, 'references')));
-  assert.match(start({ VOICE_ENABLED: '1' }), /春の声 GGUFtest/);
+  assert.match(start(voice), /^300\n春の声 GGUFtest$/m);
 });
