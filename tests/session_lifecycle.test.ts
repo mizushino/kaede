@@ -478,7 +478,13 @@ const send = value => console.log(JSON.stringify(value));
 if (process.argv[2] !== 'app-server') process.exit(2);
 createInterface({input:process.stdin}).on('line', line => {
   const { method, id, params } = JSON.parse(line);
-  fs.appendFileSync('calls', JSON.stringify({ method, pid: process.pid, params })+'\\n');
+  if (method === 'account/login/start') {
+    if (params.type !== 'apiKey' || params.apiKey !== 'test-configured-key' ||
+        process.env.CODEX_API_KEY || process.argv.includes(params.apiKey) ||
+        !process.argv.includes('cli_auth_credentials_store="ephemeral"')) process.exit(3);
+    send({id,result:{type:'apiKey'}});
+  }
+  fs.appendFileSync('calls', JSON.stringify({ method, pid: process.pid, params: method === 'account/login/start' ? {} : params })+'\\n');
   const reply = result => send({id, result});
   if (method === 'initialize') reply({});
   if (method === 'account/read') reply({account:{type:fs.readFileSync('account','utf8')}});
@@ -534,4 +540,18 @@ createInterface({input:process.stdin}).on('line', line => {
   await started.promise;
   next.sendToTerminal('\x03');
   await assert.rejects(pending, { name: 'AbortError' });
+
+  fs.writeFileSync(account, 'apiKey');
+  await next.sendPrompt('saved API key', options);
+  next.dispose();
+
+  process.env.CODEX_API_KEY = 'test-configured-key';
+  const before = records().length;
+  await next.sendPrompt('configured API key', options);
+  await next.sendPrompt('continue', options);
+  assert.deepEqual(records().slice(before).map(r => r.method), ['initialize', 'initialized', 'account/login/start',
+    'account/read', 'thread/resume', 'turn/start', 'account/read', 'turn/start']);
+  fs.writeFileSync(account, 'chatgpt');
+  await assert.rejects(next.sendPrompt('only with configured key', options), /authentication failed/);
+  assert.equal(records().at(-1).method, 'account/read');
 });

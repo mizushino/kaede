@@ -144,7 +144,7 @@ export class CodexCodeProvider extends BaseProvider {
 
   private async *threadEvents(prompt: string, options: ThreadOptions, signal: AbortSignal) {
     const config = this.buildCodexConfig();
-    if (!process.env.CODEX_API_KEY && !usesCustomCodexEndpoint(process.env, config) && options.approvalPolicy !== 'on-failure') {
+    if (!usesCustomCodexEndpoint(process.env, config) && options.approvalPolicy !== 'on-failure') {
       const server = this.appServer ??= new CodexAppServer(codexAuthOptions(), options.workingDirectory!);
       const close = () => {
         server.close(signal.aborted ? signal.reason : undefined);

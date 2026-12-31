@@ -93,7 +93,7 @@ async function requestProvider(
       const extra = JSON.parse(env.CODEX_CONFIG_JSON?.trim() || '{}') ?? {};
       const auth = { env, ...codexAuthOptions(env, cwd) };
       const { CodexAppServer, usesCustomCodexEndpoint } = await import('./codex_app_server.js');
-      if (!env.CODEX_API_KEY && !usesCustomCodexEndpoint(env, extra)) {
+      if (!usesCustomCodexEndpoint(env, extra)) {
         const server = new CodexAppServer(auth, cwd, true);
         const cancel = () => server.close(signal.reason);
         signal.addEventListener('abort', cancel, { once: true });

@@ -74,6 +74,7 @@ export class CodexAppServer {
   private readonly lines;
   private seq = 0;
   private initialized = false;
+  private readonly apiKey?: string;
   private failure?: Error;
   private thread?: string;
   private settings?: string;
@@ -81,7 +82,14 @@ export class CodexAppServer {
 
   constructor(auth: CodexOptions, cwd: string, isolated = false) {
     const args = ['app-server', '--stdio'];
-    const env = auth.env ?? process.env;
+    this.apiKey = auth.apiKey;
+    const env = { ...(auth.env ?? process.env) };
+    if (this.apiKey) {
+      // Keep the bot's saved ChatGPT login intact. Send the explicit key over stdio.
+      args.push('-c', 'cli_auth_credentials_store="ephemeral"');
+      delete env.CODEX_API_KEY;
+      delete env.OPENAI_API_KEY;
+    }
     if (isolated) args.push('--disable', 'shell_tool', '-c', 'mcp_servers={}', '-c', 'web_search="disabled"');
     let executable = auth.codexPathOverride;
     if (!executable) {
@@ -155,10 +163,16 @@ export class CodexAppServer {
     if (!this.initialized) {
       await this.rpc('initialize', { clientInfo: { name: 'kaede', version: '1.0' } });
       this.send({ method: 'initialized' });
+      if (this.apiKey) {
+        await this.rpc('account/login/start', { type: 'apiKey', apiKey: this.apiKey });
+      }
       this.initialized = true;
     }
     const { account } = await this.rpc<{ account: { type: string } | null }>('account/read', {});
-    return account?.type === 'chatgpt';
+    if (this.apiKey && account?.type !== 'apiKey') {
+      throw new Error('Codex authentication failed to select the configured API key');
+    }
+    return account?.type === 'chatgpt' || account?.type === 'apiKey';
   }
 
   async *events(prompt: string, saved: string | null, options: ThreadOptions,
