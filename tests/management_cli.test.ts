@@ -19,7 +19,7 @@ const token = 'SAMPLE-token#with=META';
 const apiKey = 'private-test-key';
 const baseFiles = ['AGENTS.md', 'config.json', 'personality.md', 'prompts/commands/summary.prompt.md'];
 const scheduledFiles = [...baseFiles, 'prompts/schedules/daily.md'];
-const basic = ['codex', 'key', apiKey, '', token, '', '', '短く答えます。', 'ja', '簡潔', '', '', '', '123,456', 'y', '', 'y'];
+const basic = ['codex', 'key', apiKey, '', token, '', '', '短く答えます。', 'ja', '簡潔', '', '', '', '123,456', '', '', 'y'];
 
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-cli-'));
@@ -56,6 +56,8 @@ test('init prompts without echo, commits only workspace templates and works with
   const { root, p, cli } = fixture(t);
   const output = cli(['init'], ['../bad', 'sakura', ...basic]);
   assert.match(output, /設定を保存しました/);
+  assert.match(output, /ワークスペース専用の Git 履歴をローカルに作成 .*\[y\]/);
+  assert.equal(execFileSync('git', ['remote'], { cwd: p.work, encoding: 'utf8' }), '');
   assert.match(output, /閲覧権限の異なるチャンネル/);
   assert.match(output, /global .*全サーバー/);
   assert.match(output, /別のサーバーの返答.*DM は共有しません/);
@@ -497,7 +499,7 @@ test('setup never follows or replaces unsafe required or optional conversation f
 
 test('setup and doctor count eligible sources separately from local changes without disclosing or adding them', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, 'ワークスペース専用': 'n' }), root, p.id, false);
   const out: string[] = [];
   const io = { ...choose({ 'GROWTH を有効化': 'y', '自己改修': 'y' }), print: (line: string) => out.push(line) };
   fs.writeFileSync(path.join(p.work, 'private-notes.md'), 'private@example.org');
@@ -520,7 +522,7 @@ test('setup and doctor count eligible sources separately from local changes with
 
 test('setup adds only newly enabled templates and preserves user edits and deletions', async t => {
   const { root, p } = fixture(t);
-  await saveWizard(choose({ 'Discord Bot': token, '定期タスク管理': 'n' }), root, p.id, false);
+  await saveWizard(choose({ 'Discord Bot': token, '定期タスク管理': 'n', 'ワークスペース専用': 'n' }), root, p.id, false);
   assert.deepEqual(tree(p.work).files.sort(), baseFiles);
   assert.equal(fs.existsSync(path.join(p.work, 'prompts/schedules')), false);
   fs.mkdirSync(path.join(p.work, 'growth'));

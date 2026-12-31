@@ -218,7 +218,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       await field('GROWTH_ADMIN_IDS', 'GROWTH 管理者の Discord ユーザー ID（カンマ区切り）', policy.BOT_ADMIN_IDS, ids);
     }
     const existingGit = setup && existsSync(safePath(path.join(p.work, '.git')));
-    const git = !existingGit && (source || await yesNo(ask, 'ワークスペース専用の Git 履歴を作成'));
+    const git = !existingGit && (source || await yesNo(ask, 'ワークスペース専用の Git 履歴をローカルに作成', !setup));
     policy.PERMISSION_AUTO_APPROVE ??= '';
     if (await yesNo(ask, '詳細設定を編集')) {
       if (await toggle('VOICE_ENABLED', 'ボイスチャットを有効化（音声モデルの準備が必要）')) {

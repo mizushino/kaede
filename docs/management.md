@@ -14,7 +14,7 @@
 
 ## 初回セットアップ
 
-Node.js 24 を用意し、`npm ci` を実行します。Git 管理を有効にする場合は Git が必要です。Linux での起動には x86_64 または aarch64、`/usr/bin/python3`、Landlock ABI 3 以上が必要です。GROWTH は Linux で利用できます。Discord アプリの作成と各プロバイダーの認証方法は [README](../README.md) を参照してください。
+Node.js 24 と Git を用意し、`npm ci` を実行します。Linux での起動には x86_64 または aarch64、`/usr/bin/python3`、Landlock ABI 3 以上が必要です。GROWTH は Linux で利用できます。Discord アプリの作成と各プロバイダーの認証方法は [README](../README.md) を参照してください。
 
 ```sh
 npm run init -- sakura
@@ -76,7 +76,7 @@ GROWTH は AI 利用量や料金に日次上限を設けません。月間の利
 
 `skills/`、`functions/`、`tests/`、`docs/`、`growth/exercises/` は最初のファイルを保存するときに作成します。
 
-Git 管理を選んだ場合、初期ファイルと入力した人格・会話設定がコミットされます。**個人情報や認証情報を人格、回答形式、プロンプトに書かないでください。**
+新規作成時は既定で初期ファイルと人格・会話設定をローカルの Git 履歴にコミットします。**個人情報や認証情報を人格、回答形式、プロンプトに書かないでください。** GitHub への接続や送信は行いません。連携したい場合だけ、管理者が別途非公開リポジトリを作成・接続します。
 
 ```sh
 npm run login -- sakura  # CLI 認証の場合のみ
