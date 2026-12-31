@@ -193,7 +193,8 @@ export class DiscordBot extends Bot {
         this.voice = new VoiceChat(this.discord, (message, guildId) =>
           processConversation(this.messageContext(), message, guildId),
           undefined, undefined, async (channel, guild, _user, signal) => {
-            if (this.providerType !== 'copilot' || !process.env.COPILOT_PROVIDER_BASE_URL) return;
+            const prefillCopilot = this.providerType === 'copilot' && process.env.COPILOT_PROVIDER_BASE_URL;
+            if (this.providerType !== 'codex' && !prefillCopilot) return;
             const agent = await this.getOrCreateAgent(channel, guild);
             if (!signal.aborted) await agent.warmVoice?.(signal);
           });

@@ -27,6 +27,10 @@ import { sessionFile, readSessionFile, writeSessionFile, removeSessionFile } fro
 
 const THREAD_STATE_DIRNAME = 'codex-threads';
 
+function canUseAppServer(options: ThreadOptions, config: CodexOptions['config']) {
+  return !usesCustomCodexEndpoint(process.env, config) && options.approvalPolicy !== 'on-failure';
+}
+
 export function codexAuthOptions(env = process.env, growthDir?: string): CodexOptions {
   const launch = providerLaunch('codex', env.CODEX_PATH, env, growthDir);
   return {
@@ -66,6 +70,8 @@ export class CodexCodeProvider extends BaseProvider {
 
   private codex?: Codex;
   private appServer?: CodexAppServer;
+  private voiceWarmup?: { server: CodexAppServer; ready: boolean; detach(): void };
+  private disposed = false;
   private threadId: string | null = null;
   private threadStateLoaded = false;
   private currentAbort?: AbortController;
@@ -91,6 +97,8 @@ export class CodexCodeProvider extends BaseProvider {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.finishVoiceWarmup();
     this.currentAbort?.abort();
     this.currentAbort = undefined;
     this.appServer?.close();
@@ -105,10 +113,57 @@ export class CodexCodeProvider extends BaseProvider {
     this.threadStateLoaded = true;
   }
 
+  async warmVoice(signal: AbortSignal, options?: ProviderOptions): Promise<void> {
+    if (this.disposed || signal.aborted || this.currentAbort || this.context.messenger.activeRequest ||
+      this.voiceWarmup || (this.appServer && !this.appServer.closed)) return;
+    const threadOptions = this.buildThreadOptions(options);
+    const config = this.buildCodexConfig();
+    if (!canUseAppServer(threadOptions, config)) return;
+
+    const start = performance.now();
+    const server = new CodexAppServer(codexAuthOptions(), threadOptions.workingDirectory!);
+    const cancel = () => this.finishVoiceWarmup();
+    const timer = setTimeout(cancel, 30_000).unref();
+    const warm = {
+      server, ready: false,
+      detach() {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+      },
+    };
+    this.voiceWarmup = warm;
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      if (!await server.supportsActiveAccount() || this.voiceWarmup !== warm) return;
+      const saved = await this.readThreadId();
+      if (this.voiceWarmup !== warm) return;
+      if (saved) await server.prepareThread(saved, threadOptions, config, 'resume-only');
+      if (this.voiceWarmup !== warm) return;
+      clearTimeout(timer);
+      warm.ready = true;
+      logger.log(`[Voice] Codex の事前起動完了 (${Math.round(performance.now() - start)} ms)。`);
+    } catch (error) {
+      if (this.voiceWarmup === warm) throw error;
+    } finally {
+      if (!warm.ready && this.voiceWarmup === warm) this.finishVoiceWarmup();
+    }
+  }
+
+  // A turn needs exclusive access to the stdio reader. Never wait for a pending resume.
+  private finishVoiceWarmup(reuse = false): void {
+    const warm = this.voiceWarmup;
+    if (!warm) return;
+    this.voiceWarmup = undefined;
+    warm.detach();
+    if (reuse && warm.ready && !warm.server.closed) this.appServer = warm.server;
+    else warm.server.close();
+  }
+
   async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
     await this.ensureThreadStateLoaded();
     if (this.currentAbort) throw new Error('Codex turn already in progress');
     this.context.messenger.activeRequest?.signal?.throwIfAborted();
+    this.finishVoiceWarmup(true);
 
     const abort = new AbortController();
     this.currentAbort = abort;
@@ -146,7 +201,8 @@ export class CodexCodeProvider extends BaseProvider {
 
   private async *threadEvents(prompt: string, options: ThreadOptions, signal: AbortSignal) {
     const config = this.buildCodexConfig();
-    if (!usesCustomCodexEndpoint(process.env, config) && options.approvalPolicy !== 'on-failure') {
+    if (canUseAppServer(options, config)) {
+      if (this.appServer?.closed) this.appServer = undefined;
       const server = this.appServer ??= new CodexAppServer(codexAuthOptions(), options.workingDirectory!);
       const close = () => {
         server.close(signal.aborted ? signal.reason : undefined);
@@ -388,10 +444,14 @@ export class CodexCodeProvider extends BaseProvider {
     return 'never';
   }
 
+  private async readThreadId(): Promise<string | null> {
+    const state = await readSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey), 'threadId');
+    return state?.id ?? null;
+  }
+
   private async ensureThreadStateLoaded(): Promise<void> {
     if (this.threadStateLoaded) return;
-    const state = await readSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey), 'threadId');
-    this.threadId = state?.id ?? null;
+    this.threadId = await this.readThreadId();
     this.threadStateLoaded = true;
   }
 

@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import * as acp from '@agentclientprotocol/sdk';
 import type { ChatInputCommandInteraction } from 'discord.js';
 import { Bot } from '../src/core/bot.js';
@@ -463,7 +464,7 @@ for (const Provider of [GenericAcpProvider, AntigravityCodeProvider]) {
   });
 }
 
-test('Codex keeps the app-server warm, resumes saved threads, and checks auth before each turn', async t => {
+function codexAppServer(t: TestContext) {
   const context = setup(t);
   fs.mkdirSync(context.workspaceDir, { recursive: true });
   const calls = path.join(context.workspaceDir, 'calls');
@@ -488,6 +489,10 @@ createInterface({input:process.stdin}).on('line', line => {
   const reply = result => send({id, result});
   if (method === 'initialize') reply({});
   if (method === 'account/read') reply({account:{type:fs.readFileSync('account','utf8')}});
+  if (method === 'thread/resume' && fs.existsSync('block-once')) {
+    fs.unlinkSync('block-once');
+    return;
+  }
   if (method === 'thread/resume' && params.threadId === 'missing') {
     send({id,error:{code:-32600,message:'no rollout found for thread id missing'}});
   } else if (method === 'thread/start' || method === 'thread/resume') {
@@ -508,12 +513,18 @@ createInterface({input:process.stdin}).on('line', line => {
   const records = () => fs.readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l));
   const failures = t.mock.fn();
   const onTool = t.mock.fn();
-  context.messenger = { activeRequest: {}, clearStatus() {}, stopTyping() {}, setStatus: onTool, onToolFailure: failures } as unknown as Messenger;
+  context.messenger = { clearStatus() {}, stopTyping() {}, setStatus: onTool, onToolFailure: failures } as unknown as Messenger;
   const file = sessionFile('codex-threads', context.sessionKey);
+  const options = { model: 'test', reasoningEffort: 'low' as const };
+  const provider = new CodexCodeProvider(context);
+  t.after(() => provider.dispose());
+  return { context, provider, file, options, calls, records, account, failures, onTool };
+}
+
+test('Codex keeps the app-server warm, resumes saved threads, and checks auth before each turn', async t => {
+  const { context, provider: first, file, options, records, account, failures, onTool } = codexAppServer(t);
+  context.messenger.activeRequest = {} as Messenger['activeRequest'];
   await writeSessionFile(file, { threadId: 'missing' });
-  const first = new CodexCodeProvider(context);
-  t.after(() => first.dispose());
-  const options = { model:'test', reasoningEffort:'low' as const };
   await first.sendPrompt('hello', options);
   await first.sendPrompt('again', options);
   assert.equal((await readSessionFile(file, 'threadId'))?.id, 'saved');
@@ -555,3 +566,112 @@ createInterface({input:process.stdin}).on('line', line => {
   await assert.rejects(next.sendPrompt('only with configured key', options), /authentication failed/);
   assert.equal(records().at(-1).method, 'account/read');
 });
+
+test('Codex voice warmup resumes a saved thread without sending a turn or rewriting its reference', async t => {
+  const { provider, file, options, records } = codexAppServer(t);
+  await writeSessionFile(file, { threadId: 'saved', updatedAt: 'original' });
+  const original = fs.readFileSync(file);
+  await provider.warmVoice(new AbortController().signal, options);
+  const warm = records();
+  assert.deepEqual(warm.map(r => r.method), ['initialize', 'initialized', 'account/read', 'thread/resume']);
+  const resume = warm.at(-1).params;
+  assert.equal(resume.threadId, 'saved');
+  assert.equal(resume.model, options.model);
+  assert.equal(resume.config.model_reasoning_effort, options.reasoningEffort);
+  assert.deepEqual(fs.readFileSync(file), original);
+
+  await provider.sendPrompt('first speech', options);
+  const all = records();
+  assert.equal(new Set(all.map(r => r.pid)).size, 1);
+  assert.deepEqual(all.slice(warm.length).map(r => r.method), ['account/read', 'turn/start']);
+  assert.equal(all.at(-1).params.threadId, 'saved');
+  assert.equal(all.at(-1).params.input[0].text, 'first speech');
+});
+
+test('Discord voice joins warm the configured Codex conversation once and release it on leave', async t => {
+  const { records } = codexAppServer(t);
+  Object.assign(process.env, {
+    AGENT_PROVIDER: 'codex', AGENT_MODEL: 'test', AGENT_REASONING_EFFORT: 'low', SESSION_SCOPE: 'global',
+    VOICE_ENABLED: '1', DISCORD_BOT_TOKEN: 'mock', GROWTH_ENABLED: '0', ENABLE_SCHEDULE_TOOLS: '0',
+  });
+  await writeSessionFile(sessionFile('codex-threads', 'test_global'), { threadId: 'saved' });
+  const { DiscordBot } = await import('../src/discord/bot.js');
+  const bot = new DiscordBot();
+  bot.discord.login = async () => 'mock';
+  try {
+    await bot.start();
+    const voice = bot['voice']!;
+    const speaker = new AbortController();
+    await voice['warmup']!('2', '3', '4', speaker.signal);
+    await voice['warmup']!('2', '3', '5', new AbortController().signal);
+    assert.deepEqual(records().map(r => r.method), ['initialize', 'initialized', 'account/read', 'thread/resume']);
+    const first = records().at(-1);
+    assert.equal(first.params.threadId, 'saved');
+    assert.equal(first.params.model, 'test');
+    assert.equal(first.params.config.model_reasoning_effort, 'low');
+    speaker.abort();
+    await voice['warmup']!('2', '3', '4', new AbortController().signal);
+    assert.notEqual(records().at(-1).pid, first.pid);
+  } finally {
+    await bot.shutdown();
+  }
+});
+
+test('Codex voice warmup skips SDK-only configurations and defers new threads until real speech', async t => {
+  const { context, provider, file, options, calls, records } = codexAppServer(t);
+  const warm = () => provider.warmVoice(new AbortController().signal, options);
+  process.env.CODEX_BASE_URL = 'https://custom.invalid/v1';
+  await warm();
+  delete process.env.CODEX_BASE_URL;
+  process.env.CODEX_APPROVAL_POLICY = 'on-failure';
+  await warm();
+  delete process.env.CODEX_APPROVAL_POLICY;
+  await provider.warmVoice(AbortSignal.abort(), options);
+  context.messenger.activeRequest = {} as Messenger['activeRequest'];
+  await warm();
+  context.messenger.activeRequest = undefined;
+  assert.equal(fs.existsSync(calls), false);
+
+  await warm();
+  assert.deepEqual(records().map(r => r.method), ['initialize', 'initialized', 'account/read']);
+  assert.equal(fs.existsSync(file), false);
+  await provider.sendPrompt('first speech', options);
+  assert.deepEqual(records().slice(3).map(r => r.method), ['account/read', 'thread/start', 'turn/start']);
+  assert.equal((await readSessionFile(file, 'threadId'))?.id, 'saved');
+});
+
+test('Codex leaves stale thread recovery to the first real prompt', async t => {
+  const { provider, file, options, records } = codexAppServer(t);
+  await writeSessionFile(file, { threadId: 'missing' });
+  await provider.warmVoice(new AbortController().signal, options);
+  assert.deepEqual(records().map(r => r.method), ['initialize', 'initialized', 'account/read', 'thread/resume']);
+  assert.equal((await readSessionFile(file, 'threadId'))?.id, 'missing');
+  await provider.sendPrompt('first speech', options);
+  assert.deepEqual(records().slice(-2).map(r => r.method), ['thread/start', 'turn/start']);
+  assert.equal((await readSessionFile(file, 'threadId'))?.id, 'saved');
+});
+
+for (const cancel of ['leaving voice', 'incoming speech']) {
+  test('a blocked Codex voice warmup is cancelled by ' + cancel, { timeout: 10_000 }, async t => {
+    const { context, provider, file, options, records } = codexAppServer(t);
+    await writeSessionFile(file, { threadId: 'saved' });
+    const controller = new AbortController();
+    const block = path.join(context.workspaceDir, 'block-once');
+    fs.writeFileSync(block, '');
+    const pending = provider.warmVoice(controller.signal, options);
+    const blocked = async () => {
+      while (fs.existsSync(block)) await setTimeout(10, undefined, { signal: t.signal });
+    };
+    await Promise.race([blocked(), pending.then(() => assert.fail('Warmup ended before thread/resume'))]);
+    if (cancel === 'leaving voice') {
+      controller.abort();
+      await pending;
+    }
+    await provider.sendPrompt('real speech', options);
+    await pending;
+    const all = records();
+    assert.equal(new Set(all.map(r => r.pid)).size, 2);
+    assert.deepEqual(all.filter(r => r.method === 'turn/start').map(r => r.params.input[0].text), ['real speech']);
+    assert.equal(all.at(-1).params.threadId, 'saved');
+  });
+}

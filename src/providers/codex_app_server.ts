@@ -122,6 +122,10 @@ export class CodexAppServer {
     this.child.stdout.on('error', failed);
   }
 
+  get closed() {
+    return !!this.failure || this.child.exitCode !== null || this.child.signalCode !== null || !this.child.stdin.writable;
+  }
+
   close(error = new Error('Codex app-server closed')) {
     if (this.failure) return;
     this.failure = error;
@@ -229,8 +233,8 @@ export class CodexAppServer {
     return account?.type === 'chatgpt' || account?.type === 'apiKey';
   }
 
-  async *events(prompt: string, saved: string | null, options: ThreadOptions,
-    config: CodexOptions['config'], ephemeral = false): AsyncGenerator<ThreadEvent> {
+  async prepareThread(saved: string | null, options: ThreadOptions,
+    config: CodexOptions['config'], mode: 'resume-only' | 'conversation' | 'ephemeral') {
     const params = {
       cwd: options.workingDirectory, model: options.model, sandbox: options.sandboxMode,
       approvalPolicy: options.approvalPolicy,
@@ -250,11 +254,19 @@ export class CodexAppServer {
             [`no rollout found for thread id ${saved}`, `thread/resume failed: no rollout found for thread id ${saved}`].includes(error.message))) throw error;
         }
       }
-      opened ??= await this.rpc<Opened>('thread/start', { ...params, ephemeral });
+      if (!opened && mode === 'resume-only') return;
+      opened ??= await this.rpc<Opened>('thread/start', { ...params, ephemeral: mode === 'ephemeral' });
       this.thread = opened.thread.id;
       this.settings = settings;
-      yield { type: 'thread.started', thread_id: this.thread };
+      return this.thread;
     }
+  }
+
+  async *events(prompt: string, saved: string | null, options: ThreadOptions,
+    config: CodexOptions['config'], ephemeral = false): AsyncGenerator<ThreadEvent> {
+    const opened = await this.prepareThread(saved, options, config, ephemeral ? 'ephemeral' : 'conversation');
+    if (!this.thread) throw new Error('Codex app-server did not open a thread');
+    if (opened) yield { type: 'thread.started', thread_id: opened };
 
     // Servers can publish notifications before acknowledging turn/start.
     const early: RpcMessage[] = [];

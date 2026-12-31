@@ -26,6 +26,12 @@ export class CodexAgent extends McpAgent {
     super(CODEX_CONFIG, messenger, workspaceDir, model, counter, scheduler, sessionKey, botUserId);
   }
 
+  async warmVoice(signal: AbortSignal): Promise<void> {
+    if (!this.processingPromise && this.provider instanceof CodexCodeProvider) {
+      await this.provider.warmVoice(signal, { model: this.model, reasoningEffort: this.reasoningEffort });
+    }
+  }
+
   static async listModels(): Promise<ModelListing> {
     const models = CodexCodeProvider.listModels();
     return {
