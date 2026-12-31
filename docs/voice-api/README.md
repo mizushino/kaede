@@ -1,6 +1,6 @@
 # kaede から Irodori-TTS v5 の外部 API を使う
 
-**ボットのホストで合成する場合、HTTP サーバーは不要です。** リポジトリのルートで `npm run voice:setup` を実行し、ボイスチャットを有効にして `VOICE_API_BASE_URL` を未設定にします。Linux x86_64 では利用できる Vulkan 対応 GPU を自動で使い、GPU が使えない場合と arm64 では CPU で合成します。[ローカル合成の準備と確認方法](../../README.md#ボイスチャット)も参照してください。
+**ボットのホストで合成する場合、HTTP サーバーは不要です。** リポジトリのルートで `npm run voice:setup` を実行し、ボイスチャットを有効にして `VOICE_API_BASE_URL` を未設定にします。Linux x86_64 では Vulkan、[Jetson Orin](../../README.md#jetson-orin-での音声合成) では CUDA（実験的対応）を試し、GPU を使えない場合は CPU で合成します。[ローカル合成の準備と確認方法](../../README.md#ボイスチャット)も参照してください。
 
 以下は合成を別プロセスや別ホストに任せる場合の手順です。ボットのホストでは `npm run voice:setup -- --asr-only` で音声認識を準備します。ボットは返事の本文と声の指定を合成サーバーへ送ります。通話参加者の音声はボットのホストで認識します。
 

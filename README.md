@@ -115,7 +115,7 @@ Discord で `/` を入力し、Kaede のコマンドを選びます。表の `<�
 
 **TTS サーバーがなくても、ボットのホストで Irodori-TTS v5 を使えます。** 音声合成 API の URL が未設定なら、最初の `/voice join` でローカルの音声認識と音声合成を起動し、最後の通話が終わると両方を停止します。HTTP の待ち受けポートは不要です。
 
-Linux x86_64 では、利用できる Vulkan 対応 GPU があれば自動で音声合成に使います。GPU が使えない場合と arm64 では CPU で合成します。GPU での起動や合成に失敗すると、CPU で 1 回再試行し、以降は CPU を使います。すべての通話が終わった後、次の通話開始時に再び GPU を試します。
+ローカル音声合成は Linux x86_64 では Vulkan、[Jetson Orin](#jetson-orin-での音声合成) では CUDA（実験的対応）を試します。利用できる GPU 版がない場合は CPU を使います。GPU での起動や合成に失敗すると、CPU で 1 回再試行し、以降は CPU を使います。すべての通話が終わった後、次の通話開始時に再び GPU を試します。音声認識は CPU で処理します。
 
 ボットごとに [Irodori-TTS v5 の外部 API](docs/voice-api/README.md) を指定すると、その接続先を優先します。音声認識は常にボットのホストの CPU で行います。
 
@@ -204,6 +204,26 @@ URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede
 **応答が遅いとき** は `npm run voice:check -- wakaba` で対象ボットの合成と一括認識の時間を計測できます。ボット名を省いた `npm run voice:check` はローカル合成を使います。ローカル合成で GPU と CPU のどちらが選ばれたかは、計測結果や `npm run doctor -- wakaba` の診断結果で確認できます。CPU によっては短い一文でも合成に十数秒以上かかります。実際の通話では会話用 AI の待ち時間も加わります。
 
 `npm run voice:check -- --asr-only` でストリーミング認識が使えるか確認できます。以前の認識モデルを使用中なら `npm run voice:setup -- --asr-only` を再実行し、ボットを再起動してください。
+
+#### Jetson Orin での音声合成
+
+1 台で Kaede と Irodori を動かす場合は、最初に次のコマンドで Linux の隔離機能を確認してください。Kaede 本体と音声ワーカーの両方に **Landlock ABI 3 以上**が必要です。
+
+```bash
+python3 -c 'import ctypes as c; print("Landlock ABI", c.CDLL(None, use_errno=True).syscall(444, 0, 0, 1), "errno", c.get_errno())'
+```
+
+ABI が 3 未満のときはセットアップを続行できません。`-1 errno 38` は実行環境で Landlock のシステムコールが使えない状態です。[JetPack 7.2.2](https://developer.nvidia.com/embedded/jetpack/downloads/archive-7.2.2) の Jetson Linux 39.2.2 標準カーネルは Landlock を組み込んでいます。移行する場合は、[Orin Nano の公式手順](https://docs.nvidia.com/jetson/orin-nano-devkit/user-guide/latest/setup_bsp.html)を確認し、既存のデータをバックアップしてください。新しい環境でも上のコマンドで確認してください。
+
+Jetson Orin（Tegra234）では [JetPack に対応した CUDA 開発環境](https://docs.nvidia.com/jetson/orin-nano-devkit/user-guide/latest/setup_cuda.html)（`nvcc`、cuBLAS 開発ファイル）、CMake 3.20 以上、C++17 コンパイラー、Make を用意します。通常のセットアップで [speech.cpp v0.20.3](https://github.com/nyosegawa/speech.cpp/blob/v0.20.3/docs/install.md) と対応する ggml を取得し、Orin 向けに CUDA 版をビルドします。上流でも CUDA 版は未検証です。初回はメモリ消費を抑えるため並列数 1 でビルドし、次回から生成した実行ファイルを再利用します。
+
+```bash
+npm run voice:setup
+.voice/irodori/cuda/speech devices
+npm run voice:check
+```
+
+`devices` の `CUDA0` はデバイスの検出結果です。実際の合成に GPU が使われた場合は `voice:check` に「ローカル GPU」と表示されます。「ローカル CPU」の場合はセットアップ時の警告、GPU のデバイス権限、空きメモリを確認してください。Bot の設定で合成先に「ローカル」を選び、変更後は Bot を再起動します。
 
 ### チャンネルごとの応答
 
@@ -361,7 +381,7 @@ Linux では起動時に Landlock で読み書きを制限し、適用できな�
 
 - 通常会話用の AI プロセスには、自分のワークスペース、一時領域、対象 CLI の認証とキャッシュ用の領域を割り当てます。GROWTH の推論用プロセスには専用の一時領域を使います。どちらも Discord トークン、管理設定、個人の学習ファイル、GitHub CLI のログイン先に直接アクセスできません。
 - AI プロセスは実行に必要なライブラリや Kaede 本体を読み取れます。利用するプロバイダー自身の認証は使えます。ネットワークや Docker ソケットへのアクセスは別途制限してください。管理者用 CLI は通常の OS 権限で動きます。
-- ローカル合成で Vulkan 版を使える環境では、ボット本体と GPU 合成プロセスに、GPU の検出と計算に必要なデバイスへのアクセスを許可します。音声認識と CPU 合成のプロセスにはこの許可を付けません。
+- ローカル合成で Vulkan 版または Jetson Orin 用 CUDA 版を使える環境では、ボット本体と GPU 合成プロセスに、GPU の検出と計算に必要なデバイスへのアクセスを許可します。音声認識と CPU 合成のプロセスにはこの許可を付けません。
 - Linux 以外では通常会話での OS レベルの分離が働きません。GROWTH と追加関数の実行には Linux が必要です。
 
 ## プロバイダー別の設定

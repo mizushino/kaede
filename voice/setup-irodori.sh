@@ -54,3 +54,9 @@ PY
 if [[ $arch == x64 ]] && ! setup_vulkan; then
   echo "警告　speech.cpp の Vulkan 版を準備できませんでした。CPU 版は利用できます。" >&2
 fi
+
+if [[ $arch == arm64 && -r /proc/device-tree/compatible ]] && grep -aq 'nvidia,tegra234' /proc/device-tree/compatible; then
+  if ! bash ../../voice/setup-jetson.sh; then
+    echo "警告　Jetson Orin 用の CUDA 版を準備できませんでした。CPU 版は利用できます。" >&2
+  fi
+fi

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { providerRunner } from '../security/provider.js';
 import { runtimeConfig } from './config.js';
-import { hasVulkanWorker } from './voice_gpu.js';
+import { voiceGpuBackend } from './voice_gpu.js';
 import { functionsPath, storageRoot } from './workspace_paths.js';
 
 const guardScript = fileURLToPath(new URL('../../scripts/restrict-writes.py', import.meta.url));
@@ -27,7 +27,7 @@ export function launchRestricted(entry: string, args: string[] = []): never {
     guardScript, providerRunner, 'templates/default', path.resolve(process.execPath, '../../lib/node_modules/npm')];
   if (env.AGENT_PROVIDER === 'antigravity') reads.push('.kaede/bin/agy');
   const voice = env.VOICE_ENABLED === '1' && /^runtime\.(ts|js)$/.test(path.basename(entry));
-  const voiceGpu = voice && !env.VOICE_API_BASE_URL && hasVulkanWorker(process.cwd());
+  const voiceGpu = voice && !env.VOICE_API_BASE_URL && !!voiceGpuBackend(process.cwd());
   if (voice) reads.push('voice', '.voice');
   for (const key of ['COPILOT_CLI_PATH', 'CODEX_PATH', 'CLAUDE_COMMAND', 'ANTIGRAVITY_COMMAND', 'ACP_COMMAND']) {
     const binary = env[key];

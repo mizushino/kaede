@@ -67,22 +67,31 @@ for line in sys.stdin:
     assert.equal(fetch.mock.callCount(), 0);
   });
 
-test('a detected Vulkan worker uses the shared model, recognizes progress and returns long stereo chunks',
-  { skip: process.platform !== 'linux' || process.arch !== 'x64' }, async t => {
+for (const [arch, backend, device, node] of [
+  ['x64', 'vulkan', 'Vulkan0', '/dev/dri'],
+  ['arm64', 'cuda', 'CUDA0', '/dev/nvhost-ctrl-gpu'],
+] as const) {
+  test(`a detected ${backend} worker uses the shared model, recognizes progress and returns long stereo chunks`,
+    { skip: process.platform !== 'linux' }, async t => {
+    const originalArch = Object.getOwnPropertyDescriptor(process, 'arch')!;
+    Object.defineProperty(process, 'arch', { value: arch });
+    t.after(() => { Object.defineProperty(process, 'arch', originalArch); });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'irodori-gpu-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    for (const dir of ['voice', 'scripts', '.voice/irodori/vulkan']) {
-      fs.mkdirSync(path.join(root, dir), { recursive: true });
+    const dir = '.voice/irodori/' + backend;
+    for (const folder of ['voice', 'scripts', dir]) {
+      fs.mkdirSync(path.join(root, folder), { recursive: true });
     }
     fs.copyFileSync('scripts/restrict-writes.py', path.join(root, 'scripts/restrict-writes.py'));
     fs.writeFileSync(path.join(root, 'voice/description.txt'), '柔らかい声。');
-    fs.writeFileSync(path.join(root, '.voice/irodori/vulkan/speech'), `#!/usr/bin/python3 -IB
+    const greeting = { ...gpuReady, model: { ...gpuReady.model, device } };
+    fs.writeFileSync(path.join(root, dir, 'speech'), `#!/usr/bin/python3 -IB
 import base64, json, os, sys
 assert sys.argv[1] == 'worker' and os.path.isabs(sys.argv[2])
 assert sys.argv[2].endswith('/irodori/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf')
 assert sys.argv[3:] == ['--codec-decoder', 'w768-48k', '--device', 'gpu']
 assert 'VOICE_API_KEY' not in os.environ and 'DISCORD_BOT_TOKEN' not in os.environ
-print('${JSON.stringify(gpuReady)}', flush=True)
+print('${JSON.stringify(greeting)}', flush=True)
 for line in sys.stdin:
     req = json.loads(line)
     assert req['voice_caption'] == '柔らかい声。' and req['text'] == '[calm] こんにちは。'
@@ -93,7 +102,7 @@ for line in sys.stdin:
     print(json.dumps(dict(type='end', id=key, samples=92160, stop='complete')), flush=True)
 `, { mode: 0o700 });
     const exists = fs.existsSync;
-    t.mock.method(fs, 'existsSync', (file: fs.PathLike) => file === '/dev/dri' || exists(file));
+    t.mock.method(fs, 'existsSync', (file: fs.PathLike) => file === node || exists(file));
     t.mock.method(LocalASR.prototype, 'ready', async () => {});
     const speech = createSpeech({ VOICE_ENABLED: '1' }, root);
     t.after(() => speech.close());
@@ -107,6 +116,7 @@ for line in sys.stdin:
     speech.close();
     assert.equal(speech.localDevice, undefined);
   });
+}
 
 function fixture(t: TestContext, greeting = ready, gpu?: () => ReturnType<typeof launchStandIn>) {
   const launch = t.mock.fn(() => spawn(process.execPath, ['-e', `

@@ -2,25 +2,25 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { logger } from '../../core/logger.js';
-import { hasVulkanWorker } from '../../core/voice_gpu.js';
+import { voiceGpuBackend, type VoiceGpu } from '../../core/voice_gpu.js';
 import { discordPcm, MAX_INPUT, MAX_PCM_BYTES, validText } from './irodori.js';
 import { launchWorker, SpeechWorker, type WorkerPipe } from './worker.js';
 
 const model = 'Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf';
 
-function launchIrodori(root: string, gpu: boolean) {
+function launchIrodori(root: string, gpu?: VoiceGpu) {
   const dir = path.resolve(root, '.voice/irodori');
   // A file path keeps model downloads out of the read-only worker.
   return launchWorker(root, [dir], [
-    path.join(dir, gpu ? 'vulkan/speech' : 'irodori-cpu'), 'worker', path.join(dir, model),
+    path.join(dir, gpu ? gpu + '/speech' : 'irodori-cpu'), 'worker', path.join(dir, model),
     '--codec-decoder', 'w768-48k', ...(gpu ? ['--device', 'gpu'] : []),
-  ], gpu);
+  ], !!gpu);
 }
 
 function gpuLauncher(root: string) {
-  // The device nodes are only a hint. Let Vulkan load and warm up the actual
-  // model before reporting GPU support. Avoid slow CPU emulation on headless hosts.
-  if (hasVulkanWorker(root)) return () => launchIrodori(root, true);
+  // Device nodes are only a hint. Require the worker to warm up the actual model.
+  const backend = voiceGpuBackend(root);
+  if (backend) return () => launchIrodori(root, backend);
 }
 
 // irodori-cpu v0.2.1 and speech.cpp v0.20.3 both speak JSON Lines protocol 4.
@@ -31,7 +31,7 @@ const cpuReady = z.object({
 const gpuReady = cpuReady.extend({
   model: z.object({
     name: z.literal('Irodori-TTS-v5-Small-PDD-4step'), sample_rate: z.literal(48_000),
-    device: z.string().regex(/^Vulkan\d+$/i),
+    device: z.string().regex(/^(?:Vulkan|CUDA)\d+$/i),
   }),
 });
 const reply = z.discriminatedUnion('type', [
@@ -48,7 +48,7 @@ export class IrodoriTTS extends SpeechWorker {
 
   constructor(private readonly root: string, launchCpu?: () => ReturnType<typeof launchWorker>,
     private readonly gpu = launchCpu ? undefined : gpuLauncher(root)) {
-    const cpu = launchCpu ?? (() => launchIrodori(root, false));
+    const cpu = launchCpu ?? (() => launchIrodori(root));
     super(() => !this.fallback && gpu ? gpu() : cpu());
   }
 

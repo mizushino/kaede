@@ -53,17 +53,31 @@ def allow(target, access, *, device=None):
         os.close(fd)
 
 
-def allow_voice_gpu():
-    """Allow Vulkan discovery and compute for the local voice runtime and TTS worker."""
-    import glob
-
-    def optional(target, access, device=None):
+def allow_jetson_cuda(optional):
+    # Tegra assigns device numbers dynamically. Check the opened node against
+    # the root-owned character device and never grant camera, debug or power access.
+    for node in (
+        "/dev/nvmap", "/dev/nvhost-as-gpu", "/dev/nvhost-gpu", "/dev/nvhost-ctrl-gpu", "/dev/nvhost-tsg-gpu",
+        "/dev/nvgpu/igpu0/as", "/dev/nvgpu/igpu0/channel", "/dev/nvgpu/igpu0/ctrl", "/dev/nvgpu/igpu0/tsg",
+    ):
         try:
-            allow(target, access, device=device)
-            return True
+            info = os.lstat(node)
         except OSError:
-            # A missing driver or unplugged device must not prevent CPU startup.
-            return False
+            continue
+        if info.st_uid == 0 and stat.S_ISCHR(info.st_mode):
+            optional(node, READ_FILE | WRITE_FILE, info.st_rdev)
+
+    # JetPack keeps cuBLAS and the CUDA runtime outside /usr/lib. Resolve
+    # /usr/local/cuda but reject aliases outside a versioned toolkit directory.
+    import re
+    for target in ("aarch64-linux", "sbsa-linux"):
+        libs = os.path.realpath(f"/usr/local/cuda/targets/{target}/lib")
+        if re.fullmatch(r"/usr/local/cuda(?:-[0-9]+(?:\.[0-9]+)*)?/targets/(?:aarch64|sbsa)-linux/lib", libs):
+            optional(libs, READ_FILE)
+
+
+def allow_vulkan(optional):
+    import glob
 
     # Enumerating /dev/dri does not grant access to display or control nodes.
     optional("/etc/vulkan/icd.d", READ_FILE | READ_DIR)
@@ -83,7 +97,23 @@ def allow_voice_gpu():
             for field in ("uevent", "vendor", "device", "subsystem_vendor", "subsystem_device", "revision", "class"):
                 optional(gpu + "/" + field, READ_FILE)
 
-    # No /dev enumeration or modesetting access is needed for headless Vulkan.
+
+def allow_voice_gpu():
+    """Allow GPU discovery and compute only for the local runtime and GPU synthesis."""
+    def optional(target, access, device=None):
+        try:
+            allow(target, access, device=device)
+            return True
+        except OSError:
+            # A missing driver or unplugged device must not prevent CPU startup.
+            return False
+
+    if platform.machine() == "aarch64":
+        allow_jetson_cuda(optional)
+    else:
+        allow_vulkan(optional)
+
+    # No /dev enumeration or modesetting access is needed for compute.
     if optional("/dev/nvidiactl", READ_FILE | WRITE_FILE, os.makedev(195, 255)):
         for index in range(254):
             optional(f"/dev/nvidia{index}", READ_FILE | WRITE_FILE, os.makedev(195, index))
@@ -194,7 +224,7 @@ else:
         allow(root, writes | READ_FILE | READ_DIR)
     for device in ["/dev/null", "/dev/tty"]:
         allow(device, WRITE_FILE | READ_FILE)
-    if policy.get("voiceGpu") is True and platform.machine() == "x86_64":
+    if policy.get("voiceGpu") is True:
         allow_voice_gpu()
     for target in policy["read"]:
         allow(target, READ_FILE | (READ_DIR if os.path.isdir(target) else 0))
