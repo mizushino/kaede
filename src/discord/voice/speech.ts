@@ -33,38 +33,44 @@ export interface Speech extends Synthesis {
 // phrase and one successor can be buffered, each capped at 30 seconds by TTS.
 export async function* streamReply(tts: Synthesis, phrases: string[], signal: AbortSignal) {
   if (!phrases.length) return;
-  let tail: Promise<void> | undefined;
-  function prepare(text: string) {
-    return new ReadableStream<Buffer>({
+  function prepare(text: string, previous?: Promise<number>) {
+    let done!: Promise<number>;
+    const audio = new ReadableStream<Buffer>({
       start(controller) {
-        const generate = async () => {
+        const generate = async (offset: number) => {
           signal.throwIfAborted();
-          // Keep tiny network reads from queuing one object per PCM sample.
+          // Tiny reads can finish a frame begun by a previous read or phrase.
+          // Batch them only until the player has one more complete frame.
           const parts: Buffer[] = [];
           let size = 0;
+          function flush() {
+            controller.enqueue(parts.length === 1 ? parts[0] : Buffer.concat(parts, size));
+            offset = (offset + size) % OUTPUT_FRAME;
+            parts.length = size = 0;
+          }
           await tts.stream(text, signal, pcm => {
             signal.throwIfAborted();
             parts.push(pcm);
             size += pcm.length;
-            if (size < OUTPUT_FRAME) return;
-            controller.enqueue(parts.length === 1 ? pcm : Buffer.concat(parts, size));
-            parts.length = size = 0;
+            if (offset + size >= OUTPUT_FRAME) flush();
           });
-          if (size) controller.enqueue(Buffer.concat(parts, size));
+          if (size) flush();
           controller.close();
+          return offset;
         };
-        tail = tail ? tail.then(generate) : generate();
-        return tail;
+        done = previous ? previous.then(generate) : generate(0);
+        return done.then(() => {});
       },
     });
+    return { audio, done };
   }
   let current = prepare(phrases[0]);
   for (let i = 1; i < phrases.length; ++i) {
-    const next = prepare(phrases[i]);
-    yield* current;
+    const next = prepare(phrases[i], current.done);
+    yield* current.audio;
     current = next;
   }
-  yield* current;
+  yield* current.audio;
 }
 
 export function createLocalASR(root = process.cwd()) {

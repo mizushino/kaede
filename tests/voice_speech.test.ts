@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { test, type TestContext } from 'node:test';
-import { LocalASR } from '../src/discord/voice/speech.js';
+import { setImmediate } from 'node:timers/promises';
+import { OUTPUT_FRAME } from '../src/discord/voice/pcm.js';
+import { LocalASR, streamReply, type Synthesis } from '../src/discord/voice/speech.js';
 
 // Test the production pipe and cancellation logic without downloading model weights.
 function fixture(t: TestContext, streaming = true) {
@@ -186,4 +188,36 @@ test('aborted, malformed and crashed worker requests cannot poison the next conv
   await assert.rejects(speech.transcribe(Buffer.from('fail'), signal), /inference failed/);
   await assert.rejects(speech.transcribe(Buffer.from('crash'), signal), /stopped/);
   await speech.ready(signal);
+});
+
+test('streamReply forwards tiny reads completing a frame before the next read or EOF', async () => {
+  // The player already holds most of frame 12, possibly from the previous phrase.
+  const prefix = Buffer.alloc(12 * OUTPUT_FRAME - 8, 1);
+  const a = Buffer.alloc(4, 2), b = Buffer.alloc(4, 3), tail = Buffer.alloc(16, 4);
+  for (const phrases of [['single'], ['first', 'second']]) {
+    const finish = Promise.withResolvers<void>();
+    const tts: Synthesis = {
+      async synthesize() { throw new Error('Expected streaming synthesis'); },
+      async stream(text, _signal, emit) {
+        if (text !== 'second') emit(prefix);
+        if (text === 'first') return;
+        emit(a);
+        emit(b);
+        await finish.promise;
+        emit(tail);
+      },
+    };
+    const received: Buffer[] = [];
+    const reading = (async () => {
+      for await (const chunk of streamReply(tts, phrases, new AbortController().signal)) received.push(chunk);
+    })();
+    try {
+      await setImmediate();
+      assert.equal(Buffer.concat(received).length, 12 * OUTPUT_FRAME, phrases.join(' '));
+    } finally {
+      finish.resolve();
+      await reading;
+    }
+    assert.deepEqual(Buffer.concat(received), Buffer.concat([prefix, a, b, tail]));
+  }
 });
