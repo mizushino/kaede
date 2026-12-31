@@ -197,8 +197,11 @@ test('voice waits for the connection and enrolls whoever is present when it beco
 
 test('voice join discloses recognition privately and needs no permission to post in the call chat', async t => {
   const f = fixture(t);
+  f.ctx.learning = true;
   f.send.mock.mockImplementation(async () => { throw new Error('Missing permissions'); });
   const content = await f.command('join');
+  assert.match(content, /^🎙️ \*\*通話に参加しました\*\*\n/);
+  assert.equal(content.split('\n').length, 4);
   assert.match(content, /AI/);
   assert.match(content, /文字/);
   assert.match(content, /管理者.*\/voice leave.*Bot.*退出/);
@@ -209,6 +212,17 @@ test('voice join discloses recognition privately and needs no permission to post
   f.talk('こんにちは', '2');
   await setImmediate();
   assert.deepEqual(f.played, ['返事こんにちは。']);
+  assert.equal(f.send.mock.callCount(), 0);
+});
+
+test('join only mentions enabled services and shows a muted mic separately', async t => {
+  const f = fixture(t);
+  f.ctx.learning = false;
+  f.move('1', f.channel, { mute: true });
+  const message = await f.command('join');
+  assert.doesNotMatch(message, /GROWTH|外部の音声合成 API/);
+  assert.match(message, /\nマイクがミュートされています。$/);
+  assert.match(await f.command('join', '2'), /通話に参加中です/);
   assert.equal(f.send.mock.callCount(), 0);
 });
 
@@ -232,6 +246,8 @@ test('a late human joins after notice, while bots, other channels and mute updat
   assert.equal(f.send.mock.callCount(), 1);
   const { content, allowedMentions } = f.send.mock.calls[0].arguments[0];
   assert.deepEqual(allowedMentions, { parse: [] });
+  assert.match(content, /途中参加者.*全員が対象/);
+  assert.match(content, /GROWTH.*学習用 AI/);
   assert.match(content, /管理者.*\/voice leave.*Bot.*退出/);
   assert.equal(f.hooks.allowed('4'), false);
   f.talk('案内前', '4');
@@ -318,7 +334,7 @@ test('a legacy opt-out survives mute changes, re-entry and a restart until that 
   f.talk('認識オフ', '2');
   await setImmediate();
   assert.equal(f.conversation.mock.callCount(), 0);
-  await f.command('join', '2');
+  assert.match(await f.command('join', '2'), /音声認識を再開しました/);
   assert.equal(f.hooks.allowed('2'), true);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
   f.talk('再開', '2');

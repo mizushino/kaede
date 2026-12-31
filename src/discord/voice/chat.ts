@@ -133,8 +133,8 @@ export class VoiceChat {
 
   private readonly removed = (guild: Guild) => this.leave(guild.id);
 
-  private notice(sharingNotice = '') {
-    return [listening, sharingNotice || '設定により他のチャンネルやサーバーでも履歴が共有されます。共有範囲は /scope で確認できます。',
+  private arrivalNotice() {
+    return [listening, '設定により他のチャンネルやサーバーでも履歴が共有されます。共有範囲は /scope で確認できます。',
       this.speech.remoteVoice && '返答の読み上げには外部の音声合成 API を使用します。'].filter(Boolean).join('\n');
   }
 
@@ -153,7 +153,7 @@ export class VoiceChat {
     if (room.announcing) return;
     room.announcing = true;
     try {
-      await room.channel.send({ content: this.notice(), allowedMentions: { parse: [] } });
+      await room.channel.send({ content: this.arrivalNotice(), allowedMentions: { parse: [] } });
       if (!room.connected) return;
       this.addPresent(room);
       room.idle.refresh();
@@ -240,11 +240,16 @@ export class VoiceChat {
     }
   }
 
-  async join(channel: VoiceChannel, userId: string, sharingNotice = '') {
+  async join(channel: VoiceChannel, userId: string, sharingNotice = '履歴の共有範囲は `/scope` で確認できます。', learning = false) {
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
     const guildId = channel.guild.id;
-    const notice = this.notice(sharingNotice);
+    const notice = (title: string) => [
+      `🎙️ **${title}**`,
+      '参加者の声を文字にして AI に送ります。返事は音声のみ' + (this.speech.remoteVoice ? '（外部の音声合成 API）。' : 'です。'),
+      '-# ' + sharingNotice + (learning ? 'GROWTH は会話を保存して学習に使います。' : ''),
+      '-# ミュートで送信停止。管理者は `/voice leave` で Bot を退出させられます。',
+    ].join('\n');
     const settingsError = '音声認識の停止設定を確認・更新できません。管理者は voice-opt-outs.json と保存先の権限を確認してください。';
     const existing = this.rooms.get(guildId);
     const speaker = newSpeaker();
@@ -257,7 +262,7 @@ export class VoiceChat {
       existing.transport!.resumeListening();
       existing.idle.refresh();
       if (added) void this.prepareSession(channel, userId, speaker.controller.signal);
-      return notice;
+      return notice(added ? '音声認識を再開しました' : '通話に参加中です');
     }
     if (!channel.joinable || !channel.speakable) return 'チャンネルの空きと、Bot の閲覧・接続・発言権限を確認してください。';
     // A corrupt preference file must not silently opt everyone back in.
@@ -322,7 +327,7 @@ export class VoiceChat {
     void this.prepareSession(channel, userId, signal);
     const muted = channel.guild.voiceStates.cache.get(userId)?.mute;
     if (muted) logger.log('[Voice] 参加者のマイクがミュートされています。');
-    return notice + (room.problem ?? '') + (muted ? ' マイクのミュートを解除してください。' : '');
+    return [notice('通話に参加しました'), room.problem, muted && 'マイクがミュートされています。'].filter(Boolean).join('\n');
   }
 
   status(channel: VoiceChannel, userId: string) {

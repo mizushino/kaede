@@ -30,9 +30,9 @@ export function choices(ctx: Commands, i: AutocompleteInteraction) {
 }
 
 function sharingNotice(scope: ReturnType<Commands['sessionScope']>) {
-  if (scope === 'global') return 'この通話の内容は、同じ Bot で global を使う別のサーバーの返信や通話にも使われます。';
-  if (scope === 'server') return 'この通話の内容は、このサーバーのほかのチャンネルでの返信にも使われます。';
-  return 'この通話の履歴は、ボイスチャンネル内のチャットと共有します。';
+  if (scope === 'global') return '履歴は同じ Bot で global を使う別のサーバーとも共有します。';
+  if (scope === 'server') return '履歴はこのサーバーのほかのチャンネルとも共有します。';
+  return '履歴はボイスチャンネル内のチャットと共有します。';
 }
 
 function historyPage(entries: ReturnType<NonNullable<Commands['voiceHistory']>>, page: number) {
@@ -99,7 +99,8 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     await reply('先に通常のボイスチャンネルに参加してください。');
   } else {
     const [, result] = await Promise.all([
-      i.deferReply({ flags: MessageFlags.Ephemeral }), voice.join(channel, id, sharingNotice(ctx.sessionScope(i))),
+      i.deferReply({ flags: MessageFlags.Ephemeral }),
+      voice.join(channel, id, sharingNotice(ctx.sessionScope(i)), ctx.learning),
     ]);
     await i.editReply(result);
   }
