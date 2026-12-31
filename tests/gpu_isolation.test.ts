@@ -82,3 +82,16 @@ for path in ("/sys/class/drm", "/etc/vulkan/icd.d"):
     ], { env: {}, timeout: 5000 });
   }
 });
+
+test('voice setup stops before creating a venv or downloading models when the isolation check fails', { skip }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-check-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'voice'));
+  fs.mkdirSync(path.join(root, 'scripts'));
+  fs.copyFileSync('voice/setup.sh', path.join(root, 'voice/setup.sh'));
+  fs.writeFileSync(path.join(root, 'scripts/restrict-writes.py'), 'raise SystemExit(1)\n');
+  for (const args of [[], ['--asr-only']]) {
+    await assert.rejects(promisify(execFile)('bash', ['voice/setup.sh', ...args], { cwd: root }), /Landlock ABI 3/);
+  }
+  assert.equal(fs.existsSync(path.join(root, '.voice')), false);
+});
