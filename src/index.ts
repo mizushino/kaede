@@ -24,6 +24,16 @@ if (pm2 && !worker) {
   process.exitCode = await supervise(fileURLToPath(import.meta.url));
 } else {
   await import('./load-env.js');
+  // The runtime and both TTS workers can only read the shared model directory.
+  if (process.env.VOICE_ENABLED === '1' && !process.env.VOICE_API_BASE_URL) {
+    const { prepareVoiceReferences } = await import('./discord/voice/references.js');
+    const references = await prepareVoiceReferences();
+    const voices = Object.keys(references);
+    if (voices.length) {
+      process.env.KAEDE_VOICE_REFERENCES = JSON.stringify(references);
+      console.log(`[Voice] ローカルの参照音声を ${voices.length} 件登録しました。`);
+    }
+  }
   if (process.platform === 'linux' || growthEnabled()) {
     const entry = import.meta.url.endsWith('.ts') ? './runtime.ts' : './runtime.js';
     launchRestricted(fileURLToPath(new URL(entry, import.meta.url)));

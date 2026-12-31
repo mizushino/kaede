@@ -7,12 +7,12 @@ import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
   ApplicationCommandOptionType, ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits,
-  type ChatInputCommandInteraction, type Client, VoiceChannel,
+  type AutocompleteInteraction, type ChatInputCommandInteraction, type Client, VoiceChannel,
 } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
 import { logger } from '../src/core/logger.js';
 import { observeReplies, sendDiscordMessage } from '../src/discord/delivery.js';
-import { definitions, dispatch } from '../src/discord/commands/index.js';
+import { complete, definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
 import { VoiceChat } from '../src/discord/voice/chat.js';
 import { irodoriTranscript } from '../src/discord/voice/irodori.js';
@@ -83,12 +83,22 @@ function fixture(t: TestContext, warmup?: Warmup) {
     voice = createVoice();
     ctx.voice = voice;
   }
+  const memberPermissions = (id: string) => ({ has: (permission: bigint) => id === '1' && permission === PermissionFlagsBits.ManageGuild });
+  async function choices(query = '', id = '3') {
+    let result: { name: string; value: string }[] = [];
+    await complete(ctx, {
+      commandName: 'voice', guild, user: { id }, memberPermissions: memberPermissions(id),
+      options: { getSubcommand: () => 'set', getFocused: () => query },
+      respond: async (options: typeof result) => { result = options; },
+    } as unknown as AutocompleteInteraction);
+    return result.map(choice => choice.value);
+  }
   async function command(sub: string, id = '1', server = guild, origin?: VoiceChannel, value?: number | string) {
     let output = '';
     const check = ({ flags }: { flags: number }) => assert.equal(flags, MessageFlags.Ephemeral);
     await dispatch(ctx, {
       commandName: 'voice', guild: server, user: { id },
-      memberPermissions: { has: (permission: bigint) => id === '1' && permission === PermissionFlagsBits.ManageGuild },
+      memberPermissions: memberPermissions(id),
       channel: origin, options: {
         getSubcommand: () => sub,
         getInteger: (name: string) => name === (sub === 'volume' ? 'percent' : 'page') ? value ?? null : null,
@@ -97,7 +107,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
       deferReply: async (options: any) => check(options),
       reply: async (options: any) => {
         check(options);
-        if (sub === 'history') assert.deepEqual(options.allowedMentions, { parse: [] });
+        if (ctx.voice) assert.deepEqual(options.allowedMentions, { parse: [] });
         output = options.content;
       },
       editReply: async (text: string) => { output = text; },
@@ -107,7 +117,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const setVoice = (value: string, id = '3', server = guild) => command('set', id, server, undefined, value);
   const setVolume = (value: number, id = '3', server = guild) => command('volume', id, server, undefined, value);
   const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text));
-  return { ctx, client, guild, channel, send, move, restart, command, setVoice, setVolume, workspace, speech, connect, transport,
+  return { ctx, client, guild, channel, send, move, restart, command, choices, setVoice, setVolume, workspace, speech, connect, transport,
     get voice() { return voice; }, get hooks() { return hooks; }, conversation, played, talk };
 }
 
@@ -125,12 +135,15 @@ test('voice is optional, guild-only, checks permissions and listens to the human
   assert.deepEqual(item.options?.map(s => s.name), ['join', 'leave', 'status', 'set', 'volume', 'history']);
   const set = item.options?.find(s => s.name === 'set');
   assert.equal(set?.type, ApplicationCommandOptionType.Subcommand);
+  assert.doesNotMatch(set.description, /外部音声合成 API 専用/);
   const option = set.options?.[0];
   assert.equal(option?.type, ApplicationCommandOptionType.String);
   assert.equal(option.name, 'voice');
   assert.equal(option.required, true);
-  assert.deepEqual(option.choices?.map(choice => choice.value).sort(), ['custom', 'voice1', 'voice2', 'voice3']);
-  assert.match(await f.setVoice('voice1'), /ローカル.*外部/);
+  assert.equal(option.autocomplete, true);
+  assert.equal(option.max_length, 100);
+  assert.deepEqual(await f.choices(), ['custom']);
+  assert.match(await f.setVoice('voice1'), /未登録.*\.voice\/references\/.*再起動/);
   assert.match(await f.command('join', '8'), /先に/);
   assert.match(await f.command('join', '99'), /先に/);
   assert.match(await f.voice.join({ ...f.channel, speakable: false } as VoiceChannel, '1'), /権限/);
@@ -439,7 +452,7 @@ test('local Irodori sends tagged speech without remote notices or changes to sto
   assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 \/ GPU）/);
   Object.assign(f.speech, { localDevice: 'CPU' });
   assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 \/ CPU）/);
-  assert.match(await f.setVoice('voice1'), /ローカル.*外部/);
+  assert.match(await f.setVoice('voice1'), /ローカル.*未登録/);
   assert.deepEqual(JSON.parse(fs.readFileSync(voices, 'utf8')), { '123': 'voice2' });
   f.move('4');
   await setImmediate();
@@ -453,6 +466,92 @@ test('local Irodori sends tagged speech without remote notices or changes to sto
   await setImmediate();
   assert.deepEqual(synthesis.mock.calls.map(call => call.arguments[0]), [line, '[calm] 返事次。']);
   assert.deepEqual(f.played, ['おかえり。', '返事次。']);
+});
+
+test('local references are selected per guild, separately from API presets, and reset to custom', async t => {
+  const f = fixture(t);
+  const remote = path.join(f.workspace, 'voices.json');
+  const local = path.join(f.workspace, 'local-voices.json');
+  fs.writeFileSync(remote, '{"123":"voice2"}');
+  const other = { id: '789', voiceStates: { cache: new Map() } };
+  const spoken: string[] = [];
+  Object.assign(f.speech, { localVoices: ['あおい', 'voice2'], localDevice: 'CPU' });
+  f.speech.forVoice = voice => ({
+    synthesize: f.speech.synthesize,
+    async stream(text, signal, emit) {
+      spoken.push(voice);
+      await f.speech.stream(text, signal, emit);
+    },
+  });
+  f.restart();
+  const status = await f.command('status', '3');
+  assert.match(status, /ローカル合成.*CPU.*custom.*100%/);
+  assert.match(status, /登録済みの参照音声.*あおい.*voice2/);
+  assert.doesNotMatch(status, /\.voice\/|voice3/);
+  assert.deepEqual(await f.choices(), ['custom', 'あおい', 'voice2']);
+  assert.deepEqual(await f.choices('', '1'), []);
+  assert.doesNotMatch(await f.command('status', '1'), /あおい|voice2/);
+  assert.match(await f.setVoice('あおい', '2'), /権限/);
+  assert.equal(fs.existsSync(local), false);
+  assert.match(await f.setVoice('あおい'), /設定しました/);
+  for (const name of ['voice3', 'あおい.wav', 'VOICE2', '../voice2', 'voice2\n']) {
+    assert.match(await f.setVoice(name), /未登録/);
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(local, 'utf8')), { '123': 'あおい' });
+  f.restart();
+  assert.match(await f.command('status'), /CPU.*あおい.*100%/);
+  assert.match(await f.command('status', '1', other), /CPU.*custom.*100%/);
+  assert.doesNotMatch(await f.command('join'), /外部の音声合成 API/);
+  for (const voice of ['あおい', 'voice2', 'custom']) {
+    if (voice !== 'あおい') assert.match(await f.setVoice(voice), /設定しました/);
+    f.talk(voice);
+    await setImmediate();
+  }
+  assert.deepEqual(spoken, ['あおい', 'voice2', 'custom']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(local, 'utf8')), {});
+  assert.deepEqual(JSON.parse(fs.readFileSync(remote, 'utf8')), { '123': 'voice2' });
+});
+
+test('local voice search filters before limiting results and never formats names as mentions', async t => {
+  const f = fixture(t);
+  const special = 'テスト`**@everyone**';
+  const names = [special, ...Array.from({ length: 30 }, (_, i) => 'あ'.repeat(80) + i), 'すずか 春'];
+  Object.assign(f.speech, { localVoices: names, forVoice: () => f.speech });
+  assert.equal((await f.choices()).length, 25);
+  assert.deepEqual(await f.choices('ずか'.normalize('NFD')), ['すずか 春']);
+  assert.match(await f.setVoice('すずか 春'.normalize('NFD')), /すずか 春/);
+  assert.equal(f.voice.currentVoice(f.guild.id), 'すずか 春');
+  assert.doesNotMatch(await f.setVoice(special), /@everyone|テスト`/);
+  const summary = await f.command('status', '3');
+  assert.match(summary, /テスト｀\*\*＠everyone/);
+  assert.doesNotMatch(summary, /@everyone|テスト`/);
+  assert.match(summary, /ほか \d+ 件.*\/voice set/);
+  assert.ok(summary.length <= 2000);
+  delete process.env.BOT_ADMIN_IDS;
+  assert.deepEqual(await f.choices('春', '1'), ['すずか 春']);
+  assert.deepEqual(await f.choices('春', '2'), []);
+});
+
+test('a removed reference falls back to custom until the voice returns or the admin resets it', async t => {
+  const f = fixture(t);
+  const file = path.join(f.workspace, 'local-voices.json');
+  fs.writeFileSync(file, '{"123":"voice1"}');
+  Object.assign(f.speech, { localVoices: ['voice2'] });
+  f.speech.forVoice = voice => {
+    if (voice !== 'custom') throw new Error('missing reference');
+    return f.speech;
+  };
+  f.restart();
+  assert.match(await f.command('status'), /custom.*100%/);
+  await f.command('join');
+  f.talk('テスト');
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事テスト。']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { '123': 'voice1' });
+  Object.assign(f.speech, { localVoices: undefined, forVoice: undefined });
+  f.restart();
+  assert.match(await f.setVoice('custom'), /設定しました/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
 });
 
 test('remote synthesis is disclosed in private join responses and in notices for later arrivals', async t => {
@@ -587,6 +686,7 @@ function useRemoteSpeech(t: TestContext, f: ReturnType<typeof fixture>, root?: s
   t.mock.method(LocalASR.prototype, 'ready', async () => {});
   const remote = createSpeech({ VOICE_API_BASE_URL: 'https://voice.invalid/v1', VOICE_API_VOICE: 'voice3' }, root);
   Object.assign(f.speech, remote, { transcribe: f.speech.transcribe });
+  f.restart();
   f.conversation.mock.mockImplementation(async message => { await message.voice.speak(message.content); });
   return bodies;
 }
@@ -637,6 +737,8 @@ test('voice sends a single request for 100 code points including delivery and sc
 test('voice set is admin-only, works outside calls and persists per guild without changing the bot default', async t => {
   const f = fixture(t);
   useRemoteSpeech(t, f);
+  assert.deepEqual(await f.choices(), ['custom', 'voice1', 'voice2', 'voice3']);
+  assert.match(await f.setVoice('あおい'), /候補/);
   f.guild.voiceStates.cache.delete('3');
   const other = { id: '789', voiceStates: { cache: new Map() } };
   assert.match(await f.command('status', '3'), /voice3/);

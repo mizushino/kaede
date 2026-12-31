@@ -4,6 +4,7 @@ import { ReadableStream } from 'node:stream/web';
 import { apiVoice, voiceApiBaseUrl, type ApiVoice } from '../../core/config.js';
 import { IrodoriTTS } from './irodori_tts.js';
 import { OUTPUT_FRAME } from './pcm.js';
+import type { VoiceReferences } from './references.js';
 import { launchWorker, SpeechWorker } from './worker.js';
 import { RemoteTTS } from './remote_tts.js';
 
@@ -21,8 +22,9 @@ export interface Synthesis {
 
 export interface Speech extends Synthesis {
   readonly remoteVoice?: ApiVoice;
+  readonly localVoices?: readonly string[];
   readonly localDevice?: 'CPU' | 'GPU';
-  forVoice?(voice: ApiVoice): Synthesis;
+  forVoice?(voice: string): Synthesis;
   ready(signal: AbortSignal): Promise<void>;
   startRecognition?(signal: AbortSignal): Recognition | undefined;
   transcribe(pcm: Buffer, signal: AbortSignal): Promise<string>;
@@ -98,13 +100,18 @@ export function createLocalASR(root = process.cwd()) {
 
 // User audio always goes to the local recognition worker. Only the generated
 // reply and voice settings go to the synthesis worker or configured API.
-export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = process.cwd()): Speech {
+export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = process.cwd(), references?: VoiceReferences): Speech {
   const asr = createLocalASR(root);
+  // Only the launcher populates this variable, after discarding inherited settings.
+  const local: VoiceReferences = env.VOICE_API_BASE_URL ? {} :
+    references ?? JSON.parse(env.KAEDE_VOICE_REFERENCES ?? '{}');
+  const localVoices = Object.keys(local);
   const tts = env.VOICE_API_BASE_URL
     ? remoteSynthesis(voiceApiBaseUrl(env.VOICE_API_BASE_URL), env, root)
-    : new IrodoriTTS(root);
+    : new IrodoriTTS(root, local);
   return {
-    ...('remoteVoice' in tts && { remoteVoice: tts.remoteVoice, forVoice: tts.forVoice }),
+    ...('remoteVoice' in tts ? { remoteVoice: tts.remoteVoice, forVoice: tts.forVoice } :
+      localVoices.length ? { localVoices, forVoice: (voice: string) => tts.forVoice(voice) } : {}),
     get localDevice() { return tts instanceof IrodoriTTS ? tts.device : undefined; },
     async ready(signal) {
       await Promise.all([asr.ready(signal), tts.ready(signal)]);
@@ -129,7 +136,8 @@ function remoteSynthesis(base: string, env: NodeJS.ProcessEnv, root: string) {
   const remoteVoice = apiVoice.parse(env.VOICE_API_VOICE ?? 'custom');
   const tts = new RemoteTTS(base, env.VOICE_API_KEY, preset(remoteVoice));
   const clients = new Map<ApiVoice, Synthesis>([[remoteVoice, tts]]);
-  function forVoice(voice: ApiVoice) {
+  function forVoice(name: string) {
+    const voice = apiVoice.parse(name);
     let client = clients.get(voice);
     if (!client) {
       client = tts.forVoice(preset(voice));

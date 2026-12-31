@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { IRODORI_MODEL } from '../src/discord/voice/references.js';
 
 test('start selects the requested bot, preserving AGENT and PM2 worker selection as fallbacks', {
   skip: process.platform !== 'linux',
@@ -47,4 +48,45 @@ test('start selects the requested bot, preserving AGENT and PM2 worker selection
   assert.equal(start(['--kaede-worker'], { AGENT: 'other' }, 1), help);
   assert.equal(start(['../bad'], { AGENT: 'other' }, 1), help);
   assert.equal(start(['kaede-voice', 'other'], {}, 1), help);
+});
+
+test('only local voice startup registers recordings before entering the read-only runtime', {
+  skip: process.platform !== 'linux',
+}, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-start-voice-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const state = path.join(root, '.kaede', 'kaede-voice');
+  const model = path.join(root, '.voice/irodori');
+  const input = path.join(root, '.voice/references');
+  for (const dir of [state, model, input]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(state, '.env'), 'DISCORD_BOT_TOKEN=test-only');
+  fs.writeFileSync(path.join(input, '春の声.wav'), 'test');
+  fs.writeFileSync(path.join(model, IRODORI_MODEL), 'model');
+  fs.writeFileSync(path.join(model, 'irodori-cpu'), `#!/bin/sh
+    [ "$1" = voice ] && [ -z "$DISCORD_BOT_TOKEN" ] || exit 1
+    printf GGUFtest > "$5"
+  `, { mode: 0o700 });
+  const preload = 'data:text/javascript,' + encodeURIComponent(`
+    import fs from 'node:fs';
+    process.execve = (file, args, env) => {
+      const refs = JSON.parse(env.KAEDE_VOICE_REFERENCES || '{}');
+      for (const [name, path] of Object.entries(refs)) console.log(name, fs.readFileSync(path, 'utf8'));
+      process.exit(0);
+    };
+  `);
+  function start(policy: object) {
+    fs.writeFileSync(path.join(state, 'policy.json'), JSON.stringify(policy));
+    const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'),
+      '--import', preload, path.resolve('src/index.ts'), 'kaede-voice'], {
+      cwd: root, env: { PATH: process.env.PATH, HOME: root, KAEDE_VOICE_REFERENCES: 'untrusted' },
+      encoding: 'utf8', timeout: 15000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  }
+  assert.equal(start({}), '');
+  assert.equal(start({ VOICE_ENABLED: '1', VOICE_API_BASE_URL: 'https://voice.invalid/v1' }), '');
+  assert.ok(!fs.existsSync(path.join(model, 'references')));
+  assert.match(start({ VOICE_ENABLED: '1' }), /春の声 GGUFtest/);
 });

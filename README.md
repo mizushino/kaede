@@ -124,13 +124,13 @@ Discord で `/` を入力し、Kaede のコマンドを選びます。表の `<�
 | `/voice join` | 今いる通話にボットを呼び、参加者の音声認識を開始。自分の音声認識がオフなら再開します。入室時の自動読み上げはありません |
 | `/voice leave` | このサーバーの通話からボットを退出させる。`BOT_ADMIN_IDS` の管理者専用。未設定ならサーバー管理権限が必要 |
 | `/voice status` | 現在の声と音量を本人だけに表示。ローカル合成の起動後は GPU・CPU のどちらを使用中か、通話中は自分の受信・音声認識・AI の応答・合成・再生の進み具合とエラーも表示 |
-| `/voice set <voice>` | このサーバーで使う声を `voice1`、`voice2`、`voice3`、`custom` から選択。外部音声合成 API 専用。権限は `/voice leave` と同じ |
+| `/voice set <voice>` | このサーバーで使う声を検索して選択。ローカル合成では[参照音声のファイル名](#ローカル合成に参照音声を追加する)、外部 API では `voice1`〜`voice3` を使用。`custom` は両方で利用可能。権限は `/voice leave` と同じ |
 | `/voice volume <percent>` | このサーバーの読み上げ音量を 1〜100% の整数で設定。ローカル合成・外部 API の両方に対応。権限は `/voice leave` と同じ |
 | `/voice history [page]` | GROWTH に保存された自分の発話・返事と振り返り状況を、新しい順に本人だけに表示。退出後も通話先のチャットから確認可能 |
 
 声と音量は通話に入る前でも変更・確認できます。設定はサーバーごとに保存され、再起動後も有効です。
 
-- `/voice set voice:voice3` を実行すると、次の返事から `voice3` で話します。読み上げ中の返事の声は変わりません。ボットの既定の声を選ぶと `CONFIG_DIR/voices.json` の上書きを解除できます。
+- 声の変更は次の返事から反映します。読み上げ中の返事の声は変わりません。サーバーごとの選択はローカル合成では `CONFIG_DIR/local-voices.json`、外部 API では `CONFIG_DIR/voices.json` に分けて保存します。ボットの既定の声を選ぶと上書きを解除できます。
 - `/voice volume percent:70` でボットの読み上げ音量を 70% に下げます。再生中でも変更でき、参加者全員に反映されます。`/voice volume percent:100` で元の音量に戻り、`CONFIG_DIR/volumes.json` の上書きを解除できます。自分にだけ大きく聞こえるときは、Discord でボットの個別音量を下げてください。
 
 1 サーバーにつき同時に 1 チャンネルで使えます。移動・退出するとその人の受信は止まり、音声認識の対象者がいなくなるか 10 分間発話がないとボットも退出します。同時に受信できるのは最大 8 人分です。
@@ -178,6 +178,29 @@ AI は発話の内容に応じて、読み上げの割り込み、順番待ち�
 
 URL は `.kaede/wakaba/policy.json` の `VOICE_API_BASE_URL`、キーは `.kaede/wakaba/.env` の `VOICE_API_KEY` に保存されます。管理用バックアップにもキーが含まれます。接続先を変更すると以前のキーは削除されます。API 接続に失敗したときの自動切り替えはありません。
 
+#### ローカル合成に参照音声を追加する
+
+**`.voice/references/` 直下に録音を置くと、拡張子を除いたファイル名が声の名前になります。** たとえば `あおい.m4a` は `あおい`、`楓 01.ogg` は `楓 01`、`sora.v2.mp3` は `sora.v2` です。自分の声など、利用許可のある録音を使ってください。1 人の声がはっきり聞こえる短い録音がおすすめです。
+
+```bash
+mkdir -p .voice/references
+cp "$HOME/あおい.m4a" .voice/references/
+npm run doctor -- kaede-voice
+npm run voice:check -- kaede-voice --voice "あおい"
+```
+
+`kaede-voice` は作成済みのローカル合成ボット名に置き換えてください。`doctor` で登録名を確認し、`voice:check` で指定した声の合成・Opus 変換・音声認識を試せます。ボット名を省く場合は `npm run voice:check -- --voice "あおい"` です。
+
+ボットを起動または再起動したら、Discord で管理者が `/voice set voice:あおい` を実行します。名前の一部を入力すると最大 25 件の候補が表示されます。`/voice status` では誰でも現在の声を確認でき、管理者には登録済みの名前も表示されます。
+
+既定の声に戻すには `/voice set voice:custom` を使います。選択した録音が見つからない間も `custom` を使い、同名の録音を再登録するとその声に戻ります。
+
+- WAV、MP3、OGG、M4A、Opus、FLAC、AAC に対応します。1 ファイルあたり 120 秒以内、64 MiB 以下です。WAV は整数 PCM 16・24・32 bit または 32 bit 浮動小数点を使います。
+- WAV 以外の変換には FFmpeg を使います。`npm run voice:setup` はシステムに FFmpeg がない場合、音声処理用の仮想環境に用意します。旧版をセットアップ済みで FFmpeg がない場合は、このコマンドを再実行してください。
+- 名前は 1〜100 文字です。英字の大文字・小文字を区別します。`custom` は [声の説明文](voice/description.txt) 用の予約名です。名前が重複するファイルや変換できない録音は警告を表示して登録を見送ります。
+- ボットの起動時と診断時に自動変換します。録音を追加・変更・削除したら、その変更を反映するボットを再起動してください。変換済みの声は GPU と CPU のどちらでも利用できます。
+- **録音と変換結果は同じ Kaede ディレクトリのローカル合成ボットで共有します。** 元の録音を削除しても、変換結果は `.voice/irodori/references/` に残ります。変換結果も消すには、共有しているボットをすべて停止してからこのキャッシュを削除してください。次回起動時に残っている録音から再生成します。
+
 **モデルの取得中に `curl: (6) Could not resolve host` が出る場合**
 
 WSL2 などで IPv4 と IPv6 を同時に問い合わせると、Hugging Face の転送先（例 `us.aws.cdn.hf.co`）を名前解決できないことがあります。セットアップは自動で IPv4 に切り替えて再試行します。取得と SHA-256 の検証に成功すると、同じ実行中は音声合成モデルを含め、同じ配布元のファイルを最初から IPv4 で取得します。OS の DNS 設定や `/etc/hosts` の変更は不要です。
@@ -204,7 +227,7 @@ VOICE_SETUP_DOH_URL=https://1.1.1.1/dns-query npm run voice:setup
 
 - [Haas-ja-v1.5 の公式 ONNX INT8 版](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) で日本語を認識します。ローカル合成では GPU 版の [speech.cpp v0.20.3](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.20.3) と CPU 版の [irodori-cpu v0.2.1](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1) が、同じ [Irodori-TTS v5-Small の 4 ステップ蒸留版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) の [GGUF ファイル（Q8_0）](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF) を使います。合成と認識は別プロセスで動き、読み上げを中断しても聞き取りは続きます。
 - 合成言語は日本語です。ローカル合成と外部 API の `custom` は [voice/description.txt](voice/description.txt) の声の説明文をボット間で共有します。外部合成では返答本文を `POST /v1/audio/speech` に送ります。`custom` では `irodori-tts` に `voice: "none"` と `voice_caption`、`irodori-tts-v5-small` に `voice: "custom"` と `instruction` を送ります。登録音声では説明文を送信しません。
-- ボットは音声ファイルを保存しません。利用者の音声は合成 API には送りません。発話の文字起こしは Discord に自動投稿せず、通常のチャットと同じ AI・履歴・学習処理に渡します。GROWTH が有効なら発話と返信も学習対象です。プロバイダー側の保存や利用料金は契約に従います。
+- ボットは通話参加者の音声をファイルに保存しません。通話音声やローカルの参照音声を合成 API に送ることもありません。発話の文字起こしは Discord に自動投稿せず、通常のチャットと同じ AI・履歴・学習処理に渡します。GROWTH が有効なら発話と返信も学習対象です。プロバイダー側の保存や利用料金は契約に従います。
 - GROWTH は認識した発話と再生に成功した返事を、発話者ごとの学習記録に保存します。途中の返事や、聞き返しに対する本人の回答も会話順に残します。操作の承認や、URL・トークンなどを検出した内容は対象外です。AI による振り返りを有効にすると、保存内容が設定先の AI に送られます。
 - 旧版で自分の音声認識を停止した人は、本人がそのサーバーで `/voice join` を実行するまで対象外です。以前の設定ファイル `CONFIG_DIR/voice-opt-outs.json` を読み込めないときは通話の開始を見送ります。現在の `/voice leave` では個人の停止設定を作成しません。
 - `/voice history` は実行したボイスチャンネルの履歴を表示します。通常のテキストチャンネルで実行すると、今いる通話の履歴を表示します。「振り返り済み」には、確認した結果、新しい手順を採用しなかった会話も含みます。通話先のチャットで `/growth forget` を実行すると、そのチャンネルの自分の音声履歴とテキストを含む学習データが削除されます。

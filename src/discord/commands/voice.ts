@@ -1,5 +1,5 @@
-import { ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
-import { apiVoice } from '../../core/config.js';
+import { ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
+  type AutocompleteInteraction, type ChatInputCommandInteraction } from 'discord.js';
 import { canManageChannel } from '../../security/admin.js';
 import type { Commands } from './types.js';
 
@@ -10,9 +10,9 @@ export const command = new SlashCommandBuilder()
   .addSubcommand(sub => sub.setName('join').setDescription('通話にBotを呼び、参加者の音声認識とAIへの送信を開始。自分の音声認識がオフなら再開'))
   .addSubcommand(sub => sub.setName('leave').setDescription('管理者がこのサーバーの通話からBotを退出させる'))
   .addSubcommand(sub => sub.setName('status').setDescription('読み上げの声・音量と通話での音声認識・応答の状態を確認'))
-  .addSubcommand(sub => sub.setName('set').setDescription('管理者がこのサーバーの読み上げの声を変更（外部音声合成 API 専用）')
-    .addStringOption(o => o.setName('voice').setDescription('登録音声または custom（声の説明文）').setRequired(true)
-      .addChoices(...apiVoice.options.map(value => ({ name: value, value })))))
+  .addSubcommand(sub => sub.setName('set').setDescription('管理者がこのサーバーの読み上げの声を変更')
+    .addStringOption(o => o.setName('voice').setDescription('登録した声の名前（拡張子なし）または custom（声の説明文）')
+      .setRequired(true).setAutocomplete(true).setMaxLength(100)))
   .addSubcommand(sub => sub.setName('volume').setDescription('管理者がこのサーバーの読み上げ音量を変更')
     .addIntegerOption(o => o.setName('percent').setDescription('音量（1〜100%、100 で元の音量に戻す）')
       .setMinValue(1).setMaxValue(100).setRequired(true)))
@@ -20,6 +20,14 @@ export const command = new SlashCommandBuilder()
     .addIntegerOption(o => o.setName('page').setDescription('新しい順のページ番号').setMinValue(1)));
 
 const timestamp = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', dateStyle: 'short', timeStyle: 'short' });
+
+function canManageVoice(i: ChatInputCommandInteraction | AutocompleteInteraction) {
+  return canManageChannel(i.user.id, !!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+}
+
+export function choices(ctx: Commands, i: AutocompleteInteraction) {
+  return i.guild && i.options.getSubcommand(false) === 'set' && canManageVoice(i) ? ctx.voice?.voiceChoices ?? [] : [];
+}
 
 function sharingNotice(scope: ReturnType<Commands['sessionScope']>) {
   if (scope === 'global') return 'この通話の内容は、同じ Bot で global を使う別のサーバーの返信や通話にも使われます。';
@@ -70,19 +78,15 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     else if (target?.type !== ChannelType.GuildVoice) await reply('履歴を確認したいボイスチャンネルのチャットで実行してください。');
     else await reply(historyPage(ctx.voiceHistory(target.id, id), i.options.getInteger('page') ?? 1));
   } else if (sub === 'status') {
-    const current = voice.currentVoice(guild.id);
-    const source = current ? `\`${current}\``
-      : `ローカル合成（Irodori-TTS v5 / ${voice.localDevice ?? 'GPU・CPU 自動選択'}）`;
-    const summary = `このサーバーの読み上げは ${source}、音量は ${voice.currentVolume(guild.id)}% です。\n` + sharingNotice(ctx.sessionScope(i));
+    const summary = voice.settingsSummary(guild.id, canManageVoice(i)) + '\n' + sharingNotice(ctx.sessionScope(i));
     await reply(channel?.type === ChannelType.GuildVoice ? summary + '\n' + voice.status(channel, id) : summary);
   } else if (sub === 'leave' || sub === 'set' || sub === 'volume') {
-    if (!canManageChannel(id, !!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild))) {
+    if (!canManageVoice(i)) {
       await reply('Bot 管理者の権限が必要です。未設定の場合はサーバー管理権限が必要です。');
       return;
     }
     if (sub === 'set') {
-      const selected = apiVoice.safeParse(i.options.getString('voice', true));
-      await reply(selected.success ? voice.setVoice(guild.id, selected.data) : '候補から声を選んでください。');
+      await reply(voice.setVoice(guild.id, i.options.getString('voice', true)));
     } else if (sub === 'volume') {
       await reply(voice.setVolume(guild.id, i.options.getInteger('percent', true)));
     } else {

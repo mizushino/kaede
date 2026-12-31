@@ -9,6 +9,10 @@ export const providers = ['codex', 'claude', 'antigravity', 'copilot', 'acp'] as
 export const sessionScope = z.enum(['server', 'channel', 'global']);
 export const apiVoice = z.enum(['custom', 'voice1', 'voice2', 'voice3']);
 export type ApiVoice = z.infer<typeof apiVoice>;
+// Local names are also Discord autocomplete values. "custom" selects the caption.
+export const localVoiceName = z.string().min(1).max(100).refine(name =>
+  name.isWellFormed() && name === name.trim() && !/[\/\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) &&
+  name !== '.' && name !== '..' && name !== 'custom');
 
 export function growthEnabled(env = process.env) {
   return /^(1|true|yes|on|enabled)$/i.test(env.GROWTH_ENABLED?.trim() ?? '');
