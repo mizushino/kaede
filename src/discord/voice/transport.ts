@@ -36,6 +36,10 @@ const PREVIEW_MS = 120;
 const INPUT_BYTES_PER_MS = 16 * 2; // 16 kHz mono PCM16
 const MIN_VOICE_BYTES = 100 * INPUT_BYTES_PER_MS;
 const BATCH_BYTES = 160 * INPUT_BYTES_PER_MS;
+// Match voice/asr.py: Haas consumes 7 frames of 80 ms with 8 frames of lookahead.
+// Its ready() check requires strictly more audio than the end of each window.
+const ASR_STEP_BYTES = 7 * 80 * INPUT_BYTES_PER_MS;
+const ASR_WINDOW_BYTES = ASR_STEP_BYTES + 8 * 80 * INPUT_BYTES_PER_MS;
 const PREROLL_BYTES = 200 * INPUT_BYTES_PER_MS;
 const MIN_RMS = 8; // About -72 dBFS. Haas can still recognize speech near this level.
 const MAX_TURN_BYTES = 20_000 * INPUT_BYTES_PER_MS;
@@ -71,6 +75,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
   let segmented = false, switched = false;
   let recognition: Recognition | undefined;
   let sent = 0, sentBytes = 0, previewed = false;
+  let windowEnd = ASR_WINDOW_BYTES;
   let gap: NodeJS.Timeout | undefined;
   let utteranceEnd: NodeJS.Timeout | undefined;
   function send(preview = false) {
@@ -79,6 +84,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
       recognition.push(Buffer.concat(frames.slice(sent), bytes - sentBytes), preview);
       sent = frames.length;
       sentBytes = bytes;
+      while (sentBytes > windowEnd) windowEnd += ASR_STEP_BYTES;
       previewed = preview;
     }
   }
@@ -106,6 +112,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     recognition?.cancel();
     recognition = undefined;
     sent = sentBytes = 0;
+    windowEnd = ASR_WINDOW_BYTES;
     previewed = false;
     frames.length = 0;
     bytes = voiced = quiet = peakRms = 0;
@@ -172,8 +179,10 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     bytes += frame.length;
     while (!voiced && bytes > PREROLL_BYTES) bytes -= frames.shift()!.length;
     if (recognition && !previewed) {
+      // Near a window boundary, combine the last batch with the first packet past it.
+      const batchDue = bytes - sentBytes >= BATCH_BYTES && windowEnd - bytes >= BATCH_BYTES;
       if (quiet >= PREVIEW_MS * INPUT_BYTES_PER_MS) send(true);
-      else if (bytes - sentBytes >= BATCH_BYTES) send();
+      else if (bytes > windowEnd || batchDue) send();
       if (!gap) gap = setTimeout(preview, PREVIEW_MS);
       else if (!quiet) gap.refresh();
     }

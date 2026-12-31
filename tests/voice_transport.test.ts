@@ -301,6 +301,57 @@ function mockDecodedFrames(t: TestContext) {
   t.mock.method(OpusScript.prototype, 'decode', (packet: Buffer) => packet.equals(silence) ? quiet : voiced);
 }
 
+test('streaming ASR sends the first frame past each Haas window and resets at the turn limit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mockDecodedFrames(t);
+  const first = recognition(t), second = recognition(t);
+  const push = t.mock.method(first, 'push');
+  const { online, start, incoming } = fixture(t, undefined, () => incoming.length ? second : first);
+  online();
+  const user = start('speaker')!;
+  await setImmediate();
+  for (let n = 0; n < 1000; n++) user.push(tone);
+  assert.equal(incoming.length, 1);
+  assert.deepEqual(first.audio(), incoming[0][1]);
+  let ms = 0;
+  const batches = push.mock.calls.map(call => ms += call.arguments[0].length / 32);
+  for (let threshold = 1200; threshold < 20_000; threshold += 560) {
+    assert.equal(batches.find(end => end > threshold), threshold + 20);
+  }
+  assert.ok(batches.length <= 20_000 / 160);
+  for (let n = 0; n < 61; n++) user.push(tone);
+  assert.equal(second.audio().length, 61 * 640);
+  t.mock.timers.tick(400);
+  await setImmediate();
+  assert.equal(incoming.length, 2);
+  assert.equal(incoming[1][2], second);
+});
+
+test('streaming ASR counts pre-roll and resumed audio towards the next Haas window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mockDecodedFrames(t);
+  const stream = recognition(t);
+  const { online, start, incoming } = fixture(t, undefined, () => stream);
+  online();
+  const user = start('speaker')!;
+  await setImmediate();
+  for (let n = 0; n < 15; n++) user.push(silence); // Only the last 10 frames are retained.
+  for (let n = 0; n < 40; n++) user.push(tone);
+  for (let n = 0; n < 10; n++) user.push(silence);
+  assert.deepEqual(stream.previews, [56]);
+  user.push(tone);
+  assert.equal(stream.audio().length, 61 * 640);
+  for (let n = 0; n < 28; n++) user.push(tone);
+  assert.equal(stream.audio().length, 89 * 640);
+  user.push(tone);
+  t.mock.timers.tick(120);
+  assert.deepEqual(stream.previews, [56, 90]);
+  t.mock.timers.tick(280);
+  await setImmediate();
+  assert.equal(incoming.length, 1);
+  assert.deepEqual(stream.audio(), incoming[0][1]);
+});
+
 function mockRefreshableTimers(t: TestContext) {
   // Node's mocked Timeout.refresh() is a no-op. Reschedule on the same fake
   // clock so the idle, preview and utterance deadlines can move independently.
