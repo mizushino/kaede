@@ -1,5 +1,5 @@
 import { resolveBotEnv } from '../src/core/config.js';
-import { playbackFrames } from '../src/discord/voice/pcm.js';
+import { bufferedPlaybackFrames } from '../src/discord/voice/pcm.js';
 import { createLocalASR, createSpeech, streamReply, type Speech } from '../src/discord/voice/speech.js';
 import OpusScript from 'opusscript';
 
@@ -52,7 +52,7 @@ async function checkSpeech(speech: Speech) {
   const audio = streamReply(speech, ['[calm] こんにちは、今日はいい天気ですね。'], signal);
   const frames: Buffer[] = [];
   let first = 0;
-  for await (const frame of playbackFrames(audio)) {
+  for await (const frame of bufferedPlaybackFrames(audio, signal)) {
     const packet = encoder.encode(frame, 960);
     if (!frames.length) first = performance.now();
     frames.push(decoder.decode(packet));

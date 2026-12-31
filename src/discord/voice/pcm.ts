@@ -123,3 +123,64 @@ export async function* playbackFrames(pcm: Buffer | AsyncIterable<Buffer>) {
   }
   if (leading) yield* leading;
 }
+
+// Discord starts its 20 ms clock as soon as the first packet is readable.
+// Build a small reserve *after* trimming, so leading silence cannot fill it.
+const START_FRAMES = 12;
+const MAX_START_WAIT_MS = 160;
+const REFILL_FRAMES = 6;
+const MAX_REFILL_WAIT_MS = 80;
+
+export async function* bufferedPlaybackFrames(
+  pcm: Buffer | AsyncIterable<Buffer>, signal: AbortSignal, starved?: () => boolean,
+) {
+  const frames = playbackFrames(pcm);
+  if (Buffer.isBuffer(pcm)) return yield* frames;
+
+  let first = true;
+  let pending: ReturnType<typeof frames.next> | undefined;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      // A read racing the timer still owns the next frame. Consume it exactly once.
+      const frame = await (pending ?? frames.next());
+      pending = undefined;
+      signal.throwIfAborted();
+      if (frame.done) return;
+      if (!first && !starved?.()) {
+        yield frame.value;
+        continue;
+      }
+
+      // On a mid-sentence underrun, let a burst of late data catch up before
+      // resuming. Do not alternate isolated packets with more silence.
+      const prefix = [frame.value];
+      const target = first ? START_FRAMES : REFILL_FRAMES;
+      const ready = Promise.withResolvers<void>();
+      const release = () => ready.resolve();
+      const timer = setTimeout(release, first ? MAX_START_WAIT_MS : MAX_REFILL_WAIT_MS);
+      signal.addEventListener('abort', release, { once: true });
+      try {
+        while (prefix.length < target) {
+          pending = frames.next();
+          const more = await Promise.race([pending, ready.promise]);
+          signal.throwIfAborted();
+          if (!more) break;
+          pending = undefined;
+          if (more.done) break;
+          prefix.push(more.value);
+        }
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', release);
+      }
+      first = false;
+      yield* prefix;
+    }
+  } finally {
+    const closed = frames.return();
+    // A blocked input may not observe cancellation until its next packet.
+    if (signal.aborted && pending) void closed.catch(() => {});
+    else await closed;
+  }
+}

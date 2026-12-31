@@ -5,7 +5,7 @@ import {
 } from '@discordjs/voice';
 import type { VoiceChannel } from 'discord.js';
 import OpusScript from 'opusscript';
-import { MAX_PCM_BYTES, playbackFrames } from './pcm.js';
+import { bufferedPlaybackFrames, MAX_PCM_BYTES } from './pcm.js';
 import type { Recognition } from './speech.js';
 
 type Output = Buffer | AsyncIterable<Buffer>;
@@ -191,11 +191,11 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
 }
 
 // Encode on demand so live volume changes affect even a prefetched phrase.
-async function* packets(pcm: Output, hooks: Hooks, signal: AbortSignal, idle: NodeJS.Timeout) {
+async function* packets(pcm: Output, hooks: Hooks, signal: AbortSignal, idle: NodeJS.Timeout, missedFrames: () => number) {
   const encoder = new OpusScript(48_000, 2);
   let previous: number | undefined;
   try {
-    for await (const frame of playbackFrames(pcm)) {
+    for await (const frame of bufferedPlaybackFrames(pcm, signal, () => missedFrames() > 0)) {
       signal.throwIfAborted();
       idle.refresh();
       const percent = hooks.volume?.() ?? 100;
@@ -382,7 +382,8 @@ export function connectVoice(channel: VoiceChannel, hooks: Hooks): VoiceTranspor
       // A participant's utterance can span playback, including an interrupted reply.
       if (onStart) player.once(AudioPlayerStatus.Playing, onStart);
       try {
-        const stream = Readable.from(packets(pcm, hooks, wait, idle));
+        const missedFrames = () => player.state.status === AudioPlayerStatus.Playing ? player.state.missedFrames : 0;
+        const stream = Readable.from(packets(pcm, hooks, wait, idle, missedFrames), { highWaterMark: 1 });
         player.play(createAudioResource(stream, { inputType: StreamType.Opus }));
         // entersState also rejects on an audio player error from the stream.
         await entersState(player, AudioPlayerStatus.Idle, wait);
