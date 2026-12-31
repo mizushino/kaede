@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { validate as validCron } from 'node-cron';
 import { apiVoice, growthEnabled, providers, sessionScope, validatePolicy, voiceApiBaseUrl } from '../core/config.js';
 import { chatSettings, readConversation } from '../core/customization.js';
@@ -434,6 +435,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
     const { policy, secrets }: { policy: Values; secrets: Values } = setup
       ? readSettings(p.state) : { policy: {}, secrets: {} };
     const previous = { ...policy };
+    const previousSecrets = { ...secrets };
     const chat = readConversation(setup ? p.work : p.template);
     const repairs: string[] = [];
     for (const { file, kind, detail } of chat.issues) {
@@ -456,6 +458,7 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       clarification: chatSettings.shape.clarification.safeParse(values.clarification).data ?? fallback.config.clarification,
     };
     let personality = chat.personality ?? fallback.personality;
+    const originalConfig = { ...config };
     const existingGit = setup && existsSync(safePath(path.join(p.work, '.git')));
     if (!setup) policy.PERMISSION_AUTO_APPROVE = '';
     let localGit = !setup;
@@ -530,6 +533,9 @@ export async function configure(io: ConsoleIO, root: string, name: string | unde
       if (action === 'y') {
         return {
           p, policy, previous: setup ? previous : undefined, secrets, config, personality, git, repairs, checkSettings,
+          saveChat: !setup || repairs.length > 0 || !isDeepStrictEqual(config, originalConfig) || personality !== chat.personality,
+          savePolicy: !setup || !isDeepStrictEqual(previous, policy),
+          saveSecrets: !setup || !isDeepStrictEqual(previousSecrets, { ...secrets }),
         };
       }
       if (action === 'details') await details();

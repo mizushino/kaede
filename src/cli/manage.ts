@@ -31,11 +31,6 @@ async function confirmStopped(io: ConsoleIO) {
   }
 }
 
-function writeSettings(stage: string, policy: Values, secrets: Values) {
-  write(path.join(stage, 'policy.json'), json(validatePolicy(policy)));
-  write(path.join(stage, '.env'), encodeSecrets(secrets));
-}
-
 function usesTemplate(file: string, policy: Values) {
   const name = file.split(path.sep).join('/');
   if (name.startsWith('prompts/schedules/')) return areScheduleManagementToolsEnabled(policy);
@@ -65,7 +60,8 @@ function installTemplates(p: Paths, draft: string, policy: Values, previous?: Va
 }
 
 export async function saveWizard(io: ConsoleIO, root: string, name: string | undefined, setup: boolean) {
-  const { p, policy, previous, secrets, config, personality, git: createRepo, repairs, checkSettings } = await configure(io, root, name, setup);
+  const { p, policy, previous, secrets, config, personality, git: createRepo, repairs, checkSettings,
+    saveChat, savePolicy, saveSecrets } = await configure(io, root, name, setup);
   const recovery = 'repair-' + Date.now();
   let savedOriginal = false;
   await transaction(p, async (stage, move) => {
@@ -80,9 +76,12 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
       unlinkSync(path.join(draft, 'config.json'));
       unlinkSync(path.join(draft, 'personality.md'));
     }
-    write(path.join(draft, 'config.json'), json(chatSettings.parse(config)));
-    write(path.join(draft, 'personality.md'), personality);
-    writeSettings(stage, policy, secrets);
+    if (saveChat) {
+      write(path.join(draft, 'config.json'), json(chatSettings.parse(config)));
+      write(path.join(draft, 'personality.md'), personality);
+    }
+    if (savePolicy) write(path.join(stage, 'policy.json'), json(validatePolicy(policy)));
+    if (saveSecrets) write(path.join(stage, '.env'), encodeSecrets(secrets));
     if (createRepo) {
       await initWorkspace({ WORKSPACE_DIR: draft, AGENT_NAME: p.id }, 'local');
       // Only new workspaces receive an initial template commit. Existing files
@@ -104,9 +103,12 @@ export async function saveWizard(io: ConsoleIO, root: string, name: string | und
         move(original, path.join(p.backups, recovery, file));
         savedOriginal = true;
       }
-      for (const f of ['config.json', 'personality.md']) move(path.join(draft, f), path.join(p.work, f), true);
+      if (saveChat) {
+        for (const f of ['config.json', 'personality.md']) move(path.join(draft, f), path.join(p.work, f), true);
+      }
     }
-    for (const f of ['.env', 'policy.json']) move(path.join(stage, f), path.join(p.state, f), setup);
+    if (saveSecrets) move(path.join(stage, '.env'), path.join(p.state, '.env'), setup);
+    if (savePolicy) move(path.join(stage, 'policy.json'), path.join(p.state, 'policy.json'), setup);
   });
   if (savedOriginal) io.print('修復前の原本を .kaede/.backups/' + p.id + '/' + recovery + '/ に保管しました。');
   io.print('設定を保存しました。');

@@ -559,6 +559,44 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
   assert.equal(fs.existsSync(path.join(p.work, '.git')), false);
 });
 
+test('setup can edit one section, go back from custom entry and keep unrelated files byte-for-byte', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }, ['3', 'git', 'n']), root, p.id, false);
+  const envFile = path.join(p.state, '.env');
+  const policyFile = path.join(p.state, 'policy.json');
+  fs.appendFileSync(envFile, '# keep this comment\n');
+  const envBefore = read(envFile);
+  const policy = { ...JSON.parse(read(policyFile)), CODEX_MODELS: 'custom/A,custom/B' };
+  fs.writeFileSync(policyFile, JSON.stringify(policy));
+  await saveWizard(input(['4', '3', '2', '1']), root, p.id, true);
+  const personality = path.join(p.work, 'personality.md');
+  assert.match(read(personality), /明るく元気/);
+  await saveWizard(input(['4', '2', '', '1']), root, p.id, true);
+  assert.equal(read(personality), read(path.join(p.template, 'personality.md')));
+  assert.equal(read(policyFile), JSON.stringify(policy));
+  assert.equal(read(envFile), envBefore);
+  const chatFile = path.join(p.work, 'config.json');
+  fs.appendFileSync(chatFile, '\n');
+  const chatBefore = read(chatFile);
+  // Select AI only, switch to Codex, then back out of manual model entry.
+  await saveWizard(input(['2', '3', '1', '4', ':back', '3', '1']), root, p.id, true);
+  const current = () => resolveBotEnv(p.id, {}, root);
+  assert.equal(current().AGENT_MODEL, 'custom/B');
+  await saveWizard(input(['2', '', '', '4', '1234', '1']), root, p.id, true);
+  assert.equal(current().AGENT_MODEL, '1234');
+  await saveWizard(input(['2', '', '', '', '1']), root, p.id, true);
+  assert.equal(current().AGENT_MODEL, '1234');
+  await saveWizard(input(['2', '', '', ':clear', '1']), root, p.id, true);
+  assert.equal(current().AGENT_MODEL, '');
+  assert.equal(read(envFile), envBefore);
+  assert.equal(read(chatFile), chatBefore);
+  assert.equal(fs.existsSync(path.join(p.work, '.git')), false);
+  await saveWizard(input(['8', 'git', '', '1']), root, p.id, true);
+  assert.equal(fs.existsSync(path.join(p.work, '.git')), false);
+  await saveWizard(input(['8', 'git', 'y', '1']), root, p.id, true);
+  assert.equal(await git(p.work, ['ls-files']), '');
+});
+
 test('setup preserves channel and global scopes unless the operator changes them', async t => {
   const { root, p } = fixture(t);
   const scope = () => resolveBotEnv(p.id, {}, root).SESSION_SCOPE;
