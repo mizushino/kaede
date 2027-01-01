@@ -463,11 +463,42 @@ test('leaving cancels active and queued speech while the same participant can co
   assert.equal(activeRequest('server'), undefined);
 });
 
+test('session clear cancels a pending attachment and cleans up earlier files without reporting a tool failure', async t => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const send = t.mock.fn(async () => {});
+  const { root, agent, errors } = fixture(t, send);
+  const failure = t.mock.fn();
+  const ctx = {
+    agent: async () => agent, model: 'default', temp: root,
+    growth: { forChannel: () => ({ record: () => ({ hints: [], withheld: true, failure }) }) },
+  } as unknown as MessageContext;
+  const attachments = new Map(['one', 'two', 'three'].map(url =>
+    [url, { name: url + '.txt', size: 4, contentType: null, url }])) as unknown as Message['attachments'];
+  const fetch = t.mock.method(globalThis, 'fetch', async (url: string, { signal }: { signal: AbortSignal }) => {
+    if (url === 'one') return new Response('1234');
+    started.resolve(signal);
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const turn = processConversation(ctx, input, '4', attachments);
+  const signal = await started.promise;
+  assert.equal(fs.readdirSync(root).length, 1);
+  await agent.dispose();
+  assert.ok(signal.aborted);
+  await Promise.all([turn, agent.deleteSession()]);
+  assert.deepEqual(fs.readdirSync(root), []);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(failure.mock.callCount(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('incoming files enforce a combined byte limit, clean partial downloads and leave provider state alone', async t => {
   const { root } = fixture(t, async () => {});
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('1234'));
   const file = { name: 'test.txt', size: 4, contentType: null, url: 'mock' };
-  await assert.rejects(receiveAttachments(root, [file, { ...file, size: 32 * 1024 * 1024 }], [], []), /32 MiB/);
+  await assert.rejects(receiveAttachments(root, [file, { ...file, size: 32 * 1024 * 1024 }], [], [], new AbortController().signal), /32 MiB/);
   assert.equal(fetch.mock.callCount(), 1);
   assert.deepEqual(fs.readdirSync(root), []);
   const name = 'kaede-incoming-00000000-0000-0000-0000-000000000000_a.txt';

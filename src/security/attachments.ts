@@ -33,13 +33,16 @@ export async function pruneAttachments(root: string, now = Date.now()) {
   }
 }
 
-export async function receiveAttachments(root: string, incoming: Iterable<IncomingFile>, images: string[], files: string[]) {
+export async function receiveAttachments(
+  root: string, incoming: Iterable<IncomingFile>, images: string[], files: string[], lifetime: AbortSignal,
+) {
   let remaining = MAX_BYTES;
   const saved: string[] = [];
   const cleanup = async () => { await Promise.all(saved.map(file => unlink(file))); };
-  const signal = AbortSignal.timeout(30_000);
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]);
   try {
     for (const item of incoming) {
+      signal.throwIfAborted();
       if (item.size > remaining) throw new Error('Attachment size limit exceeded');
       const file = workspacePath(root, 'kaede-incoming-' + randomUUID() + '_' + path.basename(item.name));
       const response = await fetch(item.url, { signal });
@@ -48,6 +51,7 @@ export async function receiveAttachments(root: string, incoming: Iterable<Incomi
       saved.push(file);
       try {
         for await (const chunk of response.body) {
+          signal.throwIfAborted();
           remaining -= chunk.byteLength;
           if (remaining < 0) throw new Error('Attachment size limit exceeded');
           await handle.writeFile(chunk);
@@ -58,6 +62,7 @@ export async function receiveAttachments(root: string, incoming: Iterable<Incomi
     return cleanup;
   } catch {
     await cleanup();
+    lifetime.throwIfAborted();
     throw new Error('添付ファイルを取得できませんでした。合計32 MiB以内で再送してください。');
   }
 }

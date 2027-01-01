@@ -2,7 +2,7 @@ import timers from 'node:timers/promises';
 import { hasDiscordOutcome, replayStatus, sameConversation, type ActiveRequest } from '../core/queue_state.js';
 import type { Agent } from '../core/bot.js';
 import type { RequestCounter } from '../core/counter.js';
-import type { IncomingMessage, QueuedMessage } from '../core/messages.js';
+import type { IncomingMessage, PrepareMessage, QueuedMessage } from '../core/messages.js';
 import type { Messenger } from '../core/messenger.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { logger } from '../core/logger.js';
@@ -97,9 +97,14 @@ export abstract class BaseAgent implements Agent {
     return this.provider.getContextUsage();
   }
 
-  async processMessage(message: IncomingMessage, attachments: string[], files: string[] = [], prepare?: QueuedMessage['prepare']): Promise<void> {
+  async processMessage(message: IncomingMessage, attachments: string[], files: string[] = [], prepare?: PrepareMessage): Promise<void> {
     if (this.disposed || message.voice?.signal.aborted) return;
-    this.queue.push({ message, attachments, files, prepare, model: message.model ?? this.model, effort: this.reasoningEffort });
+    // Bind the queue lifetime before a live provider can start preparing a
+    // follow-up. The download may outlive an attempt, but never its session.
+    this.queue.push({
+      message, attachments, files, model: message.model ?? this.model, effort: this.reasoningEffort,
+      prepare: prepare?.bind(undefined, this.queueLifetime.signal),
+    });
     if (!this.processingPromise) this.processingPromise = this.runProcessingLoop();
     else this.request?.onQueued?.();
     await this.processingPromise;
@@ -151,6 +156,7 @@ export abstract class BaseAgent implements Agent {
               items.push(item);
               if (item.message.growth) failures.add(item.message.growth.failure);
             } catch (error) {
+              if (this.disposed) break;
               // One failed download must not discard unrelated follow-ups.
               item.message.growth?.failure('tool');
               voice?.failed();

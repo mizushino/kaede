@@ -71,13 +71,13 @@ export async function processConversation(
     const agent = await ctx.agent(message.channelId, guildId, message.requesterId);
     if (message.voice?.signal.aborted) return;
     const useStudyHints = agent.model === ctx.model;
-    const prepare = async () => {
+    const prepare = async (signal: AbortSignal) => {
       if (growth && !growth.withheld && growth.hints.length < 3 && useStudyHints) {
         const { studyHint } = await import('../growth/practice.js');
         const hint = studyHint(process.env, message.content);
         if (hint) growth.hints.push(hint);
       }
-      if (attachments?.size) return receiveAttachments(ctx.temp, attachments.values(), images, files);
+      if (attachments?.size) return receiveAttachments(ctx.temp, attachments.values(), images, files, signal);
     };
     const voice = message.voice && growth?.clarification
       ? { ...message.voice, clarification: growth.clarification } : message.voice;

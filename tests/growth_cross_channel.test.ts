@@ -206,7 +206,7 @@ test('explicit teaching reaches the next matching text or voice turn across user
     const agent: Pick<Agent, 'model' | 'processMessage'> = {
       model: 'test',
       async processMessage(message, attachments, files = [], prepare) {
-        await prepare?.();
+        await prepare?.(new AbortController().signal);
         prompt = buildIncomingMessagePrompt([{ message, attachments, files }], {});
         if (message.growth) growth.forChannel(channelId).reply(requesterId, message.id, String(++nextId), '元の返答');
       },

@@ -49,10 +49,12 @@ export interface IncomingMessage {
   };
 }
 
+export type PrepareMessage = (signal: AbortSignal) => Promise<void | (() => Promise<void>)>;
+
 export interface QueuedMessage {
   model?: string;
   effort?: ReasoningEffort | '';
-  prepare?: () => Promise<void | (() => Promise<void>)>;
+  prepare?: () => ReturnType<PrepareMessage>;
   message: IncomingMessage;
   attachments: string[];
   files: string[];
