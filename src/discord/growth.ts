@@ -62,6 +62,9 @@ export function setupGrowth(client: Client, dir: string, reset: ResetSession) {
     try {
       channels.forChannel(channel).reply(user, source, id, content, additionalIds);
     } catch { logger.warn('[Growth] Failed to capture reply'); }
+  }, (channel, user, source, ids) => {
+    try { return channels.forChannel(channel).trackReply(user, source, ids); }
+    catch { logger.warn('[Growth] Failed to track split reply'); }
   });
   for (const event of ['messageReactionAdd', 'messageReactionRemove'] as const) {
     client.on(event, async (...[reaction, user]: ClientEvents[typeof event]) => {

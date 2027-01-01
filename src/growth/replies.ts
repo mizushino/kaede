@@ -1,7 +1,9 @@
 import { excerpt, isVoiceExperience, type Experience } from './skills.js';
 
 export function hasReply(event: Experience, id: string) {
-  return event.replyId === id || event.additionalReplyIds?.includes(id) || event.voiceContext?.some(part => part.replyId === id);
+  // A reaction received before a later fragment failed must remain withdrawable.
+  return event.replyId === id || event.additionalReplyIds?.includes(id) ||
+    event.voiceContext?.some(part => part.replyId === id) || event.chunkFeedback?.some(vote => vote.replyId === id);
 }
 
 // Voice clarifications can occur between two spoken answers.

@@ -35,6 +35,7 @@ export class GrowthStore {
   private readonly profiles: ProfileStore;
   private readonly sharing?: SkillSharing;
   private readonly reflection: Reflection;
+  private readonly sending = new Set<{ user: string; source: string; ids: readonly string[] }>();
 
   constructor(
     private readonly configDir: string, botId: string, readonly channelId: string,
@@ -71,7 +72,23 @@ export class GrowthStore {
   }
 
   forget(user: string) {
+    for (const reply of this.sending) if (reply.user === user) this.sending.delete(reply);
     this.profiles.forget(user);
+  }
+
+  // The sender appends receipts to this array until completion or failure.
+  // A partial send never counts as a completed answer.
+  trackReply(user: string, source: string, ids: readonly string[]) {
+    const reply = { user, source, ids };
+    this.sending.add(reply);
+    return () => this.sending.delete(reply);
+  }
+
+  private findReply(p: Profile, user: string, id: string) {
+    for (const reply of this.sending) {
+      if (reply.user === user && reply.ids.includes(id)) return p.events.find(e => e.id === reply.source);
+    }
+    return p.events.find(e => hasReply(e, id));
   }
 
   // Tracks changes to this learning profile independently of the shared AI session.
@@ -104,7 +121,7 @@ export class GrowthStore {
     if (!question) return;
     const p = this.profiles.getOrCreate(user);
     if (p.events.some(e => e.id === id)) return;
-    const prior = p.events.find(e => replyTo && hasReply(e, replyTo));
+    const prior = replyTo && this.findReply(p, user, replyTo);
     if (prior && /違う|訂正|間違|正しくは|ではなく|じゃなく|instead|incorrect/i.test(question)) {
       prior.correction = question;
       prior.correctionAt = Date.now();
@@ -211,7 +228,7 @@ export class GrowthStore {
 
   feedback(user: string, replyId: string, value: 'up' | 'down', remove = false) {
     const p = this.profiles.read(user);
-    const e = p?.events.find(event => hasReply(event, replyId));
+    const e = p && this.findReply(p, user, replyId);
     if (!p || !e) return;
     const previous = e.feedback;
     if (!updateFeedback(e, replyId, value, remove)) return;

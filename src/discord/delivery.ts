@@ -11,9 +11,10 @@ import { beginDelivery, type ActiveRequest, type Reply } from '../core/queue_sta
 import { attachmentBytes } from '../security/attachments.js';
 
 type ReplyObserver = (channel: string, user: string, source: string, id: string, content: string, additionalIds?: string[]) => void;
-const observers = new WeakMap<Client, ReplyObserver>();
-export function observeReplies(client: Client, observer: ReplyObserver) {
-  observers.set(client, observer);
+type TrackReply = (channel: string, user: string, source: string, ids: readonly string[]) => (() => void) | undefined;
+const observers = new WeakMap<Client, { complete: ReplyObserver; track?: TrackReply }>();
+export function observeReplies(client: Client, complete: ReplyObserver, track?: TrackReply) {
+  observers.set(client, { complete, track });
 }
 
 export { discordChunks };
@@ -21,6 +22,7 @@ export { discordChunks };
 // Both native and MCP tools count only acknowledged Discord messages.
 export async function sendDiscordMessage(client: Client, reply: Reply, request?: ActiveRequest): Promise<SendMessageResult> {
   const messageIds: string[] = [];
+  let untrack: (() => void) | undefined;
   let author: User;
   const finish = beginDelivery(request);
   try {
@@ -48,7 +50,7 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
       // only after playback, independent of the provider attempt's lifetime.
       void playback.finished.then(played => {
         if (played && !voice.signal.aborted && requesterId) {
-          observers.get(client)?.(channelId, requesterId, voice.sourceId, 'voice:' + randomUUID(),
+          observers.get(client)?.complete(channelId, requesterId, voice.sourceId, 'voice:' + randomUUID(),
             voice.irodori ? irodoriTranscript(content) : content);
         }
       }).catch(() => logger.warn('[Voice] Failed to complete spoken reply'));
@@ -61,6 +63,11 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
       throw new Error('Channel not found or not a text channel');
     }
     const file = imagePath && new AttachmentBuilder(await attachmentBytes(imagePath), { name: path.basename(imagePath) });
+    const owner = request?.kind !== 'command' && request?.kind !== 'schedule' && request?.requesterId;
+    // Expose only acknowledged IDs while sending. The complete text is recorded once.
+    if (owner && replyTo && parts.length > 1) {
+      untrack = observers.get(client)?.track?.(channelId, owner, replyTo, messageIds);
+    }
     do {
       request?.signal?.throwIfAborted();
       const index = messageIds.length;
@@ -77,8 +84,8 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     // Only the first chunk has a Discord reply reference. Capture the whole
     // acknowledged answer once, tied to the requester of this specific turn.
     const messageId = messageIds[0];
-    if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && replyTo && messageId) {
-      observers.get(client)?.(channelId, request.requesterId, replyTo, messageId, parts.join(''), messageIds.slice(1));
+    if (owner && replyTo && messageId) {
+      observers.get(client)?.complete(channelId, owner, replyTo, messageId, parts.join(''), messageIds.slice(1));
     }
     return {
       success: true, messagesSent: messageIds.length, channelId, messageId, messageIds,
@@ -91,6 +98,7 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     }
     throw error;
   } finally {
+    untrack?.();
     finish();
   }
 }

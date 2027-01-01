@@ -246,7 +246,55 @@ function scopeFixture(t: TestContext) {
     Object.assign(bot, { growth: { channels, stop() {} }, agentClass: FakeAgent });
     return bot;
   };
-  return { open, channels, file: path.join(config, 'session-scopes.json') };
+  return { open, channels, client, file: path.join(config, 'session-scopes.json') };
+}
+
+for (const fails of [false, true]) {
+  test('early reactions and corrections survive a split reply that ' + (fails ? 'fails' : 'completes'), async t => {
+    const { channels, client } = scopeFixture(t);
+    const channel = Object.create(TextChannel.prototype);
+    const gateway = Object.assign(client, { channels: { fetch: async () => channel } }) as unknown as Client;
+    const store = channels.forChannel('10');
+    store.record('3', '100', '明日の予定は？');
+    store.record('4', '101', '別の質問です');
+    const read = () => JSON.parse(fs.readFileSync(path.join(process.env.CONFIG_DIR!, 'memory/1/10/3.json'), 'utf8')).events[0];
+    const reaction = { message: { guildId: '9', id: '200', channelId: '10' }, emoji: { name: '👍' } };
+    const author = { id: '3', bot: false };
+    const last = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    let next = 200;
+    channel.send = async () => {
+      if (next === 202) {
+        ready.resolve();
+        await last.promise;
+        if (fails) throw new Error('last part failed');
+      }
+      return { id: String(next++), author: client.user };
+    };
+    const content = 'あ'.repeat(4500);
+    const sending = sendDiscordMessage(gateway, { channelId: '10', messageId: '100', content }, {
+      channelId: '10', requesterId: '3', meter: { sentMessages() {} },
+    } as ActiveRequest);
+    await ready.promise;
+    client.emit('messageReactionAdd', reaction, { id: '4', bot: false });
+    assert.match(store.status('4'), /👍 0/);
+    client.emit('messageReactionAdd', reaction, author);
+    store.record('3', '102', '訂正です。今日です。', '201');
+    assert.equal(read().feedback, 'up');
+    assert.equal(read().correction, '訂正です。今日です。');
+    assert.equal(read().replyId, undefined);
+    assert.equal(read().answer, undefined);
+    last.resolve();
+    if (fails) await assert.rejects(sending, /last part failed/);
+    else await sending;
+    assert.equal(read().answer, fails ? undefined : content);
+    assert.equal(read().feedback, 'up');
+    assert.equal(read().correction, '訂正です。今日です。');
+    client.emit('messageReactionRemove', reaction, author);
+    assert.equal(read().feedback, undefined);
+    store.feedback('3', '201', 'down');
+    assert.equal(read().feedback, fails ? undefined : 'down');
+  });
 }
 
 test('Discord delivers ratings and withdrawals for uncached replies after restart', async t => {
