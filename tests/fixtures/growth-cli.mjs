@@ -15,7 +15,10 @@ switch (env.AGENT_PROVIDER) {
   case 'codex': {
     assert.equal(env.CODEX_API_KEY, 'test-codex');
     assert.ok(args.includes('read-only'));
-    assert.ok(args.includes('mcp_servers={}'));
+    assert.deepEqual(args.filter(arg => arg.startsWith('mcp_servers')), ['mcp_servers={}']);
+    assert.ok(args.includes('features.shell_tool=false'));
+    assert.ok(args.includes('history.persistence="none"'));
+    assert.deepEqual(args.filter(arg => arg.startsWith('web_search=')), ['web_search="disabled"']);
     assert.ok(args.includes('openai_base_url="https://codex.invalid"'));
     assert.equal(args[args.indexOf('--model') + 1], 'growth-model');
     let input = '';

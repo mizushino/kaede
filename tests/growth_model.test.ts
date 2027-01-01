@@ -124,6 +124,19 @@ for (const provider of ['codex', 'claude', 'acp', 'antigravity']) {
   });
 }
 
+test('Codex reflection uses the chat JSON endpoint without loading chat tools or history', async () => {
+  const env = {
+    ...base, AGENT_PROVIDER: 'codex', CODEX_PATH: cli, CODEX_API_KEY: 'test-codex',
+    GROWTH_MODEL: 'growth-model',
+    CODEX_CONFIG_JSON: JSON.stringify({
+      openai_base_url: 'https://codex.invalid',
+      mcp_servers: { chat: { command: 'chat-only' } }, features: { shell_tool: true },
+      history: { persistence: 'save-all' }, web_search: 'live',
+    }),
+  };
+  assert.deepEqual(await askModel(env, 'test', { value: 1 }), { ok: true });
+});
+
 test('provider errors and malformed replies do not echo private input into diagnostics', async t => {
   const env = { ...base, GROWTH_CHAT_URL: 'https://test.invalid' };
   let calls = 0;

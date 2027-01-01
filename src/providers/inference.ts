@@ -88,12 +88,12 @@ async function requestProvider(
       }
     }
     case 'codex': {
-      const { codexAuthOptions } = await import('./codex.js');
+      const { codexAuthOptions, codexExtraConfig } = await import('./codex.js');
       const { Codex } = await import('@openai/codex-sdk');
-      const extra = JSON.parse(env.CODEX_CONFIG_JSON?.trim() || '{}') ?? {};
+      const endpoint = codexExtraConfig(env, 'inference');
       const auth = { env, ...codexAuthOptions(env, cwd) };
       const { CodexAppServer, usesCustomCodexEndpoint } = await import('./codex_app_server.js');
-      if (!usesCustomCodexEndpoint(env, extra)) {
+      if (!usesCustomCodexEndpoint(env, endpoint)) {
         const server = new CodexAppServer(auth, cwd, true);
         const cancel = () => server.close(signal.reason);
         signal.addEventListener('abort', cancel, { once: true });
@@ -118,7 +118,7 @@ async function requestProvider(
       const client = new Codex({
         ...auth,
         config: {
-          model_provider: extra.model_provider, model_providers: extra.model_providers,
+          ...endpoint,
           features: { shell_tool: false }, history: { persistence: 'none' },
         },
         configOverrides: ['mcp_servers={}'],

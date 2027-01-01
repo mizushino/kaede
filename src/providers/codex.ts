@@ -41,6 +41,16 @@ export function codexAuthOptions(env = process.env, growthDir?: string): CodexOp
   };
 }
 
+export function codexExtraConfig(env: NodeJS.ProcessEnv, scope: 'chat' | 'inference'): NonNullable<CodexOptions['config']> {
+  const config = JSON.parse(env.CODEX_CONFIG_JSON?.trim() || '{}');
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return {};
+  if (scope === 'chat') return config;
+
+  // Disposable inference shares endpoint settings, never chat tools or history.
+  const { openai_base_url, model_provider, model_providers } = config;
+  return { openai_base_url, model_provider, model_providers };
+}
+
 function parsePositiveIntegerEnv(name: string): number | undefined {
   const raw = process.env[name]?.trim();
   if (!raw) return undefined;
@@ -376,8 +386,7 @@ export class CodexCodeProvider extends BaseProvider {
 
     if (process.env.CODEX_CONFIG_JSON) {
       try {
-        const extra = JSON.parse(process.env.CODEX_CONFIG_JSON);
-        if (extra && typeof extra === 'object') Object.assign(config, extra);
+        Object.assign(config, codexExtraConfig(process.env, 'chat'));
       } catch (err) {
         logger.error(`[${this.name}] Failed to parse CODEX_CONFIG_JSON:`, err);
       }
