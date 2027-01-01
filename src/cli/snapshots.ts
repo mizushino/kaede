@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { chatSettings } from '../core/customization.js';
+import { hasDiscordToken } from '../core/config.js';
+import { readConversation } from '../core/customization.js';
 import { OperatorError, type ConsoleIO } from './dialog.js';
 import { copyAndHash, json, mkdir, read, readSettings, safePath, tree, write, type Paths } from './files.js';
 
@@ -10,15 +11,15 @@ const settings = ['.env', 'policy.json'];
 // Publication and restore must agree about which generations can be used.
 function restorable(data: string) {
   try {
-    readSettings(data);
-    chatSettings.parse(JSON.parse(read(path.join(data, 'workspace', 'config.json'))));
-    return true;
+    const { secrets } = readSettings(data);
+    if (!hasDiscordToken(secrets.DISCORD_BOT_TOKEN)) return false;
   } catch (error) {
     // A transient I/O failure must not select a different backup.
     const code = (error as NodeJS.ErrnoException).code;
     if (code && code !== 'ENOENT') throw error;
     return false;
   }
+  return !readConversation(path.join(data, 'workspace'), { requiredOnly: true, throwOnReadError: true }).issues.length;
 }
 
 function verify(p: Paths, id: string, destination?: string) {

@@ -20,6 +20,10 @@ export function growthEnabled(env = process.env) {
   return /^(1|true|yes|on|enabled)$/i.test(env.GROWTH_ENABLED?.trim() ?? '');
 }
 
+export function hasDiscordToken(token: string | undefined): token is string {
+  return !!token?.trim() && token.trim() !== 'your_bot_token_here';
+}
+
 const secrets = new Set([
   'DISCORD_BOT_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'GROWTH_API_KEY', 'VOICE_API_KEY',
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'COPILOT_PROVIDER_API_KEY',

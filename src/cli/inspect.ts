@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate as validCron } from 'node-cron';
-import { assertAvailableWorkspace, botPaths, listBots, providers, resolveBotEnv } from '../core/config.js';
+import { assertAvailableWorkspace, botPaths, hasDiscordToken, listBots, providers, resolveBotEnv } from '../core/config.js';
 import { readConversation } from '../core/customization.js';
 import { validateGrowthMaterials } from '../growth/materials.js';
 import { checkDiscordSkills } from '../growth/discord_skills.js';
@@ -72,7 +72,7 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
     for (const dir of Object.values(paths)) assertAvailableWorkspace(dir, id, root, dir !== paths.workspace);
     return statSync(paths.workspace).isDirectory();
   });
-  await check('Discord トークンの設定', () => !!env.DISCORD_BOT_TOKEN && env.DISCORD_BOT_TOKEN !== 'your_bot_token_here');
+  await check('Discord トークンの設定', () => hasDiscordToken(env.DISCORD_BOT_TOKEN));
   await check('プロバイダーの SDK', () => provider !== 'unknown' && !!import.meta.resolve(sdk[provider]));
   if (env.VOICE_ENABLED === '1') {
     const remote = !!env.VOICE_API_BASE_URL;

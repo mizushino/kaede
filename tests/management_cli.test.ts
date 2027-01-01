@@ -13,6 +13,7 @@ import { locations, read, tree, transaction } from '../src/cli/files.js';
 import { doctor } from '../src/cli/inspect.js';
 import { cliLogin } from '../src/cli/login.js';
 import { backup, restore, saveWizard } from '../src/cli/manage.js';
+import { selectSnapshot, stageRestore } from '../src/cli/snapshots.js';
 import { git } from '../src/growth/workspace.js';
 import { workspaceSummary } from '../src/growth/health.js';
 
@@ -472,6 +473,37 @@ test('broken settings are preserved separately and cannot poison the next automa
   const names = fs.readdirSync(p.backups);
   assert.deepEqual(names.filter(id => !id.startsWith('incomplete-')), [good]);
   assert.equal(names.length, 4);
+});
+
+test('publication and restore require a configured token and both bounded conversation files', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }, ['details', 'git', 'n']), root, p.id);
+  const config = read(path.join(p.work, 'config.json'));
+  const limit = 16 * 1024;
+  fs.writeFileSync(path.join(p.work, 'personality.md'), 'x'.repeat(limit));
+  await backup(input(), p);
+  const [good] = fs.readdirSync(p.backups);
+  assert.equal(selectSnapshot(p, input().print), good);
+  const old = '20991231T235959999Z';
+  const dir = path.join(p.backups, old);
+  const data = path.join(dir, 'data');
+  for (const [file, value] of [
+    ['.env', ''], ['.env', 'DISCORD_BOT_TOKEN="   "'], ['.env', 'DISCORD_BOT_TOKEN=your_bot_token_here'],
+    ['workspace/config.json', config + ' '.repeat(limit)],
+    ['workspace/personality.md', undefined], ['workspace/personality.md', 'あ'.repeat(5500)],
+  ] as const) {
+    fs.cpSync(path.join(p.backups, good), dir, { recursive: true });
+    if (value === undefined) fs.unlinkSync(path.join(data, file));
+    else fs.writeFileSync(path.join(data, file), value);
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ bot: p.id, digest: tree(data).digest }));
+    assert.equal(selectSnapshot(p, input().print), good);
+    const stage = fs.mkdtempSync(path.join(root, 'test-'));
+    assert.throws(() => stageRestore(p, old, stage), /この世代/);
+  }
+  fs.writeFileSync(path.join(p.state, '.env'), '');
+  const lines: string[] = [];
+  await backup({ ...input(), print: line => lines.push(line) }, p);
+  assert.match(lines.join(''), /復元対象外.*incomplete-/);
 });
 
 test('only intact legacy snapshots with invalid settings can be skipped in automatic selection', async t => {

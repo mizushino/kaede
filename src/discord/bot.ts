@@ -6,7 +6,7 @@ import {
   type RESTGetAPIApplicationCommandsResult,
 } from 'discord.js';
 import type { startGrowth } from './growth.js';
-import { growthEnabled, sessionScope, voiceSilenceMs } from '../core/config.js';
+import { growthEnabled, hasDiscordToken, sessionScope, voiceSilenceMs } from '../core/config.js';
 import { GuildOverrides } from './guild_overrides.js';
 import { Bot } from '../core/bot.js';
 import type { Messenger } from '../core/messenger.js';
@@ -189,7 +189,7 @@ export class DiscordBot extends Bot {
   async start(): Promise<void> {
     if (this.shuttingDown) return;
     const token = process.env.DISCORD_BOT_TOKEN;
-    if (!token) {
+    if (!hasDiscordToken(token)) {
       logger.error('[BOT] No token found in environment');
       process.exit(1);
     }

@@ -14,8 +14,13 @@ class OversizedText extends Error {}
 
 function readFile(root: string, name: string, limit: number) {
   const file = workspacePath(root, name);
-  if (!fs.existsSync(file)) return;
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  let fd: number;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
   try {
     const info = fs.fstatSync(fd);
     if (!info.isFile() || info.nlink !== 1) throw new Error('Invalid workspace text file');
@@ -34,7 +39,7 @@ type ChatFile = 'config.json' | 'personality.md' | 'AGENTS.md' | 'prompts/chat.m
 type ChatIssue = { file: ChatFile; kind: 'missing' | 'invalid' | 'oversized' | 'unsafe'; detail: string };
 
 // Use fixed names and reasons. Never put file contents, user-supplied keys or paths in diagnostics.
-export function readConversation(root: string) {
+export function readConversation(root: string, { requiredOnly = false, throwOnReadError = false } = {}) {
   const issues: ChatIssue[] = [];
   function read(file: ChatFile) {
     try {
@@ -45,6 +50,7 @@ export function readConversation(root: string) {
       }
       return value;
     } catch (error) {
+      if (throwOnReadError && !(error instanceof OversizedText)) throw error;
       issues.push(error instanceof OversizedText
         ? { file, kind: 'oversized', detail: '16 KiB を超えています' }
         : { file, kind: 'unsafe', detail: '読み取り権限、リンク、ファイルの種類を確認してください' });
@@ -65,8 +71,8 @@ export function readConversation(root: string) {
     }
   }
   const personality = read('personality.md');
-  const document = read('AGENTS.md')?.trim() ?? '';
-  const extra = read('prompts/chat.md')?.trim() ?? '';
+  const document = requiredOnly ? '' : read('AGENTS.md')?.trim() ?? '';
+  const extra = requiredOnly ? '' : read('prompts/chat.md')?.trim() ?? '';
   return { config, decoded, personality, document, extra, issues };
 }
 
