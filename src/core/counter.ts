@@ -13,12 +13,18 @@ const requestLog = z.object({
 }).transform(entry => ({ ...entry, lastUpdated: entry.lastUpdated ?? entry.startedAt }));
 const persisted = z.object({ logs: z.array(requestLog) });
 export type RequestLogEntry = z.infer<typeof requestLog>;
+export interface RequestMeter {
+  readonly sent: number;
+  sentMessages(count?: number): void;
+  trackDelivery?(finished: Promise<void>): void;
+}
 
 const LOG_RETENTION_DAYS = 90;
 const jstDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' });
 
 export class RequestCounter {
   private logs: RequestLogEntry[] = [];
+  private readonly deliveries = new Set<Promise<void>>();
   private storageError?: 'read' | 'write';
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -56,7 +62,7 @@ export class RequestCounter {
   }
 
   /** Each attempt owns its log, even while another channel is sending. */
-  startRequest(model: string, receivedCount: number) {
+  startRequest(model: string, receivedCount: number): RequestMeter {
     const now = new Date().toISOString();
     const entry = { startedAt: now, lastUpdated: now, model, recv: receivedCount, sent: 0 };
     this.pruneOldLogs();
@@ -64,6 +70,10 @@ export class RequestCounter {
     this.scheduleSave();
     return {
       get sent() { return entry.sent; },
+      trackDelivery: finished => {
+        this.deliveries.add(finished);
+        void finished.then(() => this.deliveries.delete(finished));
+      },
       sentMessages: (count = 1) => {
         entry.sent += count;
         entry.lastUpdated = new Date().toISOString();
@@ -112,6 +122,20 @@ export class RequestCounter {
   private pruneOldLogs(): void {
     const cutoff = new Date(Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
     this.logs = this.logs.filter(log => log.startedAt >= cutoff);
+  }
+
+  // The provider can be gone while Discord still owes us a receipt. Wait
+  // once per bot, after closing admission, with one deadline for all sessions.
+  async flushAfterDeliveries(timeoutMs: number) {
+    if (this.deliveries.size) {
+      const timeout = Promise.withResolvers<void>();
+      const timer = setTimeout(timeout.resolve, timeoutMs);
+      try {
+        await Promise.race([Promise.all(this.deliveries), timeout.promise]);
+        if (this.deliveries.size) logger.warn('[COUNTER] Timed out waiting for Discord receipts');
+      } finally { clearTimeout(timer); }
+    }
+    this.flush();
   }
 
   flush(): void {

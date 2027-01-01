@@ -342,7 +342,8 @@ export abstract class Bot {
     this.sessions.clear();
     const results = await Promise.allSettled(sessions.map(async agent => agent.dispose()));
     if (results.some(result => result.status === 'rejected')) logger.warn('[BOT] Failed to close one or more sessions');
-    this.counter.flush();
+    // Leave time for provider and gateway cleanup before the 8 s exit deadline.
+    await this.counter.flushAfterDeliveries(5_000);
     if (this.agentClass && typeof this.agentClass.shutdownProcess === 'function') {
       await this.agentClass.shutdownProcess();
     }

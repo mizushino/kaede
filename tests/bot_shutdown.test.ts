@@ -4,8 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import type { Client, Interaction, Message } from 'discord.js';
+import { TextChannel, type Client, type Interaction, type Message } from 'discord.js';
 import { Bot } from '../src/core/bot.js';
+import { RequestCounter } from '../src/core/counter.js';
+import { beginDelivery, type ActiveRequest } from '../src/core/queue_state.js';
+import { sendDiscordMessage } from '../src/discord/delivery.js';
 import type { Messenger } from '../src/core/messenger.js';
 import { DiscordBot } from '../src/discord/bot.js';
 
@@ -103,6 +106,57 @@ test('shutdown waits for an accepted clear but prevents the waiting turn from re
   await Promise.all([clearing, assert.rejects(opening, /shutting down/), stopping]);
   assert.deepEqual(created, ['channel']);
   assert.equal(shutdownProcess.mock.callCount(), 1);
+});
+
+test('shutdown waits for all submitted Discord sends and flushes their receipts before disconnect', async t => {
+  setup(t);
+  const bot = new DiscordBot();
+  const counter = bot['commands']().counter;
+  const controller = new AbortController();
+  const request = {
+    channelId: '2', model: 'test', queue: [], signal: controller.signal, meter: counter.startRequest('test', 1),
+  };
+  const channel = Object.create(TextChannel.prototype);
+  const receipts = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let count = 0;
+  channel.send = async () => {
+    const index = count++;
+    await receipts[index].promise;
+    return { id: String(index), author: { id: '1', username: 'bot' } };
+  };
+  t.mock.method(bot.discord.channels, 'fetch', async () => channel);
+  const disconnect = t.mock.method(bot.discord, 'destroy', async () => {});
+  const sends = receipts.map(() => sendDiscordMessage(bot.discord, { channelId: '2', content: 'ok' }, request));
+  await setImmediate();
+  assert.equal(count, 2);
+  controller.abort();
+  const stopping = bot.shutdown();
+  receipts[1].resolve();
+  await sends[1];
+  await setImmediate();
+  assert.equal(disconnect.mock.callCount(), 0);
+  receipts[0].resolve();
+  await Promise.all([stopping, ...sends]);
+  assert.equal(disconnect.mock.callCount(), 1);
+  assert.equal(new RequestCounter(process.env.CONFIG_DIR!).getLogs()[0].sent, 2);
+});
+
+test('stalled deliveries share one shutdown deadline and never block the requested exit code', async t => {
+  const { bot } = harness(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const exits: number[] = [];
+  t.mock.method(process, 'exit', (code: number) => exits.push(code));
+  const finish = ['one', 'two'].map(name => beginDelivery({ meter: bot['counter'].startRequest(name, 1) } as ActiveRequest));
+  const pending = bot.shutdownAndExit(75);
+  await setImmediate();
+  t.mock.timers.tick(4999);
+  await setImmediate();
+  assert.deepEqual(exits, []);
+  t.mock.timers.tick(1);
+  await pending;
+  assert.deepEqual(exits, [75]);
+  finish.forEach(done => done());
+  assert.equal(new RequestCounter(process.env.CONFIG_DIR!).getLogs().length, 2);
 });
 
 test('Discord ignores new gateway events and does not log in after shutdown during warmup', async t => {

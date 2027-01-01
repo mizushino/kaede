@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { RequestCounter } from './counter.js';
+import type { RequestMeter } from './counter.js';
 import type { FunctionResult, QueuedMessage, VoiceTurn } from './messages.js';
 import type { ReactionHandler } from './reactions.js';
 import type { DiscordApiRequest, DiscordApiResponse } from './discord_api.js';
@@ -36,7 +36,7 @@ export interface ActiveRequest {
   queue: QueuedMessage[];
   /** Lives across turns, until disposal discards all queued messages. */
   queueLifetime?: AbortSignal;
-  meter: ReturnType<RequestCounter['startRequest']>;
+  meter: RequestMeter;
 }
 
 export function acceptSteeredInput(request: ActiveRequest, message: QueuedMessage['message']) {
@@ -82,6 +82,7 @@ export function stopSpeaking(request?: ActiveRequest) {
 export function beginDelivery(request?: ActiveRequest) {
   if (!request) return () => {};
   const pending = request.delivery ??= { count: 0, finished: Promise.withResolvers<void>() };
+  if (!pending.count) request.meter.trackDelivery?.(pending.finished.promise);
   pending.count++;
   return () => {
     if (--pending.count === 0) {
