@@ -54,6 +54,18 @@ export function hasDiscordOutcome(request: ActiveRequest) {
   return !!(request.meter.sent || request.voiceQueued || request.reacted || request.discordActionCompleted || request.deferred);
 }
 
+// The same guard applies to agent retries and fallbacks inside a provider.
+// Delivery takes precedence over a tool start so the caller can check receipts.
+export function replayStatus(request: ActiveRequest) {
+  if (request.signal?.aborted || request.voice?.signal.aborted) return 'cancelled';
+  if (request.delivery || request.partialSend || request.sendFailed || hasDiscordOutcome(request)) return 'delivery';
+  // Replaying the original input would lose an accepted or pending correction.
+  if (request.toolStarted || request.toolFailed || request.questionAsked || request.inputSteered || request.pendingSteerDrafts) {
+    return 'interrupted';
+  }
+  return 'safe';
+}
+
 // Both tool adapters use the call bound to this turn. A shared chat session
 // does not give a text request permission to stop another channel's speech.
 export function stopSpeaking(request?: ActiveRequest) {

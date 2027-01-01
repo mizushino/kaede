@@ -6,11 +6,10 @@ import type { Messenger } from '../core/messenger.js';
 import { loadPermissionConfig } from '../core/permissions.js';
 import { logger } from '../core/logger.js';
 import { buildIncomingMessagePrompt } from '../core/prompt_helpers.js';
-import { hasDiscordOutcome } from '../core/queue_state.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { BaseAgent, type ModelListing } from './base_agent.js';
-import { CopilotCodeProvider, DEFAULT_REASONING_EFFORT, type CopilotSendErrorAction, type ReasoningEffort } from './copilot.js';
+import { CopilotCodeProvider, DEFAULT_REASONING_EFFORT, type ReasoningEffort } from './copilot.js';
 
 type TokenPricing = {
 	input: string;
@@ -220,6 +219,7 @@ export class CopilotAgent extends BaseAgent {
 
 	private readonly clientManager: CopilotClientManager;
 	protected readonly provider: CopilotCodeProvider;
+	protected readonly providerLabel = 'Copilot';
 	readonly functionLoader: FunctionLoader;
 
 	constructor(messenger: Messenger, workspaceDir: string, model: string, counter: RequestCounter, scheduler: Scheduler | undefined, sessionKey?: string, botUserId?: string) {
@@ -267,39 +267,14 @@ export class CopilotAgent extends BaseAgent {
 		});
 	}
 
-	protected async attemptSend(items: QueuedMessage[], attempt: number): Promise<'done' | 'retry' | 'fatal'> {
-		try {
-			const prompt = this.buildPrompt(items);
-			const attachments = items.flatMap(item => item.attachments ?? []);
-
-			logger.log(`[${this.activeModel}] Sending prompt (attempt ${attempt})`);
-
-			await this.provider.sendPrompt(prompt, { attachments });
-
-			logger.log(`[${this.activeModel}] Processing complete`);
-			return 'done';
-		} catch (err) {
-			const msg = (err as Error).message || '';
-			const request = this.request!;
-			if (request.signal?.aborted) return 'fatal';
-			if (request.delivery || hasDiscordOutcome(request) || request.sendFailed) return 'done';
-			logger.log(`[${this.activeModel}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
-			// Retrying just the original prompt would lose an accepted correction.
-			if (request.toolStarted || request.questionAsked || request.inputSteered) {
-				await this.sendError(request, '処理が中断されました。操作の重複を避けるため再実行していません。');
-				return 'fatal';
-			}
-			const action = await this.provider.handleSendError(err as Error);
-			if (this.shouldRetry(action, attempt)) return 'retry';
-
-			logger.error(`[${this.activeModel}] Error:`, err);
-			await this.sendError(request, 'Copilot の応答を取得できませんでした。');
-			return 'fatal';
-		}
+	protected async sendPrompt(prompt: string, items: QueuedMessage[]) {
+		const attachments = items.flatMap(item => item.attachments ?? []);
+		await this.provider.sendPrompt(prompt, { attachments });
 	}
 
-	private shouldRetry(action: CopilotSendErrorAction, attempt: number): boolean {
-		if (attempt >= this.maxRetries) return false;
+	protected async recoverProvider(error: Error, interrupted: boolean) {
+		if (interrupted) return false;
+		const action = await this.provider.handleSendError(error);
 		return action === 'retry' || action === 'connection';
 	}
 }

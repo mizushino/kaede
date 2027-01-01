@@ -10,6 +10,7 @@ import { BaseProvider } from './provider.js';
 import type { ContextUsageInfo, ElicitationSchema, ProviderOptions } from './provider.js';
 import { logger } from '../core/logger.js';
 import { PromptQueue } from '../core/prompt_queue.js';
+import { replayStatus } from '../core/queue_state.js';
 import { getClaudeDiscordAllowedTools } from '../core/tool_contract.js';
 
 const require_ = createRequire(import.meta.url);
@@ -271,6 +272,7 @@ export class ClaudeCodeProvider extends BaseProvider {
   }
 
   async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
+    const request = this.context.messenger.activeRequest;
     const requestedModel = options?.model?.trim() || undefined;
     const requestedEffort = this.resolveEffort(options);
 
@@ -279,7 +281,7 @@ export class ClaudeCodeProvider extends BaseProvider {
         await this.runTurn(prompt, options, requestedModel, requestedEffort);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (!requestedModel || !this.isModelSelectionErrorMessage(message)) {
+        if (!requestedModel || !this.isModelSelectionErrorMessage(message) || (request && replayStatus(request) !== 'safe')) {
           throw err;
         }
 

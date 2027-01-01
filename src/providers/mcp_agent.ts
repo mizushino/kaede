@@ -3,11 +3,10 @@ import type { Messenger } from '../core/messenger.js';
 import type { QueuedMessage } from '../core/messages.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
-import { bindMcpQueue, hasDiscordOutcome } from '../core/queue_state.js';
+import { bindMcpQueue } from '../core/queue_state.js';
 import { buildIncomingMessagePrompt, discordInstructions } from '../core/prompt_helpers.js';
 import { BaseProvider } from './provider.js';
 import { BaseAgent } from './base_agent.js';
-import { logger } from '../core/logger.js';
 
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -66,47 +65,23 @@ export class McpAgent extends BaseAgent {
     });
   }
 
-  protected async attemptSend(items: QueuedMessage[], attempt: number): Promise<'done' | 'retry' | 'fatal'> {
-    const tag = this.logTag();
+  protected async sendPrompt(prompt: string) {
+    const unbindQueue = bindMcpQueue(this.sessionKey, this.request!);
     try {
-      const prompt = this.buildPrompt(items);
-      logger.log(`[${tag}] Sending prompt (attempt ${attempt})`);
-
-      const unbindQueue = bindMcpQueue(this.sessionKey, this.request!);
-      try {
-        await this.provider.sendPrompt(prompt, {
-          model: this.activeModel || undefined,
-          reasoningEffort: this.activeEffort || undefined,
-        });
-      } finally {
-        unbindQueue();
-      }
-
-      logger.log(`[${tag}] Prompt completed`);
-      return 'done';
-    } catch (err) {
-      const request = this.request!;
-      if (request.signal?.aborted) return 'fatal';
-      if (request.delivery || hasDiscordOutcome(request) || request.sendFailed) return 'done';
-      const msg = (err as Error).message || '';
-      logger.log(`[${tag}] Attempt ${attempt}/${this.maxRetries} failed: ${msg.slice(0, 120)}`);
-
-      this.provider.dispose();
-      const isFatal = msg.toLowerCase().includes(this.config.fatalAuthErrorMatch.toLowerCase()) || attempt >= this.maxRetries;
-      this.provider = this.spawnProvider();
-
-      if (request.toolStarted || request.questionAsked || request.inputSteered) {
-        await this.sendError(request, '処理が中断されました。操作の重複を避けるため再実行していません。');
-        return 'fatal';
-      }
-      if (isFatal) {
-        logger.error(`[${tag}] Error:`, err);
-        await this.sendError(request, 'AI の応答を取得できませんでした。');
-        return 'fatal';
-      }
-
-      return 'retry';
+      await this.provider.sendPrompt(prompt, {
+        model: this.activeModel || undefined,
+        reasoningEffort: this.activeEffort || undefined,
+      });
+    } finally {
+      unbindQueue();
     }
+  }
+
+  protected async recoverProvider(error: Error) {
+    const closing = this.provider.dispose();
+    this.provider = this.spawnProvider();
+    await closing;
+    return !error.message.toLowerCase().includes(this.config.fatalAuthErrorMatch.toLowerCase());
   }
 
   async dispose(): Promise<void> {

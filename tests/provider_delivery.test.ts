@@ -9,6 +9,7 @@ import type { ActiveRequest } from '../src/core/queue_state.js';
 import type { BaseAgent } from '../src/providers/base_agent.js';
 import { McpAgent } from '../src/providers/mcp_agent.js';
 import { ClaudeAgent } from '../src/providers/claude_agent.js';
+import { ClaudeCodeProvider } from '../src/providers/claude.js';
 import { CodexAgent } from '../src/providers/codex_agent.js';
 import { CopilotAgent } from '../src/providers/copilot_agent.js';
 import { AntigravityAgent } from '../src/providers/antigravity_agent.js';
@@ -62,6 +63,42 @@ test('Copilot asks for one missing chat delivery without repeating actions or br
   assert.equal((await stop())?.decision, 'block');
   next.deferred = true;
   assert.equal((await tool('send_message'))?.permissionDecision, 'deny');
+});
+
+test('Claude retries a rejected model only before any tool, delivery or correction', async () => {
+  const messenger = { clearStatus() {}, stopTyping() {} } as Messenger;
+  const provider = new ClaudeCodeProvider({ messenger, channelId: '2', workspaceDir: os.tmpdir(), sessionKey: 'chat' });
+  const rejected = new Error('Issue with the selected model');
+  async function run(fields: Partial<ActiveRequest>, allowFallback = false) {
+    const models: (string | undefined)[] = [];
+    const request: ActiveRequest = { channelId: '2', model: 'selected', queue: [], meter: { sent: 0, sentMessages() {} } };
+    messenger.activeRequest = request;
+    // Keep the real fallback in sendPrompt, replacing only the SDK turn.
+    provider['runTurn'] = async (_prompt, _options, model) => {
+      models.push(model);
+      if (model) {
+        Object.assign(request, fields);
+        throw rejected;
+      }
+    };
+    const result = provider.sendPrompt('test', { model: 'selected' });
+    if (allowFallback) await result;
+    else await assert.rejects(result, rejected);
+    assert.deepEqual(models, allowFallback ? ['selected', undefined] : ['selected']);
+  }
+
+  await run({}, true);
+  await run({ toolStarted: true, meter: { sent: 1, sentMessages() {} } });
+  await run({ toolStarted: true });
+  await run({ toolFailed: true });
+  await run({ meter: { sent: 1, sentMessages() {} } });
+  await run({ delivery: { count: 1, finished: Promise.withResolvers<void>() } });
+  await run({ partialSend: true });
+  await run({ sendFailed: true });
+  await run({ questionAsked: true });
+  await run({ inputSteered: true });
+  await run({ pendingSteerDrafts: [] });
+  await run({ signal: AbortSignal.abort() });
 });
 
 for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, GenericAcpAgent]) {
@@ -128,9 +165,27 @@ for (const Agent of [CopilotAgent, ClaudeAgent, CodexAgent, AntigravityAgent, Ge
     await run(request => { request.reacted = request.sendFailed = true; }, false);
     await run(request => { request.deferred = true; disconnected(); }, true);
     await run(request => { request.questionAsked = true; }, true);
+    await run(request => { request.questionAsked = true; disconnected(); }, false);
+    await run(request => { request.inputSteered = true; disconnected(); }, false);
     await run(request => { request.sendFailed = true; disconnected(); }, false);
     await run(request => { request.meter.sentMessages(); request.partialSend = request.sendFailed = true; }, false);
     assert.match(errors[0], /一部/);
     await run(() => { provider['markToolStarted'](); disconnected(); }, false);
+
+    // A transient failure with no observable effects is still eligible for retry.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    errors.length = 0;
+    let attempts = 0;
+    provider.sendPrompt = async () => {
+      if (++attempts === 1) throw new Error('No tool output found for function call');
+      messenger.activeRequest!.meter.sentMessages();
+    };
+    const pending = agent.processMessage({ id: '2', channelId: '2', requesterId: '3', author: 'person', content: 'retry' }, []);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 1);
+    t.mock.timers.tick(2_000);
+    await pending;
+    assert.equal(attempts, 2);
+    assert.deepEqual(errors, []);
   });
 }

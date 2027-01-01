@@ -1,4 +1,4 @@
-import { hasDiscordOutcome, sameConversation, type ActiveRequest } from '../core/queue_state.js';
+import { hasDiscordOutcome, replayStatus, sameConversation, type ActiveRequest } from '../core/queue_state.js';
 import type { Agent } from '../core/bot.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { IncomingMessage, QueuedMessage } from '../core/messages.js';
@@ -57,7 +57,8 @@ export abstract class BaseAgent implements Agent {
   protected get activeModel() { return this.applied?.model ?? this.model; }
   protected get activeEffort() { return this.applied?.effort ?? this.reasoningEffort; }
   protected processingPromise: Promise<void> | null = null;
-  protected readonly maxRetries = DEFAULT_MAX_RETRIES;
+  private readonly maxRetries = DEFAULT_MAX_RETRIES;
+  protected readonly providerLabel: string = 'AI';
 
   constructor(
     messenger: Messenger,
@@ -80,13 +81,9 @@ export abstract class BaseAgent implements Agent {
   protected abstract get provider(): BaseProvider;
   protected abstract logTag(): string;
   protected abstract buildPrompt(items: QueuedMessage[]): string;
-  /**
-   * Execute one send attempt. Return:
-   * - `done`: provider finished, check actual Discord delivery
-   * - `retry`: schedule another attempt (loop will sleep then retry)
-   * - `fatal`: stop and report the error to the user
-   */
-  protected abstract attemptSend(items: QueuedMessage[], attempt: number): Promise<'done' | 'retry' | 'fatal'>;
+  protected abstract sendPrompt(prompt: string, items: QueuedMessage[]): Promise<void>;
+  /** Recover provider state for subsequent turns and report whether the error is transient. */
+  protected abstract recoverProvider(error: Error, interrupted: boolean): Promise<boolean>;
 
   async setModel(model: string, reasoningEffort?: ReasoningEffort | ''): Promise<void> {
     // The active provider may be in the middle of another user's turn.
@@ -196,6 +193,32 @@ export abstract class BaseAgent implements Agent {
     }
   }
 
+  private async attemptSend(request: ActiveRequest, items: QueuedMessage[], attempt: number) {
+    const tag = this.logTag();
+    try {
+      const prompt = this.buildPrompt(items);
+      logger.log(`[${tag}] Sending prompt (attempt ${attempt})`);
+      await this.sendPrompt(prompt, items);
+      logger.log(`[${tag}] Prompt completed`);
+      return 'done';
+    } catch (cause) {
+      const status = replayStatus(request);
+      if (status === 'cancelled') return 'fatal';
+      if (status === 'delivery') return 'done';
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      logger.log(`[${tag}] Attempt ${attempt}/${this.maxRetries} failed: ${error.message.slice(0, 120)}`);
+      const transient = await this.recoverProvider(error, status === 'interrupted');
+      if (status === 'interrupted') {
+        await this.sendError(request, '処理が中断されました。操作の重複を避けるため再実行していません。');
+        return 'fatal';
+      }
+      if (transient && attempt < this.maxRetries) return 'retry';
+      logger.error(`[${tag}] Error:`, error);
+      await this.sendError(request, `${this.providerLabel} の応答を取得できませんでした。`);
+      return 'fatal';
+    }
+  }
+
   private async sendMessages(items: QueuedMessage[], turn: Omit<ActiveRequest, 'queue' | 'meter'>): Promise<boolean> {
     const received = items.filter(item => item.message.kind !== 'draft').length;
     for (let attempt = 1; attempt <= this.maxRetries && !this.disposed; attempt++) {
@@ -217,7 +240,7 @@ export abstract class BaseAgent implements Agent {
       };
       turn.voice?.signal.addEventListener('abort', cancel, { once: true });
       try {
-        const outcome = await this.attemptSend(items, attempt);
+        const outcome = await this.attemptSend(request, items, attempt);
         if (controller.signal.aborted || outcome === 'fatal') return false;
         if (request.delivery) {
           await waitForDelivery(request, controller.signal);
@@ -239,7 +262,7 @@ export abstract class BaseAgent implements Agent {
           }
         }
         // A completed AI turn is not a Discord receipt. Replaying it can repeat side effects.
-        if (outcome === 'done' || request.toolStarted || request.sendFailed || attempt === this.maxRetries) {
+        if (outcome === 'done' || replayStatus(request) !== 'safe') {
           await this.sendError(request, request.partialSend
             ? '返信の一部しか送信できませんでした。'
             : '返信を送信できませんでした。');
