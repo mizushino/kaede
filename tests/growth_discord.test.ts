@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { TextChannel, type ChatInputCommandInteraction, type Client } from 'discord.js';
+import { MessageManager, TextChannel, type ChatInputCommandInteraction, type Client } from 'discord.js';
 import { logger } from '../src/core/logger.js';
 import { Control } from '../src/growth/control.js';
 import type { ActiveRequest } from '../src/core/queue_state.js';
@@ -232,6 +232,34 @@ function scopeFixture(t: TestContext) {
   };
   return { open, channels, file: path.join(config, 'session-scopes.json') };
 }
+
+test('Discord delivers ratings and withdrawals for uncached replies after restart', async t => {
+  const { open, channels } = scopeFixture(t);
+  const before = channels.forChannel('10');
+  before.record('3', '123', 'おはよう');
+  before.reply('3', '123', '193', 'おはようございます');
+  const bot = open();
+  try {
+    const client = bot.discord;
+    Object.assign(client, { user: { id: '1' } });
+    const channel = Object.create(TextChannel.prototype);
+    Object.defineProperties(channel, {
+      id: { value: '10' }, client: { value: client },
+      guild: { value: { id: '9', client, members: { resolve: () => null } } },
+    });
+    channel.messages = new MessageManager(channel);
+    client.channels.cache.set('10', channel);
+    const store = setupGrowth(client, process.env.CONFIG_DIR!, () => {}).forChannel('10');
+    const event = { guild_id: '9', channel_id: '10', message_id: '193', user_id: '3', emoji: { id: null, name: '👎' } };
+    const actions = client['actions'];
+    actions.MessageReactionAdd.handle({ ...event, member: { user: { id: '3', username: 'test', bot: false } } });
+    assert.match(store.status('3'), /👎 1/);
+    client.users.cache.clear();
+    channel.messages.cache.clear();
+    actions.MessageReactionRemove.handle(event);
+    assert.match(store.status('3'), /👎 0/);
+  } finally { await bot.shutdown(); }
+});
 
 test('text and voice share the effective guild scope while GROWTH stays personal', async t => {
   const { open, channels, file } = scopeFixture(t);

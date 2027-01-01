@@ -2,7 +2,7 @@ import { serveTools } from '../mcp/bridge.js';
 import { createTools } from '../mcp/tools.js';
 import { FunctionService } from '../core/function_service.js';
 import {
-  ApplicationCommandType, Client, GatewayIntentBits, MessageFlags, REST, RESTEvents, Routes,
+  ApplicationCommandType, Client, GatewayIntentBits, MessageFlags, Partials, REST, RESTEvents, Routes,
   type RESTGetAPIApplicationCommandsResult,
 } from 'discord.js';
 import type { startGrowth } from './growth.js';
@@ -35,6 +35,8 @@ export class DiscordBot extends Bot {
     super();
     this.responseFilter = new ResponseFilter(this.configDir);
     this.discord = new Client({
+      // Ratings can arrive after restart, with neither the answer nor the user cached.
+      partials: growthEnabled() ? [Partials.Message, Partials.Reaction, Partials.User] : [],
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
