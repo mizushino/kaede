@@ -8,6 +8,7 @@ import { workspacePath, storageRoot } from './workspace_paths.js';
 export const botId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/;
 export const providers = ['codex', 'claude', 'antigravity', 'copilot', 'acp'] as const;
 export const sessionScope = z.enum(['server', 'channel', 'global']);
+export const responseMode = z.enum(['mention', 'keyword', 'all', 'off']);
 export const apiVoice = z.enum(['custom', 'voice1', 'voice2', 'voice3']);
 export type ApiVoice = z.infer<typeof apiVoice>;
 // Local names are also Discord autocomplete values. "custom" selects the caption.
@@ -77,7 +78,7 @@ export function validatePolicy(input: unknown): Record<string, string> {
   if (data.VOICE_SILENCE_MS !== undefined) voiceSilenceMs(data);
   if (data.VOICE_API_BASE_URL !== undefined) data.VOICE_API_BASE_URL = voiceApiBaseUrl(data.VOICE_API_BASE_URL);
   if (data.VOICE_API_VOICE !== undefined) apiVoice.parse(data.VOICE_API_VOICE);
-  if (data.RESPONSE_MODE) z.enum(['mention', 'keyword', 'all', 'off']).parse(data.RESPONSE_MODE);
+  if (data.RESPONSE_MODE) responseMode.parse(data.RESPONSE_MODE);
   if (data.SESSION_SCOPE) sessionScope.parse(data.SESSION_SCOPE);
   if (data.COPILOT_PROVIDER_WIRE_API !== undefined) z.enum(['completions', 'responses']).parse(data.COPILOT_PROVIDER_WIRE_API);
   if (data.COPILOT_TURN_TIMEOUT_MS !== undefined) copilotTurnTimeout(data);

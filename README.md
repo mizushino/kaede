@@ -352,7 +352,7 @@ npm run voice:check
 
 ### 応答モードと会話履歴
 
-`RESPONSE_MODE` は `mention`（既定）、`all`、`keyword`、`off` から選びます。[`/watch`](#チャンネルごとの応答) で変更したチャンネルでは `CONFIG_DIR/watch.json` の設定が優先されます。
+`RESPONSE_MODE` は `mention`（既定）、`all`、`keyword`、`off` から選びます。[`/watch`](#チャンネルごとの応答) で変更したチャンネルでは `CONFIG_DIR/watch.json` の設定が優先されます。保存に失敗すると設定は変わりません。`/watch` はエラーを表示し、`!watch` は ❌ で知らせます。起動時に既存の `watch.json` を読み込めない場合は、停止設定を守るためテキストの自動応答と設定の上書きを停止します。ファイルや権限を修復後、Bot を再起動してください。
 
 ```dotenv
 RESPONSE_MODE=keyword
@@ -360,7 +360,7 @@ RESPONSE_KEYWORDS=かえで,Kaede
 SESSION_SCOPE=server
 ```
 
-キーワードはカンマ区切りで、大文字と小文字を区別せず部分一致で判定します。`/watch keyword` でキーワードを省略すると `RESPONSE_KEYWORDS` が使われます。
+キーワードはカンマ区切りで、大文字と小文字を区別せず部分一致で判定します。`/watch keyword` と `!watch keyword` でキーワードを省略すると、現在のチャンネルのキーワードを維持します。指定がなければ `RESPONSE_KEYWORDS` を使います。既定のキーワードに戻すには `/watch reset` の後に `/watch keyword` を実行してください。
 
 サーバー内で `/scope` を実行すると、現在の共有範囲を確認できます。`BOT_ADMIN_IDS` に登録した人は、次の操作でそのサーバーの設定を変更できます。
 

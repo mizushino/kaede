@@ -1,6 +1,5 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import type { Commands } from './types.js';
-import { isResponseMode, type ResponseMode } from '../response_filter.js';
 
 export const command = new SlashCommandBuilder()
   .setName('watch')
@@ -20,21 +19,23 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const channelId = interaction.channelId;
   const sub = interaction.options.getSubcommand();
+  let changed: boolean;
+  try {
+    const keywords = sub === 'keyword' ? interaction.options.getString('keywords') : undefined;
+    changed = ctx.responseFilter.update(channelId, sub, keywords);
+  } catch {
+    await interaction.editReply({ content: '❌ 応答設定を保存できませんでした。watch.json と保存先の権限を確認してください。' });
+    return;
+  }
 
   if (sub === 'reset') {
-    const removed = ctx.responseFilter.clearOverride(channelId);
-    const current = ctx.responseFilter.getDefaultMode();
+    const current = ctx.responseFilter.getEffectiveMode(channelId);
     await interaction.editReply({
-      content: removed
+      content: changed
         ? `✅ Reset this channel. Current: \`${current}\``
         : `ℹ️ This channel is already using the default. Current: \`${current}\``,
     });
   } else if (sub === 'keyword') {
-    const keywordsRaw = interaction.options.getString('keywords');
-    const keywords = keywordsRaw
-      ? keywordsRaw.split(',').map(s => s.trim()).filter(Boolean)
-      : undefined;
-    ctx.responseFilter.setOverride(channelId, 'keyword', keywords);
     const effectiveKeywords = ctx.responseFilter.getEffectiveKeywords(channelId);
     const warning = effectiveKeywords.length === 0
       ? '\n⚠️ No keywords are configured. Non-mention messages will be ignored.'
@@ -44,11 +45,6 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
       : '';
     await interaction.editReply({ content: `✅ Current: \`keyword\`${keywordsLine}${warning}` });
   } else {
-    if (!isResponseMode(sub)) {
-      await interaction.editReply({ content: `❌ Invalid mode: \`${sub}\`` });
-      return;
-    }
-    ctx.responseFilter.setOverride(channelId, sub as ResponseMode);
     await interaction.editReply({ content: `✅ Current: \`${sub}\`` });
   }
 }

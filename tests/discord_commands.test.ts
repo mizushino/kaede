@@ -348,6 +348,78 @@ test('stats use calendar days in Japan and preserve the full breakdown in a priv
   assert.doesNotMatch(report, /future|model-90/);
 });
 
+function watchCommands(filter: ResponseFilter) {
+  return {
+    async slash(mode: string, keywords?: string) {
+      let response = '';
+      await dispatch({ responseFilter: filter } as Commands, {
+        commandName: 'watch', channelId: '1', user: { id: '123' },
+        options: { getSubcommand: () => mode, getString: () => keywords ?? null },
+        async deferReply({ flags }: { flags: number }) { assert.equal(flags, MessageFlags.Ephemeral); },
+        async editReply({ content }: { content: string }) { response = content; },
+      } as unknown as ChatInputCommandInteraction);
+      return response;
+    },
+    async text(command: string) {
+      let reaction = '';
+      assert.equal(await textWatch({
+        content: '!watch ' + command, channelId: '1', guildId: '2', author: { id: '123' },
+        async react(emoji: string) { reaction = emoji; },
+      } as unknown as Message, filter), true);
+      return reaction;
+    },
+  };
+}
+
+test('watch only confirms a committed change and leaves the previous channel mode intact on failure', async t => {
+  const dir = fixture(t);
+  const filter = new ResponseFilter(dir);
+  const { slash, text } = watchCommands(filter);
+  assert.equal(await text('off'), '✅');
+  const file = path.join(dir, 'watch.json');
+  const before = fs.readFileSync(file, 'utf8');
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('failed to replace'); });
+  assert.match(await slash('all'), /保存できません/);
+  assert.match(await slash('reset'), /保存できません/);
+  assert.equal(await text('mention'), '❌');
+  assert.equal(await text('reset'), '❌');
+  assert.equal(filter.getEffectiveMode('1'), 'off');
+  assert.equal(new ResponseFilter(dir).getEffectiveMode('1'), 'off');
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(dir), ['watch.json']);
+  rename.mock.restore();
+  assert.match(await slash('reset'), /✅/);
+  assert.equal(new ResponseFilter(dir).getEffectiveMode('1'), 'all');
+});
+
+test('invalid watch data suspends automatic replies and is never overwritten', async t => {
+  const dir = fixture(t);
+  const file = path.join(dir, 'watch.json');
+  for (const broken of ['{"1":', 'null', '[]']) {
+    fs.writeFileSync(file, broken);
+    const filter = new ResponseFilter(dir);
+    assert.equal(filter.getEffectiveMode('1'), 'off');
+    const { slash, text } = watchCommands(filter);
+    assert.match(await slash('reset'), /保存できません/);
+    assert.equal(await text('all'), '❌');
+    assert.equal(fs.readFileSync(file, 'utf8'), broken);
+  }
+});
+
+test('both watch entry points retain omitted keywords and reset to the bot defaults explicitly', async t => {
+  const dir = fixture(t);
+  process.env.RESPONSE_KEYWORDS = 'default';
+  const filter = new ResponseFilter(dir);
+  const { slash, text } = watchCommands(filter);
+  assert.equal(await text('keyword Foo, Bar'), '✅');
+  assert.match(await slash('keyword'), /foo, bar/);
+  await slash('keyword', 'HAZEL');
+  await text('keyword');
+  assert.deepEqual(new ResponseFilter(dir).getEffectiveKeywords('1'), ['hazel']);
+  await text('reset');
+  assert.match(await slash('keyword'), /default/);
+});
+
 test('text watch is standalone, admin-only, and never accepts bots or webhooks', async t => {
   const filter = new ResponseFilter(fixture(t));
   const message = (content: string, id='123', bot=false, webhookId?:string) => ({

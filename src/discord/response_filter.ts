@@ -1,127 +1,106 @@
-import fs from 'fs';
-import path from 'path';
 import type { Message } from 'discord.js';
+import { z } from 'zod';
+import { responseMode } from '../core/config.js';
 import { logger } from '../core/logger.js';
+import { readState, writeState } from '../core/state_file.js';
 
-export type ResponseMode = 'all' | 'mention' | 'keyword' | 'off';
+export type ResponseMode = z.infer<typeof responseMode>;
 
-const VALID_MODES: ResponseMode[] = ['all', 'mention', 'keyword', 'off'];
-
-export function isResponseMode(value: string): value is ResponseMode {
-  return (VALID_MODES as string[]).includes(value);
+function cleanKeywords(values: string[]) {
+  return values.map(k => k.trim().toLowerCase()).filter(Boolean);
 }
 
-interface ChannelOverride {
-  mode: ResponseMode;
-  keywords?: string[];
-}
+const channelOverride = z.object({
+  mode: responseMode,
+  keywords: z.array(z.string()).transform(cleanKeywords).optional().catch(undefined),
+});
+type ChannelOverride = z.infer<typeof channelOverride>;
 
-interface OverridesFile {
-  [channelId: string]: ChannelOverride;
+function loadOverrides(dir: string) {
+  const raw = readState(dir, 'watch.json');
+  const overrides: Record<string, ChannelOverride> = {};
+  if (raw === undefined) return overrides;
+  // Legacy files can contain old string entries alongside valid channel objects.
+  const entries = z.record(z.string(), z.unknown()).parse(raw);
+  for (const [id, value] of Object.entries(entries)) {
+    const entry = channelOverride.safeParse(value);
+    if (entry.success) overrides[id] = entry.data;
+  }
+  return overrides;
 }
 
 export class ResponseFilter {
   private readonly defaultMode: ResponseMode;
   private readonly keywords: string[];
-  private readonly overridesPath: string;
-  private overrides: OverridesFile = {};
+  private overrides?: Record<string, ChannelOverride>;
 
-  constructor(configDir: string) {
-    const rawMode = (process.env.RESPONSE_MODE || 'mention').toLowerCase();
-    this.defaultMode = isResponseMode(rawMode) ? rawMode : 'mention';
-
-    const explicit = (process.env.RESPONSE_KEYWORDS || '')
-      .split(',')
-      .map(s => s.trim())
-      .filter(s => s.length > 0);
-    this.keywords = explicit.map(k => k.toLowerCase());
-
-    this.overridesPath = path.join(configDir, 'watch.json');
-    this.load();
-
-    logger.log(`[FILTER] Default mode: ${this.defaultMode} | keywords: ${this.keywords.join(',') || '(none)'}`);
-    if (this.keywords.length === 0 && this.usesKeywordMode()) {
-      logger.error('[FILTER] WARNING: keyword mode is configured but no RESPONSE_KEYWORDS provided. Non-mention messages will be ignored.');
-    }
-  }
-
-  private usesKeywordMode(): boolean {
-    if (this.defaultMode === 'keyword') return true;
-    return Object.values(this.overrides).some(override => override.mode === 'keyword');
-  }
-
-  private load(): void {
+  constructor(private readonly configDir: string) {
+    this.defaultMode = responseMode.safeParse(process.env.RESPONSE_MODE?.toLowerCase()).data ?? 'mention';
+    this.keywords = cleanKeywords((process.env.RESPONSE_KEYWORDS ?? '').split(','));
     try {
-      if (fs.existsSync(this.overridesPath)) {
-        const raw = JSON.parse(fs.readFileSync(this.overridesPath, 'utf-8')) as OverridesFile;
-        const cleaned: OverridesFile = {};
-        for (const [k, v] of Object.entries(raw)) {
-          if (v && typeof v === 'object' && isResponseMode(v.mode)) {
-            const keywords = Array.isArray(v.keywords)
-              ? v.keywords.map(s => String(s).trim().toLowerCase()).filter(Boolean)
-              : undefined;
-            cleaned[k] = { mode: v.mode, keywords };
-          }
-        }
-        this.overrides = cleaned;
-      }
-    } catch (err) {
-      logger.error('[FILTER] Failed to load overrides:', err);
+      this.overrides = loadOverrides(configDir);
+    } catch {
+      logger.error('[FILTER] watch.json を読み込めないため、自動応答と設定の上書きを停止しました。');
+      return;
     }
-  }
-
-  private save(): void {
-    try {
-      fs.writeFileSync(this.overridesPath, JSON.stringify(this.overrides, null, 2));
-    } catch (err) {
-      logger.error('[FILTER] Failed to save overrides:', err);
+    logger.log('[FILTER] Default mode: ' + this.defaultMode);
+    if (!this.keywords.length && (this.defaultMode === 'keyword' ||
+        Object.values(this.overrides).some(o => o.mode === 'keyword' && !o.keywords?.length))) {
+      logger.warn('[FILTER] キーワードが空のチャンネルではメンションと返信だけに反応します。');
     }
   }
 
   getEffectiveMode(channelId: string): ResponseMode {
-    return this.overrides[channelId]?.mode ?? this.defaultMode;
+    return this.overrides ? this.getOverride(channelId) ?? this.defaultMode : 'off';
   }
 
-  getDefaultMode(): ResponseMode {
+  getOverride(channelId: string) {
+    return this.overrides?.[channelId]?.mode;
+  }
+
+  getDefaultMode() {
     return this.defaultMode;
   }
 
-  getOverride(channelId: string): ResponseMode | undefined {
-    return this.overrides[channelId]?.mode;
+  getChannelKeywords(channelId: string) {
+    return this.overrides?.[channelId]?.keywords?.slice();
   }
 
-  getChannelKeywords(channelId: string): string[] | undefined {
-    const keywords = this.overrides[channelId]?.keywords;
-    return keywords ? [...keywords] : undefined;
-  }
-
-  getKeywords(): string[] {
-    return [...this.keywords];
+  getKeywords() {
+    return this.keywords.slice();
   }
 
   getEffectiveKeywords(channelId: string): string[] {
-    const channelKeywords = this.overrides[channelId]?.keywords;
-    if (channelKeywords && channelKeywords.length > 0) return [...channelKeywords];
-    return this.getKeywords();
+    const words = this.getChannelKeywords(channelId);
+    return words?.length ? words : this.getKeywords();
   }
 
-  setOverride(channelId: string, mode: ResponseMode, keywords?: string[]): void {
-    const cleanedKeywords = (keywords || [])
-      .map(k => k.trim().toLowerCase())
-      .filter(Boolean);
-    this.overrides[channelId] = mode === 'keyword' && cleanedKeywords.length > 0
-      ? { mode, keywords: cleanedKeywords }
-      : { mode };
-    this.save();
-    if (mode === 'keyword' && this.getEffectiveKeywords(channelId).length === 0) {
-      logger.error(`[FILTER] WARNING: channel ${channelId} set to keyword mode but no keywords are configured. Non-mention messages will be ignored.`);
+  // Both command forms use the same reset and omitted-keyword semantics.
+  update(channelId: string, mode: string, keywords?: string | null) {
+    if (mode === 'reset') return this.clearOverride(channelId);
+    this.setOverride(channelId, responseMode.parse(mode), keywords?.split(','));
+    return true;
+  }
+
+  setOverride(channelId: string, mode: ResponseMode, keywords?: string[]) {
+    const words = keywords === undefined ? this.overrides?.[channelId]?.keywords : cleanKeywords(keywords);
+    this.commit(channelId, mode === 'keyword' && words?.length ? { mode, keywords: words } : { mode });
+  }
+
+  clearOverride(channelId: string) {
+    return this.commit(channelId, undefined);
+  }
+
+  private commit(channelId: string, value: ChannelOverride | undefined) {
+    if (!this.overrides) throw new Error('Cannot overwrite unreadable watch settings');
+    const next = { ...this.overrides };
+    if (value) next[channelId] = value;
+    else {
+      if (!Object.hasOwn(next, channelId)) return false;
+      delete next[channelId];
     }
-  }
-
-  clearOverride(channelId: string): boolean {
-    if (!(channelId in this.overrides)) return false;
-    delete this.overrides[channelId];
-    this.save();
+    writeState(this.configDir, 'watch.json', next);
+    this.overrides = next;
     return true;
   }
 

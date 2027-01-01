@@ -6,7 +6,7 @@ import type { IncomingMessage } from '../core/messages.js';
 import type { GrowthChannels, GrowthStore } from '../growth/store.js';
 import { logger } from '../core/logger.js';
 import { canManageChannel } from '../security/admin.js';
-import { isResponseMode, type ResponseFilter } from './response_filter.js';
+import type { ResponseFilter } from './response_filter.js';
 
 export interface MessageContext {
   filter: ResponseFilter;
@@ -22,10 +22,14 @@ export function textWatch(message: Message, filter: ResponseFilter) {
   if (!match) return false;
   if (!message.guildId || message.author.bot || message.webhookId ||
       !canManageChannel(message.author.id, !!message.member?.permissionsIn(message.channelId).has(PermissionFlagsBits.ManageChannels))) return true;
-  const mode = match[1].toLowerCase();
-  if (mode === 'reset') filter.clearOverride(message.channelId);
-  else if (isResponseMode(mode)) filter.setOverride(message.channelId, mode, match[2]?.split(','));
-  return message.react('✅').then(() => true, () => true);
+  let reaction = '✅';
+  try {
+    filter.update(message.channelId, match[1].toLowerCase(), match[2]);
+  } catch {
+    logger.warn('[FILTER] watch.json に設定を保存できませんでした。');
+    reaction = '❌';
+  }
+  return message.react(reaction).then(() => true, () => true);
 }
 
 export async function receive(ctx: MessageContext, message: Message) {
