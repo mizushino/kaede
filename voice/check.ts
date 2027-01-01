@@ -70,7 +70,7 @@ try {
 
 async function checkSpeech(speech: Speech) {
   const start = performance.now();
-  const tts = selected && speech.forVoice ? speech.forVoice(selected) : speech;
+  const tts = selected ? speech.forVoice(selected) : speech;
   const audio = streamReply(tts, ['[calm] こんにちは、今日はいい天気ですね。'], signal);
   const frames: Buffer[] = [];
   let first = 0;

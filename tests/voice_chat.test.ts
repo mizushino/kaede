@@ -52,6 +52,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const previous = process.env;
   process.env = { ...previous, CONFIG_DIR: workspace, AGENT_MODEL: 'chat', BOT_ADMIN_IDS: '3', GROWTH_MODEL: 'private' };
   const speech: Speech = {
+    forVoice() { return this; },
     ready: t.mock.fn(async () => {}),
     transcribe: t.mock.fn(async (pcm: Buffer) => pcm.toString()),
     synthesize: t.mock.fn(async (text: string) => Buffer.from(irodoriTranscript(text))),
@@ -564,7 +565,7 @@ test('a removed reference falls back to custom until the voice returns or the ad
   await setImmediate();
   assert.deepEqual(f.played, ['返事テスト。']);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { '123': 'voice1' });
-  Object.assign(f.speech, { localVoices: undefined, forVoice: undefined });
+  Object.assign(f.speech, { localVoices: undefined });
   f.restart();
   assert.match(await f.setVoice('custom'), /設定しました/);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
@@ -814,6 +815,26 @@ test('voice changes apply to the next reply, with one preset for all tagged chun
   assert.equal(bodies[2].voice_caption, fs.readFileSync('voice/description.txt', 'utf8').trim());
   assert.equal(f.connect.mock.callCount(), 1);
 });
+
+for (const hasReference of [false, true]) {
+  test(`local custom selection validates its caption before saving with ${hasReference ? 1 : 0} references`, async t => {
+    const f = fixture(t);
+    const file = path.join(f.workspace, 'local-voices.json');
+    const caption = path.join(f.workspace, 'voice/description.txt');
+    fs.writeFileSync(file, '{"123":"あおい"}');
+    fs.mkdirSync(path.dirname(caption));
+    const local = createSpeech({}, f.workspace, hasReference ? { あおい: 'a.gguf' } : {});
+    Object.assign(f.speech, local);
+    f.restart();
+    assert.match(await f.setVoice('custom'), /準備できません/);
+    fs.writeFileSync(caption, ' '.repeat(10));
+    assert.match(await f.setVoice('custom'), /準備できません/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { '123': 'あおい' });
+    fs.writeFileSync(caption, '穏やかな声。');
+    assert.match(await f.setVoice('custom'), /設定しました/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
+  });
+}
 
 test('failed custom preparation or save keeps the previous voice and hides internal errors', async t => {
   const f = fixture(t);

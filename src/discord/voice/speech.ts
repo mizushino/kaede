@@ -24,7 +24,7 @@ export interface Speech extends Synthesis {
   readonly remoteVoice?: ApiVoice;
   readonly localVoices?: readonly string[];
   readonly localDevice?: 'CPU' | 'GPU';
-  forVoice?(voice: string): Synthesis;
+  forVoice(voice: string): Synthesis;
   ready(signal: AbortSignal): Promise<void>;
   startRecognition?(signal: AbortSignal): Recognition | undefined;
   transcribe(pcm: Buffer, signal: AbortSignal): Promise<string>;
@@ -110,8 +110,9 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
     ? remoteSynthesis(voiceApiBaseUrl(env.VOICE_API_BASE_URL), env, root)
     : new IrodoriTTS(root, local);
   return {
-    ...('remoteVoice' in tts ? { remoteVoice: tts.remoteVoice, forVoice: tts.forVoice } :
-      localVoices.length ? { localVoices, forVoice: (voice: string) => tts.forVoice(voice) } : {}),
+    ...('remoteVoice' in tts ? { remoteVoice: tts.remoteVoice } : localVoices.length ? { localVoices } : {}),
+    // Even a local installation with only "custom" must validate its caption.
+    forVoice: voice => tts.forVoice(voice),
     get localDevice() { return tts instanceof IrodoriTTS ? tts.device : undefined; },
     async ready(signal) {
       await Promise.all([asr.ready(signal), tts.ready(signal)]);

@@ -38,9 +38,9 @@ test('selecting another voice preserves the API key and keeps the default and ot
   const speech = createSpeech(env);
   t.after(() => speech.close());
   delete env.VOICE_API_KEY;
-  const preset = speech.forVoice!('voice2');
-  const designed = speech.forVoice!('custom');
-  assert.equal(speech.forVoice!('voice2'), preset);
+  const preset = speech.forVoice('voice2');
+  const designed = speech.forVoice('custom');
+  assert.equal(speech.forVoice('voice2'), preset);
   assert.equal(speech.remoteVoice, 'voice1');
   await Promise.all([preset, designed, speech].map(source => source.synthesize('こんにちは。', signal)));
   assert.ok(requests.every(request => request.headers.get('Authorization') === 'Bearer test-key'));
@@ -58,12 +58,11 @@ test('a missing custom description leaves presets usable and closing cancels eve
     pending.addEventListener('abort', () => reject(pending.reason), { once: true });
   }));
   const speech = createSpeech({ VOICE_API_BASE_URL: base, VOICE_API_VOICE: 'voice1' }, '/no-voice-files');
-  assert.throws(() => speech.forVoice!('custom'), { code: 'ENOENT' });
+  assert.throws(() => speech.forVoice('custom'), { code: 'ENOENT' });
   const first = speech.synthesize('こんにちは。', signal);
-  const second = speech.forVoice!('voice3').synthesize('こんばんは。', signal);
+  const second = speech.forVoice('voice3').synthesize('こんばんは。', signal);
   speech.close();
   await Promise.all([first, second].map(call => assert.rejects(call, { name: 'AbortError' })));
-  assert.equal(createSpeech({}).forVoice, undefined);
 });
 
 test('remote TTS prefers irodori-tts and duplicates 48 kHz mono PCM into stereo frames', async () => {
@@ -199,9 +198,9 @@ test('voices selected before and after ready share the negotiated model per bot 
   const speech = createSpeech({ VOICE_API_BASE_URL: base, VOICE_API_VOICE: 'voice1' });
   const other = createSpeech({ VOICE_API_BASE_URL: 'https://other.example/v1', VOICE_API_VOICE: 'voice2' });
   t.after(() => { speech.close(); other.close(); });
-  const before = speech.forVoice!('voice2');
+  const before = speech.forVoice('voice2');
   await speech.ready(signal);
-  const after = speech.forVoice!('voice3');
+  const after = speech.forVoice('voice3');
   await other.ready(signal);
   const fields = { input: 'こんにちは。', language: 'ja', seed: 42, response_format: 'pcm' };
   const standard = { ...fields, model: 'irodori-tts', sample_rate: 48_000 };

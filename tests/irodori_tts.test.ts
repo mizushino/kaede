@@ -51,7 +51,7 @@ for line in sys.stdin:
     t.after(() => speech.close());
     const signal = AbortSignal.timeout(10_000);
     assert.equal(speech.remoteVoice, undefined);
-    assert.equal(speech.forVoice, undefined);
+    assert.throws(() => speech.forVoice('unknown'), /Unknown local voice/);
     await speech.ready(signal);
     assert.equal(speech.localDevice, 'CPU');
     const stream = speech.startRecognition!(signal)!;
@@ -61,7 +61,7 @@ for line in sys.stdin:
     assert.equal(await stream.finish(), '聞こえます');
     controller.abort();
     await assert.rejects(pending, { name: 'AbortError' });
-    const output = await speech.synthesize('[shy] <soft>こんにちは。</soft>', signal);
+    const output = await speech.forVoice('custom').synthesize('[shy] <soft>こんにちは。</soft>', signal);
     assert.deepEqual(Array.from({ length: output.length / 2 }, (_, i) => output.readInt16LE(i * 2)),
       [-32768, -32768, 32767, 32767, -3, -3]);
     assert.equal(fetch.mock.callCount(), 0);
@@ -128,16 +128,16 @@ for line in sys.stdin:
     assert.equal(speech.localDevice, undefined);
     assert.deepEqual(speech.localVoices, Object.keys(refs));
     assert.equal(speech.remoteVoice, undefined);
-    assert.throws(() => speech.forVoice!('constructor'), /Unknown local voice/);
+    assert.throws(() => speech.forVoice('constructor'), /Unknown local voice/);
     await speech.ready(signal);
     assert.equal(speech.localDevice, 'GPU');
-    const first = speech.forVoice!('あおい = 2');
-    const second = speech.forVoice!('none');
-    assert.throws(() => speech.forVoice!('custom'), { code: 'ENOENT' });
+    const first = speech.forVoice('あおい = 2');
+    const second = speech.forVoice('none');
+    assert.throws(() => speech.forVoice('custom'), { code: 'ENOENT' });
     await first.synthesize('first', signal);
     fs.writeFileSync(path.join(root, 'voice/description.txt'), '柔らかい声。');
     const [audio] = await Promise.all([
-      speech.forVoice!('custom').synthesize('[calm] こんにちは。', signal),
+      speech.forVoice('custom').synthesize('[calm] こんにちは。', signal),
       first.synthesize('first', signal),
       second.stream('second', signal, () => {}),
     ]);

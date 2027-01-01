@@ -161,7 +161,7 @@ export class VoiceChat {
       return '指定したローカルの参照音声は未登録です。`.voice/references/あおい.m4a` のように配置して Bot を再起動し、拡張子を除いた名前を指定してください。';
     }
     try {
-      this.speech.forVoice?.(voice);
+      this.speech.forVoice(voice);
     } catch {
       return '声を準備できませんでした。custom の場合は voice/description.txt を確認してください。';
     }
@@ -239,7 +239,7 @@ export class VoiceChat {
       connected: false, pending: 0, reported,
       recognition: new RecognitionQueue(this.speech, (speaker, at, heard) => this.submit(room, speaker, at, heard)),
       playback: new PlaybackQueue({
-        synthesis: () => this.speech.forVoice?.(this.currentVoice(guildId)) ?? this.speech,
+        synthesis: () => this.speech.forVoice(this.currentVoice(guildId)),
         play: (...args) => room.transport!.play(...args),
         checkChannel: () => { if (!channel.speakable) this.end(room); },
         played: () => { room.problem = undefined; },
