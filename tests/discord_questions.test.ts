@@ -469,12 +469,18 @@ test('deleting any kind of Discord question releases the wait without consuming 
   assert.deepEqual(edits, []);
 });
 
-test('required form booleans distinguish rejection, approval and timeout', async t => {
-  const { messenger, prompt, react } = fixture(t);
+test('form booleans distinguish rejection, approval, deletion and timeout', async t => {
+  const { messenger, prompt, react, remove } = fixture(t);
   const ask = (timeout: number) => elicit(messenger, '設定', {
     properties: { enabled: { type: 'boolean', default: true } }, required: ['enabled'],
   }, timeout);
   assert.deepEqual(await ask(10), { action: 'cancel' });
+  const pending = prompt();
+  const optional = elicit(messenger, '設定', {
+    properties: { enabled: { type: 'boolean', default: true } },
+  }, 1000);
+  remove(await pending);
+  assert.deepEqual(await optional, { action: 'cancel' });
   for (const emoji of ['❌', '✅']) {
     const ready = prompt();
     const result = ask(1000);

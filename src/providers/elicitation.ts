@@ -35,7 +35,7 @@ function fieldValue(field: ElicitationSchemaProperty, value: unknown) {
     if (field.maximum !== undefined && value > field.maximum) return;
     return value;
   }
-  if (field.type && field.type !== 'string' || typeof value !== 'string') return;
+  if ((field.type && field.type !== 'string') || typeof value !== 'string') return;
   if (field.enum && !field.enum.includes(value)) return;
   if (field.oneOf && !field.oneOf.some(option => option.const === value)) return;
   if (field.minLength !== undefined && [...value].length < field.minLength) return;
@@ -65,6 +65,8 @@ export async function elicit(messenger: Messenger, message: string, schema: Elic
     let input: unknown;
     if (field.type === 'boolean') {
       input = await messenger.requestConfirmation(prompt, timeoutMs);
+      // A timeout or deleted prompt must never supply an affirmative default.
+      if (input === undefined) return { action: 'cancel' };
     } else {
       const choices = field.oneOf?.map(option => option.title ?? option.const ?? '') ?? field.enum;
       if (choices && (!choices.length || choices.some(c => !c) || new Set(choices).size !== choices.length)) {
@@ -72,8 +74,9 @@ export async function elicit(messenger: Messenger, message: string, schema: Elic
       }
       const { answer } = await messenger.requestUserInput(prompt, choices, !choices);
       if (answer.trim()) {
-        if (choices && !choices.includes(answer)) return { action: 'cancel' };
-        input = field.oneOf ? field.oneOf[choices!.indexOf(answer)].const : answer;
+        const index = choices?.indexOf(answer);
+        if (index === -1) return { action: 'cancel' };
+        input = index !== undefined && field.oneOf ? field.oneOf[index].const : answer;
       }
     }
     if (signal?.aborted) return { action: 'cancel' };
@@ -88,4 +91,3 @@ export async function elicit(messenger: Messenger, message: string, schema: Elic
   }
   return { action: 'accept', content };
 }
-
