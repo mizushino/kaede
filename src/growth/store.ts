@@ -15,7 +15,7 @@ import { execute, excerpt, isVoiceExperience, previewSchema, recall, voiceContex
 import { isPaused } from './stop.js';
 
 function hasReply(event: Experience, id: string) {
-  return event.replyId === id || event.voiceContext?.some(part => part.replyId === id);
+  return event.replyId === id || event.additionalReplyIds?.includes(id) || event.voiceContext?.some(part => part.replyId === id);
 }
 
 // Keep the latest answer in the usual fields for ratings and local learning.
@@ -193,7 +193,7 @@ export class GrowthStore {
     };
   }
 
-  reply(user: string, questionId: string, replyId: string, content: string) {
+  reply(user: string, questionId: string, replyId: string, content: string, additionalIds?: string[]) {
     const p = this.profiles.read(user);
     const e = p?.events.find(event => event.id === questionId);
     if (!p || !e) return;
@@ -204,6 +204,8 @@ export class GrowthStore {
       if (e.replyId !== replyId) keepPreviousAnswer(e);
     }
     e.replyId = replyId;
+    e.additionalReplyIds = additionalIds?.length ? additionalIds : undefined;
+    delete e.chunkFeedback;
     e.answer = answer;
     e.replyAt = Date.now();
     // An explicit preference was verified from the user's words alone.
@@ -214,8 +216,23 @@ export class GrowthStore {
   feedback(user: string, replyId: string, value: 'up' | 'down', remove = false) {
     const p = this.profiles.read(user);
     const e = p?.events.find(event => hasReply(event, replyId));
-    if (!p || !e || (remove ? e.feedback !== value : e.feedback === value)) return;
-    e.feedback = remove ? undefined : value;
+    if (!p || !e) return;
+    let next = remove ? undefined : value;
+    if (e.additionalReplyIds) {
+      // One answer has one rating. Keep the latest remaining reaction when
+      // the requester removes a vote on just one of its Discord messages.
+      const votes = e.chunkFeedback ??= [];
+      const index = votes.findIndex(v => v.replyId === replyId && v.value === value);
+      if (remove !== (index >= 0)) return;
+      if (remove) votes.splice(index, 1);
+      else votes.push({ replyId, value });
+      next = votes.at(-1)?.value;
+      if (e.feedback === next) {
+        this.profiles.save(user, p, { mirror: false });
+        return;
+      }
+    } else if (remove ? e.feedback !== value : e.feedback === value) return;
+    e.feedback = next;
     if (e.feedback === 'down') e.downAt = Date.now();
     else delete e.downAt;
     syncPendingRating(e);

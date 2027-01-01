@@ -31,6 +31,8 @@ export type Experience = {
   // Intermediate replies and clarifications, between question and answer.
   voiceContext?: { role: 'user' | 'assistant'; text: string; replyId?: string }[];
   replyId?: string;
+  additionalReplyIds?: string[];
+  chunkFeedback?: { replyId: string; value: 'up' | 'down' }[];
   answer?: string;
   replyAt?: number;
   feedback?: 'up' | 'down';

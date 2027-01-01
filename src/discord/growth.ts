@@ -58,9 +58,9 @@ export function startGrowth(client: Client, dir: string, reset: ResetSession) {
 
 export function setupGrowth(client: Client, dir: string, reset: ResetSession) {
   const channels = new GrowthChannels(dir, client.user!.id, createPlanner(process.env), () => activeRevision(process.env));
-  observeReplies(client, (channel, user, source, id, content) => {
+  observeReplies(client, (channel, user, source, id, content, additionalIds) => {
     try {
-      channels.forChannel(channel).reply(user, source, id, content);
+      channels.forChannel(channel).reply(user, source, id, content, additionalIds);
     } catch { logger.warn('[Growth] Failed to capture reply'); }
   });
   for (const event of ['messageReactionAdd', 'messageReactionRemove'] as const) {

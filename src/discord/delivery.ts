@@ -10,7 +10,7 @@ import type { SendMessageResult } from '../core/messenger.js';
 import { beginDelivery, type ActiveRequest, type Reply } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
 
-type ReplyObserver = (channel: string, user: string, source: string, id: string, content: string) => void;
+type ReplyObserver = (channel: string, user: string, source: string, id: string, content: string, additionalIds?: string[]) => void;
 const observers = new WeakMap<Client, ReplyObserver>();
 export function observeReplies(client: Client, observer: ReplyObserver) {
   observers.set(client, observer);
@@ -78,7 +78,7 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
     // acknowledged answer once, tied to the requester of this specific turn.
     const messageId = messageIds[0];
     if (request?.requesterId && request.kind !== 'command' && request.kind !== 'schedule' && replyTo && messageId) {
-      observers.get(client)?.(channelId, request.requesterId, replyTo, messageId, parts.join(''));
+      observers.get(client)?.(channelId, request.requesterId, replyTo, messageId, parts.join(''), messageIds.slice(1));
     }
     return {
       success: true, messagesSent: messageIds.length, channelId, messageId, messageIds,
