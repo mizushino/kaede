@@ -63,6 +63,8 @@ export abstract class Bot {
   protected scheduler?: Scheduler;
   protected sessions = new Map<string, Agent>();
   private readonly clearing = new Map<string, Promise<Agent>>();
+  private shutdownTask?: Promise<void>;
+  protected get shuttingDown() { return this.shutdownTask !== undefined; }
   private processedMessages = new Set<string>();
 
   constructor() {
@@ -177,6 +179,7 @@ export abstract class Bot {
    */
   async warmupProvider(): Promise<void> {
     await this.loadAgentClass();
+    if (this.shuttingDown) return;
     if (this.agentClass && typeof this.agentClass.warmup === 'function') {
       await this.agentClass.warmup();
     }
@@ -187,12 +190,15 @@ export abstract class Bot {
   }
 
   private async openAgent(channelId: string, resolveKey: () => string): Promise<Agent> {
+    if (this.shuttingDown) throw new Error('Bot is shutting down');
     const sessionKey = resolveKey();
     if (!this.agentClass || this.clearing.has(sessionKey)) {
       if (!this.agentClass) await this.loadAgentClass();
       // The caller of /clear handles any deletion error. New requests still
       // need a fresh agent, even if it must resume the old conversation.
       while (this.clearing.has(sessionKey)) await this.clearing.get(sessionKey)!.catch(() => {});
+      // Shutdown may have taken its snapshot while we waited for import or /clear.
+      if (this.shuttingDown) throw new Error('Bot is shutting down');
       if (resolveKey() !== sessionKey) {
         throw new Error('Conversation scope changed while opening the session');
       }
@@ -211,6 +217,7 @@ export abstract class Bot {
   }
 
   protected clearSession(sessionKey: string, channelId: string): Promise<Agent> {
+    if (this.shuttingDown) return Promise.reject(new Error('Bot is shutting down'));
     const pending = this.clearing.get(sessionKey);
     if (pending) return pending;
     const reset = this.deleteAgent(sessionKey, channelId).finally(() => this.clearing.delete(sessionKey));
@@ -265,11 +272,13 @@ export abstract class Bot {
       }
     }
     const { Scheduler } = await import('./scheduler.js');
+    if (this.shuttingDown) return;
     this.scheduler = new Scheduler(file, entry => this.onScheduleFire(entry));
   }
 
   /** Called by Scheduler when a cron job fires. */
   private async onScheduleFire(entry: import('./scheduler.js').ScheduleEntry): Promise<void> {
+    if (this.shuttingDown) return;
     logger.log(`[BOT] Schedule fired: "${entry.id}" → ch:${entry.channelId}`);
     // A scheduled task has no Discord requester. Its stored guild ID must
     // never grant access to the server's shared conversation.
@@ -288,14 +297,19 @@ export abstract class Bot {
     }
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    // Close admission synchronously, even for callbacks fired by the cleanup itself.
+    return this.shutdownTask ??= Promise.resolve().then(() => this.shutdownResources());
+  }
+
+  protected async shutdownResources(): Promise<void> {
     logger.log('[BOT] Shutting down...');
     this.scheduler?.dispose();
     await Promise.allSettled(this.clearing.values());
-    await Promise.all(
-      [...this.sessions.values()].map(agent => agent.dispose())
-    );
+    const sessions = [...this.sessions.values()];
     this.sessions.clear();
+    const results = await Promise.allSettled(sessions.map(async agent => agent.dispose()));
+    if (results.some(result => result.status === 'rejected')) logger.warn('[BOT] Failed to close one or more sessions');
     this.counter.flush();
     if (this.agentClass && typeof this.agentClass.shutdownProcess === 'function') {
       await this.agentClass.shutdownProcess();

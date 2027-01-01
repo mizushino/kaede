@@ -89,6 +89,7 @@ export class DiscordBot extends Bot {
     if (!this.discord.user || !process.env.DISCORD_BOT_TOKEN) return;
     try {
       const body = await definitions(this.commands());
+      if (this.shuttingDown) return;
       let requestedDelay: Promise<number> | undefined;
       const rest = new REST({
         // The daily create limit in the JSON body can outlast the route
@@ -116,10 +117,12 @@ export class DiscordBot extends Bot {
       const current = await rest.get(route) as RESTGetAPIApplicationCommandsResult;
       const installed = new Set(current.filter(c => c.type === ApplicationCommandType.ChatInput).map(c => c.name));
       for (const command of body) {
+        if (this.shuttingDown) return;
         if (!installed.has(command.name)) await rest.post(route, { body: command });
       }
       // Update existing definitions and retire disabled commands at startup.
       // Clearing on shutdown would consume the daily create quota on restart.
+      if (this.shuttingDown) return;
       if (current.length) await rest.put(route, { body });
       logger.log(`[BOT] Successfully registered ${body.length} slash commands`);
     } catch { logger.error('[BOT] Failed to register slash commands'); }
@@ -127,6 +130,7 @@ export class DiscordBot extends Bot {
 
   private async getModelListing(): Promise<import('../providers/base_agent.js').ModelListing> {
     await this.loadAgentClass();
+    if (this.shuttingDown) throw new Error('Bot is shutting down');
     const AgentCtor = this.agentClass as { listModels?: () => Promise<import('../providers/base_agent.js').ModelListing> };
     if (!AgentCtor.listModels) {
       return { models: [], columns: [{ key: 'id', header: 'MODEL' }] };
@@ -147,6 +151,7 @@ export class DiscordBot extends Bot {
 
   private setupEventHandlers(start?: typeof startGrowth): void {
     this.discord.once('clientReady', async () => {
+      if (this.shuttingDown) return;
       logger.log(`[BOT] Ready as ${this.discord.user?.tag}`);
       this.discord.user?.setPresence({ status: 'idle', activities: [] });
       if (start) {
@@ -160,6 +165,7 @@ export class DiscordBot extends Bot {
     });
 
     this.discord.on('interactionCreate', async i => {
+      if (this.shuttingDown) return;
       try {
         if (i.isAutocomplete()) await complete(this.commands(), i);
         else if (i.isChatInputCommand()) await dispatch(this.commands(), i);
@@ -175,11 +181,13 @@ export class DiscordBot extends Bot {
     });
 
     this.discord.on('messageCreate', message => {
+      if (this.shuttingDown) return;
       void receive(this.messageContext(), message).catch(() => logger.warn('[BOT] Could not process incoming message'));
     });
   }
 
   async start(): Promise<void> {
+    if (this.shuttingDown) return;
     const token = process.env.DISCORD_BOT_TOKEN;
     if (!token) {
       logger.error('[BOT] No token found in environment');
@@ -189,6 +197,7 @@ export class DiscordBot extends Bot {
     try {
       if (process.env.VOICE_ENABLED === '1') {
         const { VoiceChat } = await import('./voice/chat.js');
+        if (this.shuttingDown) return;
         logger.log(`[Voice] 発話終了と判定する無音時間は ${voiceSilenceMs()} ms です。`);
         this.voice = new VoiceChat(this.discord, (message, guildId) =>
           processConversation(this.messageContext(), message, guildId),
@@ -201,30 +210,41 @@ export class DiscordBot extends Bot {
       }
       // Only the voice client needs this credential. Do not inherit it into provider tools.
       delete process.env.VOICE_API_KEY;
-      this.setupEventHandlers(growthEnabled() ? (await import('./growth.js')).startGrowth : undefined);
+      const startGrowth = growthEnabled() ? (await import('./growth.js')).startGrowth : undefined;
+      if (this.shuttingDown) return;
+      this.setupEventHandlers(startGrowth);
       await this.prepareScheduler();
+      if (this.shuttingDown) return;
       // Surfaces missing-SDK errors early and warms shared resources
       // (e.g. the Copilot client) before the bot accepts traffic.
       if (this.providerType !== 'copilot') {
-        this.closeBridge = await serveTools(createTools(this.discord, this.scheduler, this.functions));
+        const close = await serveTools(createTools(this.discord, this.scheduler, this.functions));
+        if (this.shuttingDown) return close();
+        this.closeBridge = close;
       }
       await this.warmupProvider();
+      if (this.shuttingDown) return;
       await this.discord.login(token);
+      if (this.shuttingDown) return;
       this.scheduler?.restore();
       logger.log('[BOT] Connected to Discord');
     } catch (error) {
+      if (this.shuttingDown) return;
       logger.error('[BOT] Failed to connect:', error);
       process.exit(1);
     }
   }
 
-  async shutdown(): Promise<void> {
+  protected override async shutdownResources(): Promise<void> {
     clearInterval(this.attachmentSweep);
     this.voice?.close();
     this.voice = undefined;
     this.growth?.stop();
     this.closeBridge?.();
-    await super.shutdown();
-    this.discord.destroy();
+    try {
+      await super.shutdownResources();
+    } finally {
+      await this.discord.destroy();
+    }
   }
 }
