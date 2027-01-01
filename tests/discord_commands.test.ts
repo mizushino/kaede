@@ -11,7 +11,8 @@ import { RequestCounter } from '../src/core/counter.js';
 import { DiscordBot } from '../src/discord/bot.js';
 import { allowed, complete, definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
-import { choices } from '../src/discord/commands/restart.js';
+import { choices, run as restart } from '../src/discord/commands/restart.js';
+import { SWITCH_EXIT } from '../src/cli/supervisor.js';
 import { receive, textWatch, type MessageContext } from '../src/discord/messages.js';
 import { ResponseFilter } from '../src/discord/response_filter.js';
 import { GrowthChannels } from '../src/growth/store.js';
@@ -27,6 +28,35 @@ function fixture(t: TestContext) {
   });
   return dir;
 }
+
+test('restart waits for cleanup and persists sends completed after the command', async t => {
+  const root = fixture(t);
+  delete process.env.pm_id;
+  Object.assign(process.env, {
+    WORKSPACE_DIR: path.join(root, 'work'), CONFIG_DIR: path.join(root, 'state'), TEMPORARY_DIR: path.join(root, 'tmp'),
+  });
+  const bot = new DiscordBot();
+  const ctx = bot['commands']();
+  const exits: number[] = [];
+  t.mock.method(process, 'exit', (code: number) => exits.push(code));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const meter = ctx.counter.startRequest('mock', 1);
+  ctx.counter.flush();
+  await restart(ctx, {
+    options: { getString: () => null }, async deferReply() {}, async editReply() {},
+  } as unknown as ChatInputCommandInteraction);
+  t.mock.timers.tick(500);
+  meter.sentMessages();
+  t.mock.timers.tick(500);
+  assert.deepEqual(exits, []);
+  await bot.shutdown();
+  assert.deepEqual(exits, [0]);
+  assert.equal(new RequestCounter(process.env.CONFIG_DIR!).getLogs()[0].sent, 1);
+  const switching = new DiscordBot();
+  await Promise.all([switching.shutdownAndExit(SWITCH_EXIT), switching.shutdownAndExit()]);
+  t.mock.timers.tick(8000);
+  assert.deepEqual(exits, [0, SWITCH_EXIT]);
+});
 
 test('missing commands register individually and a restart updates the list without clearing it', async t => {
   const root = fixture(t);

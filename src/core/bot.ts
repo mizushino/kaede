@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { logger } from './logger.js';
 import { runtimeConfig, providers } from './config.js';
+import { killAllAcpChildren } from '../providers/acp_children.js';
 
 export type SessionScope = ReturnType<typeof runtimeConfig>['scope'];
 export const AGENT_PROVIDER_TYPES = providers;
@@ -64,6 +65,7 @@ export abstract class Bot {
   protected sessions = new Map<string, Agent>();
   private readonly clearing = new Map<string, Promise<Agent>>();
   private shutdownTask?: Promise<void>;
+  private exiting = false;
   protected get shuttingDown() { return this.shutdownTask !== undefined; }
   private processedMessages = new Set<string>();
 
@@ -295,6 +297,28 @@ export abstract class Bot {
     } catch (err) {
       logger.error(`[BOT] Schedule processing failed for "${entry.id}"`);
     }
+  }
+
+  async shutdownAndExit(code = 0): Promise<void> {
+    if (this.exiting) return;
+    this.exiting = true;
+    // A supervisor switch needs its original exit code even if a provider
+    // hangs during disposal. Keep the deadline alive until shutdown settles.
+    const forceTimer = setTimeout(() => {
+      logger.error('[BOT] Forced exit after timeout');
+      killAllAcpChildren();
+      this.counter.flush();
+      process.exit(code);
+    }, 8_000);
+    try {
+      await this.shutdown();
+    } catch {
+      logger.error('[BOT] Failed to shut down cleanly');
+      this.counter.flush();
+    } finally {
+      clearTimeout(forceTimer);
+    }
+    process.exit(code);
   }
 
   shutdown(): Promise<void> {

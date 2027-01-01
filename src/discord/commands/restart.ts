@@ -25,11 +25,10 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
       return;
     }
   }
-  ctx.counter.flush();
   const exitCode = process.env.pm_id ? SWITCH_EXIT : 0;
   // Writing the supervisor's one-shot request commits us to exiting, even
   // when Discord never acknowledges the notification.
   if (exitCode === SWITCH_EXIT) requestSwitch(name || process.env.AGENT!, interaction.user.id);
-  setTimeout(() => process.exit(exitCode), 1000);
+  setTimeout(() => void ctx.shutdownAndExit(exitCode), 1000);
   await replyWithResult(interaction, '再起動します。');
 }

@@ -17,6 +17,7 @@ export interface Commands {
   functions: FunctionService;
   scheduler?: Scheduler;
   counter: RequestCounter;
+  shutdownAndExit(code: number): Promise<void>;
   model: string;
   providerType: string;
   models(): Promise<ModelListing>;

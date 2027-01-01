@@ -77,6 +77,7 @@ export class DiscordBot extends Bot {
       voiceHistory: channels && ((channel, user) => channels.forChannel(channel).voiceHistory(user)),
       responseFilter: this.responseFilter, promptLoader: this.promptLoader, functions: this.functions,
       scheduler: this.scheduler, counter: this.counter, providerType: this.providerType, model: this.model,
+      shutdownAndExit: code => this.shutdownAndExit(code),
       sessionScope: i => i.guildId ? this.scopeForGuild(i.guildId) : 'personal',
       setSessionScope: (guildId, scope) => this.scopes.set(guildId, scope),
       learning: !!this.growth, growth: async i => this.growth?.handle(i),

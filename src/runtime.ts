@@ -1,27 +1,12 @@
 import { DiscordBot } from './discord/bot.js';
 import { logger } from './core/logger.js';
-import { killAllAcpChildren } from './providers/acp_children.js';
 
 const bot = new DiscordBot();
 bot.start().catch(logger.error);
 
-// Graceful shutdown
-let shuttingDown = false;
-const onShutdown = async (signal?: string) => {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  if (signal) logger.log(`[BOT] Received ${signal}`);
-
-  // Force exit if graceful shutdown hangs
-  const forceTimer = setTimeout(() => {
-    logger.error('[BOT] Forced exit after timeout');
-    killAllAcpChildren();
-    process.kill(process.pid, 'SIGKILL');
-  }, 8_000);
-  forceTimer.unref();
-
-  await bot.shutdown();
-  process.exit(0);
+const onShutdown = (signal: string) => {
+  logger.log(`[BOT] Received ${signal}`);
+  void bot.shutdownAndExit();
 };
 
 process.on('SIGTERM', () => onShutdown('SIGTERM'));

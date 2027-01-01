@@ -16,7 +16,6 @@ function supervisor(t: TestContext) {
   t.after(() => { process.env = original; });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const exits: unknown[] = [];
-  t.mock.method(process, 'exit', (code: unknown) => exits.push(code));
   const writes: string[] = [];
   t.mock.method(fs, 'fstatSync', () => ({ isFile: () => true, nlink: 0, size: writes.length }));
   t.mock.method(fs, 'writeSync', (fd: number, bytes: Buffer) => {
@@ -24,7 +23,7 @@ function supervisor(t: TestContext) {
     writes.push(bytes.toString());
     return bytes.length;
   });
-  const ctx = { counter: { flush() {} } } as unknown as Commands;
+  const ctx = { async shutdownAndExit(code: number) { exits.push(code); } } as unknown as Commands;
   const interaction = {
     commandName: 'restart', user: { id: '123' }, options: { getString: () => 'second' },
     async deferReply() {}, async editReply() {},
