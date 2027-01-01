@@ -104,6 +104,24 @@ test('nightly reflection makes a voice procedure available to other users withou
   assert.deepEqual(b.record('5', '106', '献立')!.hints, []);
 });
 
+test('a sharing restriction in a spoken clarification keeps the lesson local after a restart', async t => {
+  const { a, b, open } = fixture(t, async () => ({
+    source: '101', goal: '献立', lesson: '献立は表形式にする', triggers: ['献立'], steps: ['compare'],
+  }));
+  const turn = a.record('2', '101', '献立の相談', undefined, 'voice')!;
+  turn.clarification!('どんな形式がいい？', 'ここだけで、表形式がいいです');
+  turn.clarification!('何人分？', '二人分');
+  a.reply('2', '101', '102', 'わかりました');
+  await a.reflect('2');
+
+  assert.equal(a.record('2', '103', '献立')!.hints.length, 1);
+  assert.deepEqual(a.record('5', '104', '献立')!.hints, []);
+  assert.deepEqual(b.record('2', '105', '献立')!.hints, []);
+  const restarted = open();
+  assert.equal(restarted.forChannel('10').record('2', '106', '献立')!.hints.length, 1);
+  assert.deepEqual(restarted.forChannel('20').record('5', '107', '献立')!.hints, []);
+});
+
 test('explicit requests are checked immediately and respect withdrawal, pause and failure', async t => {
   const planner = t.mock.fn(async () => null);
   const { a, b, dir } = fixture(t, planner);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -9,7 +9,7 @@ import type { ActiveRequest } from '../src/core/queue_state.js';
 import { checkDiscordSkills } from '../src/growth/discord_skills.js';
 import { validateGrowthMaterials } from '../src/growth/materials.js';
 import { createPlanner } from '../src/growth/planner.js';
-import { GrowthStore } from '../src/growth/store.js';
+import { GrowthChannels, GrowthStore } from '../src/growth/store.js';
 import { digest } from '../src/growth/strategy.js';
 
 const linux = { skip: process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch) };
@@ -73,6 +73,63 @@ test('failed live edits cannot become successful training examples even when the
   assert.match(await store.reflect('50'), /習得 1/);
   other.functionResult(key, true);
   assert.match(store.status('50'), /習得 0/);
+});
+
+test('a late live failure withdraws even an archived procedure from the profile and its recovery copy', async t => {
+  const { env } = fixture(t);
+  const open = () => new GrowthStore(env.CONFIG_DIR, '10', '20', async events => ({
+    source: events.at(-1)!.id, goal: '編集', lesson: '自分の本文を更新する', triggers: ['編集'], steps: ['edit'],
+  }), () => 'revision');
+  const store = open();
+  const request = store.record('30', '40', '本文を編集して')!;
+  const key = digest('functions/edit.mjs');
+  request.functionResult(key, false);
+  await store.reflect('30');
+  assert.match(store.memory('30', 'archive', '40'), /更新/);
+  request.functionResult(digest('functions/reaction.ts'), true);
+  assert.match(store.memory('30'), /保管中/);
+  request.functionResult(key, true);
+  const file = path.join(env.CONFIG_DIR, 'memory/10/20/30.json');
+  assert.equal(existsSync(file + '.memory'), false);
+  request.functionResult(key, false);
+
+  const restarted = open();
+  assert.doesNotMatch(restarted.memory('30', 'restore', '40'), /更新/);
+  assert.deepEqual(restarted.record('30', '41', '本文を編集して')!.hints, []);
+  const source = JSON.parse(readFileSync(file, 'utf8')).events[0];
+  assert.equal(source.functions[key], 'failed');
+  assert.equal(source.reviewed, false);
+});
+
+test('legacy profiles with failed Discord evidence cannot restore or share the affected procedure', async t => {
+  const { env } = fixture(t);
+  const open = () => new GrowthChannels(env.CONFIG_DIR, '10', async () => ({
+    source: '40', goal: 'リアクション', lesson: '絵文字を選ぶ', triggers: ['リアクション'], steps: ['reaction'],
+  }));
+  const original = open().forChannel('20');
+  original.record('30', '40', 'リアクションして');
+  await original.reflect('30');
+  original.record('30', '50', '今後は献立を箇条書きで');
+  const file = path.join(env.CONFIG_DIR, 'memory/10/20/30.json');
+  const profile = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(profile.skills.length, 2);
+  profile.events[0].functions = { [digest('functions/reaction.js')]: 'failed' };
+  for (const archived of [false, true]) {
+    if (archived) profile.archive = profile.skills.splice(0, 1);
+    writeFileSync(file, JSON.stringify(profile));
+    const restarted = open();
+    const store = restarted.forChannel('20');
+    const mirror = JSON.parse(readFileSync(file + '.memory', 'utf8'));
+    assert.deepEqual(mirror.skills.map((s: { source: string }) => s.source), ['50']);
+    assert.equal(mirror.archive?.length ?? 0, 0);
+    if (archived) assert.doesNotMatch(store.memory('30', 'restore', '40'), /更新/);
+    assert.deepEqual(restarted.forChannel('99').record('5', archived ? '1' : '2', 'リアクション')!.hints, []);
+    assert.deepEqual(store.record('30', '41', 'リアクション')!.hints, []);
+    writeFileSync(file, '{');
+    assert.match(store.recover('30'), /復旧/);
+    assert.equal(store.record('30', '42', '献立')!.hints.length, 1);
+    assert.deepEqual(store.record('30', '43', 'リアクション')!.hints, []);
+  }
 });
 
 test('verify_func checks actual output without calling Discord, updating activity or accepting fake success', linux, async t => {
