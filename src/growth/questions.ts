@@ -28,31 +28,52 @@ export function reopenAfterRollback(run: Control, sha: string) {
   }
 }
 
+// Count one issue per request. Only evidence of that issue can move it
+// past a resolution date. A later reaction leaves the original failure date intact.
+function issueSignal(event: Experience, toolFailed: boolean, repeated: boolean, uncertain: boolean):
+  { topic: Topic; at: number } | undefined {
+  const fallback = event.signalAt ?? event.at;
+  if (event.correction) return { topic: 'context', at: event.correctionAt ?? fallback };
+  const answer = event.answer ?? '';
+  const replyAt = event.replyAt ?? fallback;
+  const unsupported = /未対応|機能がありません|対応できません|実行できません|not supported|unable to perform/i.test(answer);
+  if (toolFailed || unsupported) {
+    const at = Math.max(toolFailed ? event.toolFailureAt ?? fallback : 0, unsupported ? replyAt : 0);
+    return { topic: 'capability', at };
+  }
+  const unanswered = /回答できません|答えられません|cannot answer/i.test(answer);
+  const providerFailed = event.failure === 'provider';
+  if (providerFailed || unanswered) {
+    const at = Math.max(providerFailed ? event.providerFailureAt ?? fallback : 0, unanswered ? replyAt : 0);
+    return { topic: 'recovery', at };
+  }
+  if (event.feedback === 'up') return;
+  if (uncertain) return { topic: 'evidence', at: replyAt };
+  if (event.feedback === 'down') return { topic: 'style', at: event.downAt ?? fallback };
+  if (repeated) return { topic: 'tool', at: event.at };
+}
+
 export class OpenQuestions {
   private readonly signals = new Map<Topic, { at: number; existing: boolean }[]>();
   private readonly samples = new Map<string, { total: number; issues: Partial<Record<Topic, number>> }>();
 
   observe(event: Experience, repeated: boolean, uncertain: boolean) {
-    // At most one issue per request. A missing Discord reference alone is
-    // inconclusive (batched questions, pending replies and image-only replies).
-    const answer = event.answer ?? '';
     const toolFailed = event.failure === 'tool' || Object.values(event.functions ?? {}).includes('failed');
-    const topic = event.correction ? 'context'
-      : toolFailed || /未対応|機能がありません|対応できません|実行できません|not supported|unable to perform/i.test(answer) ? 'capability'
-      : event.failure || /回答できません|答えられません|cannot answer/i.test(answer) ? 'recovery'
-      : event.feedback === 'up' ? undefined
-      : uncertain ? 'evidence' : event.feedback === 'down' ? 'style' : repeated ? 'tool' : undefined;
+    const signal = issueSignal(event, toolFailed, repeated, uncertain);
+    // A missing Discord reference alone is inconclusive for batched
+    // questions, pending replies and image-only replies.
     if (event.revision && (event.replyId || event.failure || toolFailed)) {
       const sample = this.samples.get(event.revision) ?? { total: 0, issues: {} as Partial<Record<Topic, number>> };
       if (event.failure !== 'provider') {
         sample.total++;
-        if (topic) sample.issues[topic] = (sample.issues[topic] ?? 0) + 1;
+        if (signal) sample.issues[signal.topic] = (sample.issues[signal.topic] ?? 0) + 1;
       }
       this.samples.set(event.revision, sample);
     }
-    if (!topic) return;
+    if (!signal) return;
+    const { topic, at } = signal;
     const signals = this.signals.get(topic) ?? [];
-    signals.push({ at: event.signalAt ?? event.at, existing: !!(event.used?.length || event.withheld) });
+    signals.push({ at, existing: !!(event.used?.length || event.withheld) });
     this.signals.set(topic, signals);
   }
 

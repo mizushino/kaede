@@ -32,16 +32,21 @@ export type Experience = {
   voiceContext?: { role: 'user' | 'assistant'; text: string; replyId?: string }[];
   replyId?: string;
   answer?: string;
+  replyAt?: number;
   feedback?: 'up' | 'down';
+  downAt?: number;
   failure?: 'tool' | 'provider';
+  toolFailureAt?: number;
+  providerFailureAt?: number;
   correction?: string;
+  correctionAt?: number;
   used?: string[];
   withheld?: string;
   forecast?: number;
   reviewed?: boolean;
   instruction?: true;
   revision?: string;
-  signalAt?: number;
+  signalAt?: number; // Legacy profiles only recorded the last update across all signals.
   // One outcome per executed workspace function, keyed by the same digest as usage.
   functions?: Record<string, 'passed' | 'failed'>;
   pendingDelivery?: { source?: Evidence };

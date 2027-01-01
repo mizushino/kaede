@@ -16,11 +16,11 @@ import { defaultVocabulary } from '../src/growth/materials.js';
 import { propose } from '../src/growth/proposal.js';
 import { withControl, databasePath } from '../src/growth/control.js';
 
-function setup(t: TestContext) {
+function setup(t: TestContext, revision?: () => string) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaede-reports-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const env={CONFIG_DIR:dir,GROWTH_ENABLED:'1',GROWTH_REFLECT_WITH_AI:'0',GROWTH_REPORT_CHANNEL_ID:'555'};
-  const channels=new GrowthChannels(dir,'1',async()=>null);
+  const channels=new GrowthChannels(dir,'1',async()=>null,revision);
   const store=channels.forChannel('2');
   return { env,channels,store };
 }
@@ -204,6 +204,86 @@ test('unresolved questions reflect deletions and late feedback without retaining
   store.forget('3');
   await cycle();
   assert.doesNotMatch(report(), /未解決の課題/);
+});
+
+test('ratings on old replies neither prevent issue resolution nor reopen it after a restart', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 10) });
+  let revision = 'before';
+  const { env, channels, store } = setup(t, () => revision);
+  const add = (i: number, answer: string) => {
+    store.record('3', String(i), '依頼' + i);
+    store.reply('3', String(i), String(i + 100), answer);
+  };
+  for (let i = 0; i < 5; i++) add(i, i < 2 ? '対応できません' : '完了');
+  t.mock.timers.tick(100);
+  const deployed = Date.now();
+  revision = 'after';
+  t.mock.timers.tick(100);
+  for (let i = 5; i < 10; i++) add(i, '完了');
+  store.feedback('3', '100', 'up');
+  await withControl(env, async run => {
+    const questions = (await channels.nightly()).impact.questions;
+    assert.equal(questions.assess(run, 'capability', 'before', 'after', 5, deployed, Date.now()), true);
+    assert.match(questions.report(undefined, run), /解決済み.*代替手段/);
+  });
+  t.mock.timers.tick(100);
+  store.feedback('3', '101', 'up');
+  store.feedback('3', '100', 'down');
+  const restarted = new GrowthChannels(env.CONFIG_DIR, '1', async () => null, () => revision);
+  await withControl(env, async run => {
+    const { impact } = await restarted.nightly();
+    assert.match(impact.questions.report(undefined, run), /解決済み.*代替手段/);
+    assert.deepEqual(impact.questions.ranked(undefined, run), []);
+    assert.equal(impact.recent.up, 1);
+    assert.equal(impact.recent.down, 1);
+    add(10, '未対応です');
+    assert.match((await restarted.nightly()).impact.questions.report(undefined, run), /再発.*代替手段.*1件/);
+  });
+});
+
+test('recurrence follows the correction, failure, answer, or low rating that caused the issue', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 10) });
+  const { env, channels, store } = setup(t, () => 'before');
+  const requests = Array.from({ length: 10 }, (_, i) => {
+    const request = store.record('3', String(i), '依頼' + i)!;
+    store.reply('3', String(i), String(i + 100), i === 3 ? '未確認です' : '完了');
+    return request;
+  });
+  requests[0].failure('provider');
+  requests[1].failure('tool');
+  store.record('3', '20', '訂正します', '102');
+  const through = Date.now();
+  t.mock.timers.tick(100);
+  for (const id of ['100', '101', '102']) store.feedback('3', id, 'up');
+  store.feedback('3', '103', 'down');
+  await withControl(env, async run => {
+    const topics = ['context', 'recovery', 'capability', 'evidence', 'style'];
+    run.set('resolvedQuestions', JSON.stringify(Object.fromEntries(topics.map(k => [k, { through, sha: 'after' }]))));
+    const ranked = async () => (await channels.nightly()).impact.questions.ranked(undefined, run);
+    assert.deepEqual(await ranked(), []);
+    store.record('3', '21', '新しい訂正です', '104');
+    requests[5].failure('provider');
+    requests[6].functionResult('a'.repeat(64), true);
+    store.reply('3', '7', '107', '未確認です');
+    store.feedback('3', '108', 'down');
+    assert.deepEqual(Object.fromEntries((await ranked()).map(q => [q.topic, q.count])),
+      { context: 1, recovery: 1, capability: 1, evidence: 1, style: 1 });
+    store.feedback('3', '108', 'down', true);
+    assert.ok(!(await ranked()).some(q => q.topic === 'style'));
+  });
+});
+
+test('legacy observations retain the recorded date of late evidence and fall back to request time', async t => {
+  const { env } = setup(t);
+  const impact = new WorkspaceImpact();
+  impact.observe([
+    { id: '1', at: 1, question: 'A', correction: '訂正', signalAt: 3 },
+    { id: '2', at: 1, question: 'B', correction: '訂正' },
+  ]);
+  await withControl(env, async run => {
+    run.set('resolvedQuestions', JSON.stringify({ context: { through: 2, sha: 'v2' } }));
+    assert.match(impact.questions.report(undefined, run), /再発.*訂正された条件.*1件/);
+  });
 });
 
 test('project ranking weighs impact, frequency and effort while keeping the owner first', async t => {

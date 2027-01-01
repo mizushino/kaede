@@ -100,7 +100,7 @@ export class GrowthStore {
     const prior = p.events.find(e => replyTo && hasReply(e, replyTo));
     if (prior && /違う|訂正|間違|正しくは|ではなく|じゃなく|instead|incorrect/i.test(question)) {
       prior.correction = question;
-      prior.signalAt = Date.now();
+      prior.correctionAt = Date.now();
       for (const s of p.skills) if (prior.used?.includes(s.source)) s.disputed = true;
       reopen(p, prior);
     }
@@ -145,6 +145,7 @@ export class GrowthStore {
           const results = event.functions ??= {};
           if (results[fingerprint] === 'failed' || (!failed && results[fingerprint])) return;
           results[fingerprint] = failed ? 'failed' : 'passed';
+          if (failed) event.toolFailureAt = Date.now();
           this.profiles.save(user, latest, { mirror: failed && withdrawFailedSteps(latest, [event]) });
         } catch { logger.warn('[Growth] Could not save function outcome'); }
       },
@@ -154,7 +155,8 @@ export class GrowthStore {
           const event = latest?.events.find(e => e.id === id);
           if (latest && event && !event.failure) {
             event.failure = kind;
-            event.signalAt = Date.now();
+            if (kind === 'tool') event.toolFailureAt = Date.now();
+            else event.providerFailureAt = Date.now();
             this.profiles.save(user, latest, { mirror: reopen(latest, event) });
           }
         } catch { logger.warn('[Growth] Could not save failure'); }
@@ -174,7 +176,7 @@ export class GrowthStore {
     }
     e.replyId = replyId;
     e.answer = answer;
-    e.signalAt = Date.now();
+    e.replyAt = Date.now();
     // An explicit preference was verified from the user's words alone.
     // Its acknowledgement adds no evidence. Failures and corrections still reopen it.
     this.profiles.save(user, p, { mirror: !e.instruction && reopen(p, e) });
@@ -185,7 +187,8 @@ export class GrowthStore {
     const e = p?.events.find(event => hasReply(event, replyId));
     if (!p || !e || (remove ? e.feedback !== value : e.feedback === value)) return;
     e.feedback = remove ? undefined : value;
-    if (!remove) e.signalAt = Date.now();
+    if (e.feedback === 'down') e.downAt = Date.now();
+    else delete e.downAt;
     syncPendingRating(e);
     if (!e.instruction || e.feedback === 'down') reopen(p, e);
     const newest = p.skills.at(-1);
