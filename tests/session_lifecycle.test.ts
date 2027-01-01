@@ -298,6 +298,61 @@ test('Copilot loads function tools once per live session and reloads them on res
   await provider.dispose();
 });
 
+for (const cancelNext of [false, true]) {
+  const outcome = cancelNext ? 'drops a cancelled follow-up' : 'resumes the same session';
+  test('Copilot waits for the previous disconnect and ' + outcome, async t => {
+    const sent = Promise.withResolvers<void>();
+    const detached = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const { provider, messenger } = copilot(t, {
+      async getSessionMetadata(id: string) {
+        calls.push('lookup ' + id);
+        return calls.length === 1 ? undefined : { sessionId: id };
+      },
+      async createSession() {
+        return {
+          on() { return () => {}; },
+          async send() { sent.resolve(); },
+          async abort() {},
+          async disconnect() { calls.push('disconnect'); await detached.promise; calls.push('detached'); },
+        };
+      },
+      async resumeSession(id: string) {
+        calls.push('resume ' + id);
+        let notify: (event: { type: string }) => void;
+        return {
+          on(listener: string | typeof notify) {
+            if (typeof listener === 'function') notify = listener;
+            return () => {};
+          },
+          async send() { calls.push('sent'); notify({ type: 'session.idle' }); },
+          async disconnect() {},
+        };
+      },
+    });
+    const first = new AbortController();
+    messenger.activeRequest = { signal: first.signal } as Messenger['activeRequest'];
+    const speaking = provider.sendPrompt('speech');
+    await sent.promise;
+    first.abort();
+    await assert.rejects(speaking, /cancelled/);
+
+    const next = new AbortController();
+    messenger.activeRequest = { signal: next.signal } as Messenger['activeRequest'];
+    const followup = provider.sendPrompt('follow-up');
+    await new Promise(resolve => setImmediate(resolve));
+    if (cancelNext) next.abort();
+    detached.resolve();
+    if (cancelNext) await assert.rejects(followup, { name: 'AbortError' });
+    else await followup;
+    await provider.dispose();
+    assert.deepEqual(calls, [
+      'lookup session_test_2', 'disconnect', 'detached',
+      ...(cancelNext ? [] : ['lookup session_test_2', 'resume session_test_2', 'sent']),
+    ]);
+  });
+}
+
 test('cancelling while Copilot loads tools prevents opening the session', async t => {
   const { provider, messenger } = copilot(t, {});
   const controller = new AbortController();

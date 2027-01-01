@@ -373,19 +373,25 @@ export class CopilotCodeProvider extends BaseProvider {
 	}
 
 	private async ensureSession(): Promise<CopilotSession> {
-		this.context.messenger.activeRequest?.signal?.throwIfAborted();
+		const signal = this.context.messenger.activeRequest?.signal;
+		signal?.throwIfAborted();
 		// Compare the effective instructions, not file timestamps. A changed
 		// preference takes effect at the next turn boundary, keeping the same ID.
 		const instructions = this.systemInstructions();
 		if (this.currentSession?.instructions === instructions) return this.currentSession.session;
-		if (this.currentSession) await this.disconnectCurrentSession();
+		// Cancellation clears currentSession immediately. The old detach still
+		// owns this session ID until its promise settles.
+		await this.disconnectCurrentSession();
+		signal?.throwIfAborted();
 		// The SDK binds tools on create/resume. Inspecting them spawns isolated workers.
 		const { config, fnTools } = await this.buildSessionConfig(instructions);
-		this.context.messenger.activeRequest?.signal?.throwIfAborted();
+		signal?.throwIfAborted();
 		const client = await this.context.clientManager.getClient();
+		signal?.throwIfAborted();
 		const sessionId = this.getSessionId();
 
 		const existing = await client.getSessionMetadata(sessionId);
+		signal?.throwIfAborted();
 		const session = existing === undefined
 			? await client.createSession({ sessionId, ...config })
 			: await client.resumeSession(sessionId, config);
