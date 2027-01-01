@@ -1,5 +1,7 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import type { Commands } from './types.js';
+import { messageLimit } from '../pages.js';
+import { replyWithResult } from './result.js';
 
 export const command = new SlashCommandBuilder()
   .setName('watch')
@@ -30,11 +32,9 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
 
   if (sub === 'reset') {
     const current = ctx.responseFilter.getEffectiveMode(channelId);
-    await interaction.editReply({
-      content: changed
-        ? `✅ Reset this channel. Current: \`${current}\``
-        : `ℹ️ This channel is already using the default. Current: \`${current}\``,
-    });
+    await replyWithResult(interaction, changed
+      ? `✅ Reset this channel. Current: \`${current}\``
+      : `ℹ️ This channel is already using the default. Current: \`${current}\``);
   } else if (sub === 'keyword') {
     const effectiveKeywords = ctx.responseFilter.getEffectiveKeywords(channelId);
     const warning = effectiveKeywords.length === 0
@@ -43,8 +43,12 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
     const keywordsLine = effectiveKeywords.length > 0
       ? `\nKeywords: \`${effectiveKeywords.join(', ')}\``
       : '';
-    await interaction.editReply({ content: `✅ Current: \`keyword\`${keywordsLine}${warning}` });
+    const content = `✅ Current: \`keyword\`${keywordsLine}${warning}`;
+    if (content.length <= messageLimit) await replyWithResult(interaction, content);
+    else await replyWithResult(interaction, `✅ Current: \`keyword\`（キーワード ${effectiveKeywords.length} 件）`, {
+      file: { name: 'keywords.txt', attachment: Buffer.from(effectiveKeywords.join(', ')) },
+    });
   } else {
-    await interaction.editReply({ content: `✅ Current: \`${sub}\`` });
+    await replyWithResult(interaction, `✅ Current: \`${sub}\``);
   }
 }

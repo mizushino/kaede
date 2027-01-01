@@ -93,7 +93,7 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
       voice.leave(guild.id);
       result = 'このサーバーの通話を終了しました。';
     }
-    await replyWithResult(i, result, 'immediatePrivate');
+    await replyWithResult(i, result, { immediatePrivate: true });
   } else if (sub !== 'join') {
     await reply('コマンド一覧を更新してから、もう一度お試しください。');
   } else if (channel?.type !== ChannelType.GuildVoice) {

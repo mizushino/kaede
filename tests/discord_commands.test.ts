@@ -435,6 +435,39 @@ test('both watch entry points retain omitted keywords and reset to the bot defau
   assert.match(await slash('keyword'), /default/);
 });
 
+test('long watch lists fit a private reply and a rejected attachment only retries the count', async t => {
+  const dir = fixture(t);
+  const filter = new ResponseFilter(dir);
+  const update = t.mock.method(filter, 'update');
+  const words = Array.from({ length: 250 }, (_, i) => 'evt' + String(i).padStart(3, '0'));
+  const keywords = words.join(',');
+  assert.ok(keywords.length < 2000);
+  type Reply = { content: string; files?: { name: string; attachment: Buffer }[] };
+  for (const input of [keywords, null]) {
+    const replies: Reply[] = [];
+    await dispatch({ responseFilter: filter } as Commands, {
+      commandName: 'watch', channelId: '1', user: { id: '123' },
+      options: { getSubcommand: () => 'keyword', getString: () => input },
+      async deferReply({ flags }: { flags: number }) { assert.equal(flags, MessageFlags.Ephemeral); },
+      async editReply(reply: Reply) {
+        replies.push(reply);
+        if (!input && reply.files) throw new Error('Cannot attach files');
+      },
+    } as unknown as ChatInputCommandInteraction);
+    assert.equal(replies.length, input ? 1 : 2);
+    assert.ok(replies[0].content.length <= 2000);
+    assert.match(replies[0].content, /keyword.*250/);
+    assert.equal(replies[0].files?.[0].name, 'keywords.txt');
+    assert.equal(replies[0].files?.[0].attachment.toString(), words.join(', '));
+    if (!input) {
+      assert.equal(replies[1].content, replies[0].content);
+      assert.equal(replies[1].files, undefined);
+    }
+    assert.deepEqual(new ResponseFilter(dir).getEffectiveKeywords('1'), words);
+  }
+  assert.equal(update.mock.callCount(), 2);
+});
+
 test('text watch is standalone, admin-only, and never accepts bots or webhooks', async t => {
   const filter = new ResponseFilter(fixture(t));
   const message = (content: string, id='123', bot=false, webhookId?:string) => ({
