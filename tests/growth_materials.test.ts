@@ -344,8 +344,8 @@ test('workspace priorities and reuse preferences are bounded, editable and indep
   const issues = new OpenQuestions();
   for (let i = 0; i < 4; i++) {
     const event = { id: String(i), question: 'private', at: Date.now() };
-    issues.observe({ ...event, failure: 'tool' }, false, false);
-    issues.observe({ ...event, correction: 'private' }, false, false);
+    issues.observe({ ...event, failure: 'tool' }, false);
+    issues.observe({ ...event, correction: 'private' }, false);
   }
   assert.equal(issues.ranked()[0].topic, 'context');
   write('interests.json', {

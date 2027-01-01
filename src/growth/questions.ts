@@ -28,27 +28,44 @@ export function reopenAfterRollback(run: Control, sha: string) {
   }
 }
 
+// A follow-up or edit dates only the evidence in that particular reply.
+export function answerEvidence(event: Experience) {
+  const times: { unsupported?: number; unanswered?: number; uncertain?: number } = {};
+  if (!event.answer) return times;
+  const fallback = event.replyAt ?? event.signalAt ?? event.at;
+  const answers = event.answerTimes ? event.answer.split('\n') : [event.answer];
+  for (const [i, text] of answers.entries()) {
+    const at = event.answerTimes?.[i] ?? fallback;
+    if (/未対応|機能がありません|対応できません|実行できません|not supported|unable to perform/i.test(text)) {
+      times.unsupported = Math.max(times.unsupported ?? 0, at);
+    }
+    if (/回答できません|答えられません|cannot answer/i.test(text)) {
+      times.unanswered = Math.max(times.unanswered ?? 0, at);
+    }
+    if (/確認できません|分かりません|わかりません|未確認|不明です|自信がありません|not sure|cannot verify/i.test(text)) {
+      times.uncertain = Math.max(times.uncertain ?? 0, at);
+    }
+  }
+  return times;
+}
+
 // Count one issue per request. Only evidence of that issue can move it
 // past a resolution date. A later reaction leaves the original failure date intact.
-function issueSignal(event: Experience, toolFailed: boolean, repeated: boolean, uncertain: boolean):
+function issueSignal(event: Experience, toolFailed: boolean, repeated: boolean, evidence: ReturnType<typeof answerEvidence>):
   { topic: Topic; at: number } | undefined {
   const fallback = event.signalAt ?? event.at;
   if (event.correction) return { topic: 'context', at: event.correctionAt ?? fallback };
-  const answer = event.answer ?? '';
-  const replyAt = event.replyAt ?? fallback;
-  const unsupported = /未対応|機能がありません|対応できません|実行できません|not supported|unable to perform/i.test(answer);
-  if (toolFailed || unsupported) {
-    const at = Math.max(toolFailed ? event.toolFailureAt ?? fallback : 0, unsupported ? replyAt : 0);
+  if (toolFailed || evidence.unsupported !== undefined) {
+    const at = Math.max(toolFailed ? event.toolFailureAt ?? fallback : 0, evidence.unsupported ?? 0);
     return { topic: 'capability', at };
   }
-  const unanswered = /回答できません|答えられません|cannot answer/i.test(answer);
   const providerFailed = event.failure === 'provider';
-  if (providerFailed || unanswered) {
-    const at = Math.max(providerFailed ? event.providerFailureAt ?? fallback : 0, unanswered ? replyAt : 0);
+  if (providerFailed || evidence.unanswered !== undefined) {
+    const at = Math.max(providerFailed ? event.providerFailureAt ?? fallback : 0, evidence.unanswered ?? 0);
     return { topic: 'recovery', at };
   }
   if (event.feedback === 'up') return;
-  if (uncertain) return { topic: 'evidence', at: replyAt };
+  if (evidence.uncertain !== undefined) return { topic: 'evidence', at: evidence.uncertain };
   if (event.feedback === 'down') return { topic: 'style', at: event.downAt ?? fallback };
   if (repeated) return { topic: 'tool', at: event.at };
 }
@@ -57,9 +74,9 @@ export class OpenQuestions {
   private readonly signals = new Map<Topic, { at: number; existing: boolean }[]>();
   private readonly samples = new Map<string, { total: number; issues: Partial<Record<Topic, number>> }>();
 
-  observe(event: Experience, repeated: boolean, uncertain: boolean) {
+  observe(event: Experience, repeated: boolean, evidence = answerEvidence(event)) {
     const toolFailed = event.failure === 'tool' || Object.values(event.functions ?? {}).includes('failed');
-    const signal = issueSignal(event, toolFailed, repeated, uncertain);
+    const signal = issueSignal(event, toolFailed, repeated, evidence);
     // A missing Discord reference alone is inconclusive for batched
     // questions, pending replies and image-only replies.
     if (event.revision && (event.replyId || event.failure || toolFailed)) {

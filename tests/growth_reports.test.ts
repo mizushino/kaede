@@ -273,6 +273,44 @@ test('recurrence follows the correction, failure, answer, or low rating that cau
   });
 });
 
+test('follow-up messages and withdrawing newer ratings keep the dates of resolved evidence', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 10) });
+  const { env, store } = setup(t);
+  const replies = ['未対応です', '回答できません', '未確認です', '完了'];
+  for (const [i, text] of replies.entries()) {
+    store.record('3', String(i), '依頼' + i);
+    store.reply('3', String(i), '10' + i, text, ['20' + i]);
+  }
+  store.feedback('3', '103', 'down');
+  const through = Date.now();
+  t.mock.timers.tick(100);
+  for (const i of [0, 1, 2]) store.reply('3', String(i), '30' + i, 'ありがとうございました。');
+  store.feedback('3', '203', 'up');
+
+  const reopened = new GrowthChannels(env.CONFIG_DIR, '1', async () => null);
+  const active = reopened.forChannel('2');
+  t.mock.timers.tick(100);
+  active.feedback('3', '203', 'up', true);
+  assert.match(active.status('3'), /👎 1/);
+  await withControl(env, async run => {
+    const topics = ['capability', 'recovery', 'evidence', 'style'];
+    run.set('resolvedQuestions', JSON.stringify(Object.fromEntries(topics.map(k => [k, { through, sha: 'after' }]))));
+    const ranked = async () => (await reopened.nightly()).impact.questions.ranked(undefined, run).map(q => q.topic).sort();
+    assert.deepEqual(await ranked(), []);
+    active.feedback('3', '203', 'down');
+    assert.deepEqual(await ranked(), ['style']);
+    active.feedback('3', '203', 'down', true);
+    assert.deepEqual(await ranked(), []);
+    t.mock.timers.tick(100);
+    active.reply('3', '0', '300', 'これも未対応です');
+    active.reply('3', '1', '101', 'こちらも回答できません');
+    active.reply('3', '2', '402', '未確認です');
+    active.feedback('3', '103', 'down', true);
+    active.feedback('3', '103', 'down');
+    assert.deepEqual(await ranked(), topics.sort());
+  });
+});
+
 test('legacy observations retain the recorded date of late evidence and fall back to request time', async t => {
   const { env } = setup(t);
   const impact = new WorkspaceImpact();

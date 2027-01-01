@@ -18,7 +18,8 @@ const experience = z.object({
   additionalReplyIds: z.array(id).optional(),
   // One ID per logical send, excluding split fragments.
   answerIds: z.array(id).optional(),
-  chunkFeedback: z.array(z.object({ replyId: id, value: rating })).optional(),
+  answerTimes: z.array(timestamp).optional(),
+  chunkFeedback: z.array(z.object({ replyId: id, value: rating, at: timestamp.optional() })).optional(),
   answer: z.string().optional(),
   replyAt: timestamp.optional(),
   feedback: rating.optional(),
@@ -41,7 +42,7 @@ const experience = z.object({
     failure: z.literal(true).optional(), correction: z.literal(true).optional(), down: z.literal(true).optional(),
     suspendedDown: z.tuple([z.literal('source')]).optional(),
   }).optional(),
-});
+}).refine(e => !e.answerTimes || e.answerTimes.length === e.answerIds?.length);
 export type Experience = z.infer<typeof experience>;
 
 const report = z.object({

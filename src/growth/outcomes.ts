@@ -1,5 +1,5 @@
 import { defaultGrowthTimezone } from '../core/growth_settings.js';
-import { OpenQuestions } from './questions.js';
+import { answerEvidence, OpenQuestions } from './questions.js';
 import type { Evidence } from './model.js';
 import { recall, type Experience, type Skill } from './skills.js';
 import { questionKey } from './triggers.js';
@@ -133,9 +133,9 @@ export class WorkspaceImpact {
       if (event.feedback) row[event.feedback]++;
       if (event.used?.length) row.used++;
       if (event.withheld) row.held++;
-      const uncertain = /確認できません|分かりません|わかりません|未確認|不明です|自信がありません|not sure|cannot verify/i.test(event.answer ?? '');
-      if (uncertain) row.uncertain++;
-      this.questions.observe(event, repeated, uncertain);
+      const evidence = answerEvidence(event);
+      if (evidence.uncertain !== undefined) row.uncertain++;
+      this.questions.observe(event, repeated, evidence);
       if (event.forecast !== undefined && event.feedback && event.used?.length === 1) {
         row.rated++;
         row.predicted += event.forecast;

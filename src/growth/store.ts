@@ -236,8 +236,6 @@ export class GrowthStore {
       this.profiles.save(user, p, { mirror: false });
       return;
     }
-    if (e.feedback === 'down') e.downAt = Date.now();
-    else delete e.downAt;
     syncPendingRating(e);
     if (!e.instruction || e.feedback === 'down') reopen(p, e);
     const newest = p.skills.at(-1);
