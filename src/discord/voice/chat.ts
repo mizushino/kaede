@@ -281,19 +281,26 @@ export class VoiceChat {
       signal.throwIfAborted();
       prepared = true;
       if (!present(channel, userId)) throw new Error('Caller left');
+      // Refresh at confirmed voice onset and at segmentation. The ASR queue
+      // is still idle while a speaker is talking, even with streaming enabled.
+      const onSpeech = (id: string) => {
+        const current = room.speakers.get(id);
+        if (!room.connected || !current?.active) return;
+        room.idle.refresh();
+        return current;
+      };
       room.transport = this.connect(channel, {
         volume: () => this.currentVolume(guildId),
         allowed: id => room.connected && !!room.speakers.get(id)?.active,
         participants: () => room.speakers.keys(),
         input: (id, state) => room.speakers.get(id)?.report(inputStatus[state]),
         startRecognition: id => {
-          const current = room.speakers.get(id);
-          if (room.connected && current?.active) return this.speech.startRecognition?.(current.signal);
+          const current = onSpeech(id);
+          if (current) return this.speech.startRecognition?.(current.signal);
         },
         utterance: (id, pcm, recognition, startedAt) => {
-          const current = room.speakers.get(id);
-          if (!room.connected || !current?.active) return recognition?.cancel();
-          room.idle.refresh();
+          const current = onSpeech(id);
+          if (!current) return recognition?.cancel();
           room.recognition.enqueue(current, pcm, recognition, startedAt);
         },
         disconnected: () => this.end(room),
@@ -307,6 +314,7 @@ export class VoiceChat {
         return settingsError;
       }
       room.connected = true;
+      room.idle.refresh();
       logger.log('[Voice] 接続完了。音声の受信を開始します。');
       this.addPresent(room);
     } catch {

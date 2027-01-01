@@ -9,6 +9,7 @@ import { logger } from '../src/core/logger.js';
 import { OpusCodec } from '../src/discord/voice/opus.js';
 import type { Recognition } from '../src/discord/voice/speech.js';
 import { connectVoice } from '../src/discord/voice/transport.js';
+import { mockRefreshableTimers } from './fixtures/voice_timers.js';
 
 const pcm = Buffer.alloc(960 * 4);
 for (let n = 0; n < 960; n++) {
@@ -373,24 +374,6 @@ test('streaming ASR counts pre-roll and resumed audio towards the next Haas wind
   assert.equal(incoming.length, 1);
   assert.deepEqual(stream.audio(), incoming[0][1]);
 });
-
-function mockRefreshableTimers(t: TestContext) {
-  // Node's mocked Timeout.refresh() is a no-op. Reschedule on the same fake
-  // clock so the idle, preview and utterance deadlines can move independently.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const schedule = setTimeout, cancel = clearTimeout;
-  const pending = new Map<NodeJS.Timeout, NodeJS.Timeout>();
-  t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay: number) => {
-    const handle = schedule(callback, delay);
-    handle.refresh = () => {
-      cancel(pending.get(handle) ?? handle);
-      pending.set(handle, schedule(callback, delay));
-      return handle;
-    };
-    return handle;
-  });
-  t.mock.method(globalThis, 'clearTimeout', (handle: NodeJS.Timeout) => cancel(pending.get(handle) ?? handle));
-}
 
 test('VOICE_SILENCE_MS applies to decoded silence, packet gaps and idle cleanup', async t => {
   const previous = process.env;

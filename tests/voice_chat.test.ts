@@ -21,6 +21,7 @@ import { irodoriTranscript } from '../src/discord/voice/irodori.js';
 import type { connectVoice } from '../src/discord/voice/transport.js';
 import { createSpeech, LocalASR, type Speech } from '../src/discord/voice/speech.js';
 import { askDiscordQuestion } from '../src/discord/questions.js';
+import { mockRefreshableTimers } from './fixtures/voice_timers.js';
 
 type Warmup = NonNullable<ConstructorParameters<typeof VoiceChat>[4]>;
 
@@ -1153,14 +1154,41 @@ test('voice skips empty input, recovers after inference failure and bounds pendi
   assert.doesNotMatch(await f.command('status'), /失敗/);
 });
 
-test('voice automatically leaves an idle room and cleans up the worker', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('voice counts idle time from connection and ignores silent packets and excluded users', async t => {
+  mockRefreshableTimers(t);
   const f = fixture(t);
+  f.transport.ready.mock.mockImplementationOnce(async () => { t.mock.timers.tick(5000); });
   await f.command('join');
-  t.mock.timers.tick(600_000);
+  t.mock.timers.tick(599_000);
+  assert.equal(f.transport.destroy.mock.callCount(), 0);
+  f.hooks.input?.('1', 'padding');
+  assert.equal(f.hooks.startRecognition!('99'), undefined);
+  t.mock.timers.tick(1000);
   assert.equal(f.transport.destroy.mock.callCount(), 1);
   assert.equal((f.speech.close as any).mock.callCount(), 1);
 });
+
+for (const mode of ['streaming', 'offline']) {
+  test(`voice keeps the call open for ${mode} speech spanning the idle deadline`, async t => {
+    mockRefreshableTimers(t);
+    const f = fixture(t);
+    if (mode === 'streaming') f.speech.startRecognition = () => recognition(t, '発話中');
+    await f.command('join');
+    t.mock.timers.tick(599_000);
+    const startedAt = performance.now();
+    const stream = f.hooks.startRecognition!('1');
+    t.mock.timers.tick(2000);
+    assert.equal(f.transport.destroy.mock.callCount(), 0);
+    assert.equal(f.hooks.allowed('1'), true);
+    f.hooks.utterance('1', Buffer.from('発話中'), stream, startedAt);
+    await setImmediate();
+    assert.equal(f.conversation.mock.calls[0].arguments[0].content, '発話中');
+    t.mock.timers.tick(599_000);
+    assert.equal(f.transport.destroy.mock.callCount(), 0);
+    t.mock.timers.tick(1000);
+    assert.equal(f.transport.destroy.mock.callCount(), 1);
+  });
+}
 
 // Together these exceed Irodori's 100-character input limit and split at the sentence boundary.
 const forecast = [
