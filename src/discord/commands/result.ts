@@ -1,17 +1,20 @@
-import type { ChatInputCommandInteraction } from 'discord.js';
+import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
 import { logger } from '../../core/logger.js';
 
-// The action is already complete. Only retry editing the same deferred reply.
-// Propagating a delivery error would make the dispatcher report a failed action.
-export async function replyWithResult(interaction: ChatInputCommandInteraction, content: string) {
+// The action is already complete. Retry only the original interaction response,
+// never the operation. Immediate voice controls (especially leave) must take
+// effect even when Discord is slow to acknowledge the command.
+export async function replyWithResult(
+  interaction: ChatInputCommandInteraction, content: string, mode: 'deferred' | 'immediatePrivate' = 'deferred',
+) {
   const reply = { content, allowedMentions: { parse: [] } };
-  try {
-    await interaction.editReply(reply);
-  } catch {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await interaction.editReply(reply);
-    } catch {
-      logger.warn('[BOT] Could not deliver command result', interaction.commandName);
-    }
+      if (mode === 'immediatePrivate' && !interaction.replied) {
+        await interaction.reply({ ...reply, flags: MessageFlags.Ephemeral });
+      } else await interaction.editReply(reply);
+      return;
+    } catch { /* Delivery failure must not become an operation failure. */ }
   }
+  logger.warn('[BOT] Could not deliver command result', interaction.commandName);
 }

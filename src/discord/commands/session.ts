@@ -1,6 +1,7 @@
 import { MessageFlags, PermissionFlagsBits, type ChatInputCommandInteraction, type AutocompleteInteraction } from 'discord.js';
 import { canManageChannel, isAdmin } from '../../security/admin.js';
 import type { Commands } from './types.js';
+import { replyWithResult } from './result.js';
 
 const targets = {
   personal: 'あなたの個人セッション',
@@ -25,5 +26,6 @@ export async function changeSession(ctx: Commands, i: ChatInputCommandInteractio
     await i.editReply(target + 'の変更には' + required + 'の権限が必要です。');
     return;
   }
-  await i.editReply(await change(target));
+  const result = await change(target);
+  await replyWithResult(i, result);
 }

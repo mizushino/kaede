@@ -12,7 +12,8 @@ import { GrowthChannels } from '../growth/store.js';
 import { createPlanner } from '../growth/planner.js';
 import { logger } from '../core/logger.js';
 import { observeReplies } from './delivery.js';
-import { discordChunks, replyPrivatePages } from './pages.js';
+import { discordChunks, messageLimit, replyPrivatePages } from './pages.js';
+import { replyWithResult } from './commands/result.js';
 
 export const growthCommand = new SlashCommandBuilder()
   .setName('growth').setDescription('自分の会話から学ぶ設定と実験')
@@ -111,69 +112,61 @@ export async function handleGrowthCommand(
   interaction: ChatInputCommandInteraction, channels: GrowthChannels | undefined, reset: ResetSession,
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  if (!channels || !interaction.guildId) {
-    await interaction.editReply('このチャンネルでは学習を利用できません。');
-    return;
-  }
   const action = interaction.options.getSubcommand();
-  const user = interaction.user.id;
+  let result: string;
   try {
-    if (['pause', 'resume', 'doctor', 'progress', 'monthly', 'dashboard'].includes(action)) {
-      // Changes affect every guild served by this bot. Guild membership or
-      // server administrator privileges alone do not grant this authority.
-      if (!isAdmin(user, process.env, 'GROWTH_ADMIN_IDS')) {
-        await interaction.editReply('この操作はボットの成長管理者専用です。');
-        return;
-      }
-      if (action === 'monthly' || action === 'dashboard') {
-        const month = interaction.options.getString('month') ?? undefined;
-        if (month && !/^\d{4}-(0[1-9]|1[012])$/.test(month)) {
-          await interaction.editReply('対象月は YYYY-MM で指定してください。');
-          return;
-        }
-        if (action === 'monthly') {
-          await interaction.editReply(monthly(process.env, month));
-          return;
-        }
-        await replyPrivatePages(interaction, discordChunks(dashboard(process.env, month)));
-      }
-      else if (action === 'progress') await interaction.editReply(progress(process.env));
-      else if (action === 'doctor') await interaction.editReply(await diagnosis(process.env));
-      else {
-        setPaused(process.env, action === 'pause');
-        await interaction.editReply(action === 'pause' ? '学習処理を停止しました。会話と経験の記録は継続します。' : '学習処理を再開しました。');
-      }
-      return;
-    }
-    const store = channels.forChannel(interaction.channelId);
-    if (action === 'recover') {
-      await interaction.editReply(store.recover(user));
-      return;
-    }
-    let previous: string | undefined;
-    try { previous = store.session(user); } catch (error) { if (action !== 'forget') throw error; }
-    let text: string;
-    switch (action) {
-      case 'forget':
-        store.forget(user);
-        text = 'このチャンネルのあなたの学習データを削除しました。次の依頼から新しく学習します。共有の会話履歴は残ります。';
-        break;
-      case 'compare': text = store.compare(user,interaction.options.getBoolean('enabled') ?? undefined); break;
-      case 'memory': text = store.memory(user,interaction.options.getString('action') ?? 'list',
-        interaction.options.getString('id') ?? undefined, interaction.options.getInteger('page') ?? 1); break;
-      case 'run': text = await withControl(process.env, () => store.reflect(user)); break;
-      case 'rollback': text = store.rollback(user); break;
-      default: text = store.status(user);
-    }
-    if (previous && previous !== store.session(user)) {
-      try {
-        await reset(previous, interaction.channelId);
-      } catch {
-        text += '\n以前の個人セッションのリセットを確認できませんでした。AI 側に会話履歴が残っている場合があります。';
-      }
-    }
-    await interaction.editReply({ content: text, allowedMentions: { parse: [] } });
+    result = await growthResult(action, interaction, channels, reset);
   } catch (error) {
-    await interaction.editReply(failureMessage(action, error));
+    result = failureMessage(action, error);
   }
+  // An unavailable Discord response cannot change the outcome of an operation.
+  if (action === 'dashboard' && result.length > messageLimit) {
+    await replyPrivatePages(interaction, discordChunks(result));
+  } else await replyWithResult(interaction, result);
+}
+
+async function growthResult(
+  action: string, interaction: ChatInputCommandInteraction, channels: GrowthChannels | undefined, reset: ResetSession,
+): Promise<string> {
+  if (!channels || !interaction.guildId) return 'このチャンネルでは学習を利用できません。';
+  const user = interaction.user.id;
+  if (['pause', 'resume', 'doctor', 'progress', 'monthly', 'dashboard'].includes(action)) {
+    // Changes affect every guild served by this bot. Guild membership or
+    // server administrator privileges alone do not grant this authority.
+    if (!isAdmin(user, process.env, 'GROWTH_ADMIN_IDS')) return 'この操作はボットの成長管理者専用です。';
+    if (action === 'monthly' || action === 'dashboard') {
+      const month = interaction.options.getString('month') ?? undefined;
+      if (month && !/^\d{4}-(0[1-9]|1[012])$/.test(month)) return '対象月は YYYY-MM で指定してください。';
+      return action === 'monthly' ? monthly(process.env, month) : dashboard(process.env, month);
+    }
+    if (action === 'progress') return progress(process.env);
+    if (action === 'doctor') return diagnosis(process.env);
+    setPaused(process.env, action === 'pause');
+    return action === 'pause' ? '学習処理を停止しました。会話と経験の記録は継続します。' : '学習処理を再開しました。';
+  }
+  const store = channels.forChannel(interaction.channelId);
+  if (action === 'recover') return store.recover(user);
+  let previous: string | undefined;
+  try { previous = store.session(user); } catch (error) { if (action !== 'forget') throw error; }
+  let text: string;
+  switch (action) {
+    case 'forget':
+      store.forget(user);
+      text = 'このチャンネルのあなたの学習データを削除しました。次の依頼から新しく学習します。共有の会話履歴は残ります。';
+      break;
+    case 'compare': text = store.compare(user,interaction.options.getBoolean('enabled') ?? undefined); break;
+    case 'memory': text = store.memory(user,interaction.options.getString('action') ?? 'list',
+      interaction.options.getString('id') ?? undefined, interaction.options.getInteger('page') ?? 1); break;
+    case 'run': text = await withControl(process.env, () => store.reflect(user)); break;
+    case 'rollback': text = store.rollback(user); break;
+    default: text = store.status(user);
+  }
+  if (previous && previous !== store.session(user)) {
+    try {
+      await reset(previous, interaction.channelId);
+    } catch {
+      text += '\n以前の個人セッションのリセットを確認できませんでした。AI 側に会話履歴が残っている場合があります。';
+    }
+  }
+  return text;
 }

@@ -86,14 +86,14 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
       await reply('Bot 管理者の権限が必要です。未設定の場合はサーバー管理権限が必要です。');
       return;
     }
-    if (sub === 'set') {
-      await reply(voice.setVoice(guild.id, i.options.getString('voice', true)));
-    } else if (sub === 'volume') {
-      await reply(voice.setVolume(guild.id, i.options.getInteger('percent', true)));
-    } else {
+    let result: string;
+    if (sub === 'set') result = voice.setVoice(guild.id, i.options.getString('voice', true));
+    else if (sub === 'volume') result = voice.setVolume(guild.id, i.options.getInteger('percent', true));
+    else {
       voice.leave(guild.id);
-      await reply('このサーバーの通話を終了しました。');
+      result = 'このサーバーの通話を終了しました。';
     }
+    await replyWithResult(i, result, 'immediatePrivate');
   } else if (sub !== 'join') {
     await reply('コマンド一覧を更新してから、もう一度お試しください。');
   } else if (channel?.type !== ChannelType.GuildVoice) {

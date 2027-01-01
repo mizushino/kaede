@@ -1,6 +1,7 @@
 import { InteractionContextType, MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { isAdmin } from '../../security/admin.js';
 import type { Commands } from './types.js';
+import { replyWithResult } from './result.js';
 
 export const command = new SlashCommandBuilder()
   .setName('scope')
@@ -53,5 +54,5 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     lines.push('現在はチャンネル・スレッドごとに会話履歴を共有しています（channel）。');
   }
   lines.push('設定は次の投稿や発話から適用されます。切り替えても履歴は移動しません。元の範囲に残り、その範囲に戻すと続きから再開します。');
-  await i.editReply(lines.join('\n'));
+  await replyWithResult(i, lines.join('\n'));
 }

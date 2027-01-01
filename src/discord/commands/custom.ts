@@ -1,5 +1,6 @@
 import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
 import type { Commands } from './types.js';
+import { replyWithResult } from './result.js';
 import { logger } from '../../core/logger.js';
 
 export async function run(ctx: Commands, interaction: ChatInputCommandInteraction) {
@@ -35,5 +36,5 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
     logger.error('[BOT] Prompt execution error', err);
   });
   const modelNote = prompt.model ? ` (モデル: \`${prompt.model}\`)` : '';
-  await interaction.editReply(`✅ プロンプト \`${prompt.name}\` を受け付けました${modelNote}`);
+  await replyWithResult(interaction, `✅ プロンプト \`${prompt.name}\` を受け付けました${modelNote}`);
 }

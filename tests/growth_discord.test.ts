@@ -36,7 +36,32 @@ function reflection(t: TestContext) {
     return reply;
   };
   const profile = () => JSON.parse(fs.readFileSync(path.join(dir, 'memory/1/2/3.json'), 'utf8'));
-  return { run, profile, store };
+  return { run, profile, store, channels };
+}
+
+for (const unavailable of [false, true]) {
+  test('forget retries only the deletion receipt when Discord ' + (unavailable ? 'stays unavailable' : 'recovers'), async t => {
+    const { channels, store } = reflection(t);
+    const forget = t.mock.method(store, 'forget');
+    const reset = t.mock.fn(() => {});
+    const warnings = t.mock.method(logger, 'warn', () => {});
+    const replies: string[] = [];
+    await handleGrowthCommand({
+      commandName: 'growth', user: { id: '3' }, guildId: '4', channelId: '2',
+      options: { getSubcommand: () => 'forget' }, deferReply: async () => {},
+      editReply: async ({ content }: { content: string }) => {
+        replies.push(content);
+        if (unavailable || replies.length === 1) throw new Error('private delivery error');
+      },
+    } as unknown as ChatInputCommandInteraction, channels, reset);
+    assert.equal(store.session('3'), undefined);
+    assert.equal(forget.mock.callCount(), 1);
+    assert.equal(reset.mock.callCount(), 1);
+    assert.match(replies[0], /学習データを削除しました/);
+    assert.deepEqual(replies, [replies[0], replies[0]]);
+    assert.equal(warnings.mock.callCount(), unavailable ? 1 : 0);
+    assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map(call => call.arguments)), /private|学習データ|forget failed/);
+  });
 }
 
 const proposal = { source: '0', goal: '予報の確認', lesson: '降水確率を確認', triggers: ['天気'], steps: ['rain'] };
@@ -339,7 +364,7 @@ test('only configured bot administrators may pause all guilds', async t => {
     let reply = '';
     await handleGrowthCommand({
       user: { id }, guildId: '1', channelId: '2', options: { getSubcommand: () => action },
-      deferReply: async () => {}, editReply: async (text: string) => { reply = text; },
+      deferReply: async () => {}, editReply: async ({ content }: { content: string }) => { reply = content; },
     } as unknown as ChatInputCommandInteraction, channels, () => {});
     return reply;
   };

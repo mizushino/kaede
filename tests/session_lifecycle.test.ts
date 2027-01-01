@@ -82,7 +82,7 @@ test('/clear reports unconfirmed deletion without exposing provider errors', asy
   await clear({
     sessionScope: () => 'personal', clear: async () => { throw new Error('private detail'); },
   } as unknown as Commands, {
-    deferReply: async () => {}, editReply: async (text: string) => { reply = text; },
+    deferReply: async () => {}, editReply: async ({ content }: { content: string }) => { reply = content; },
   } as unknown as ChatInputCommandInteraction);
   assert.match(reply, /履歴が残っている/);
   assert.doesNotMatch(reply, /リセットしました|private detail/);

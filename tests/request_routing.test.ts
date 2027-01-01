@@ -71,7 +71,7 @@ test('shared sessions keep the active channel, author and command model until th
   let receipt = '';
   await custom(command as unknown as Commands, {
     id: '10', channelId: '2', commandName: 'summary', user: { username: 'test', id: '3' },
-    options: { getString: () => '' }, async deferReply() {}, async editReply(text: string) { receipt = text; },
+    options: { getString: () => '' }, async deferReply() {}, async editReply(text: string | { content: string }) { receipt = typeof text === 'string' ? text : text.content; },
   } as unknown as ChatInputCommandInteraction);
   await start.promise;
   assert.match(receipt, /受け付け/);

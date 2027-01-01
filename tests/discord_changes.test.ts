@@ -4,6 +4,7 @@ import { test, type TestContext } from 'node:test';
 import type { ChatInputCommandInteraction } from 'discord.js';
 import { SWITCH_EXIT } from '../src/cli/supervisor.js';
 import { logger } from '../src/core/logger.js';
+import { dispatch } from '../src/discord/commands/index.js';
 import { run as functions } from '../src/discord/commands/functions.js';
 import { run as restart } from '../src/discord/commands/restart.js';
 import { run as schedule } from '../src/discord/commands/schedule.js';
@@ -85,6 +86,38 @@ for (const [run, sub, expected] of [
         replies.push(content);
         if (replies.length === 1) throw new Error('Discord unavailable');
       },
+    } as unknown as ChatInputCommandInteraction);
+    assert.equal(action.mock.callCount(), 1);
+    assert.match(replies[0], expected);
+    assert.deepEqual(replies, [replies[0], replies[0]]);
+  });
+}
+
+for (const [commandName, expected] of [
+  ['clear', /リセットしました/], ['model', /変更しました/], ['scope', /サーバー全体/],
+  ['summary', /受け付けました/], ['voice', /通話を終了しました/],
+] as const) {
+  test(commandName + ' reports a committed change twice without repeating it after a transient delivery error', async t => {
+    const original = process.env;
+    process.env = { ...original, BOT_ADMIN_IDS: '123' };
+    t.after(() => { process.env = original; });
+    const action = t.mock.fn(() => {});
+    const ctx = {
+      clear: action, setSessionScope: action, sessionScope: () => 'server',
+      agent: async () => ({ setModel: action, processMessage: async () => action() }),
+      promptLoader: { getPrompt: () => ({ name: 'summary', content: 'summarize' }) },
+      voice: { leave: action },
+    } as unknown as Commands;
+    const replies: string[] = [];
+    const deliver = async ({ content }: { content: string }) => {
+      replies.push(content);
+      if (replies.length === 1) throw new Error('temporary delivery error');
+    };
+    await dispatch(ctx, {
+      commandName, guildId: '4', guild: { id: '4', voiceStates: { cache: new Map() } }, user: { id: '123' },
+      options: { getSubcommand: () => commandName === 'voice' ? 'leave' : 'set',
+        getString: (key: string) => key === 'effort' ? null : 'server' },
+      async deferReply() {}, editReply: deliver, reply: deliver,
     } as unknown as ChatInputCommandInteraction);
     assert.equal(action.mock.callCount(), 1);
     assert.match(replies[0], expected);

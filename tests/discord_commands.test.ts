@@ -134,7 +134,7 @@ test('scope shows the effective setting privately and only bot admins can change
       commandName: 'scope', user: { id }, guildId, memberPermissions: { has: () => true },
       options: { getString(name: string) { assert.equal(name, 'mode'); return mode; } },
       async deferReply({ flags }: { flags: number }) { assert.equal(flags, MessageFlags.Ephemeral); },
-      async editReply(text: string) { reply = text; },
+      async editReply(text: string | { content: string }) { reply = typeof text === 'string' ? text : text.content; },
     } as unknown as ChatInputCommandInteraction);
     return reply;
   }
@@ -216,7 +216,7 @@ test('session changes respect the actual scope and show it privately, including 
           assert.equal(flags, MessageFlags.Ephemeral);
           active = scope;
         },
-        async editReply(text: string) { result = text; },
+        async editReply(text: string | { content: string }) { result = typeof text === 'string' ? text : text.content; },
       };
       await dispatch(ctx, i as unknown as ChatInputCommandInteraction);
       assert.match(result, target);
@@ -292,7 +292,7 @@ test('model set accepts effort alone for the current session and requires at lea
         },
       },
       async deferReply({ flags }: { flags: number }) { assert.equal(flags, MessageFlags.Ephemeral); },
-      async editReply(text: string) { response = text; },
+      async editReply(text: string | { content: string }) { response = typeof text === 'string' ? text : text.content; },
     } as unknown as ChatInputCommandInteraction);
     return response;
   }
