@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, unlinkSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import {
   assertAvailableWorkspace, validatePolicy,
@@ -10,8 +10,9 @@ import { git, initWorkspace } from '../growth/workspace.js';
 import { workspaceSummary } from '../growth/health.js';
 import { Cancelled, dialog, OperatorError, yesNo, type ConsoleIO } from './dialog.js';
 import {
-  copyAndHash, encodeSecrets, json, mkdir, read, readSettings, safePath, transaction, tree, write, type Paths, type Values,
+  copyAndHash, encodeSecrets, json, mkdir, safePath, transaction, tree, write, type Paths, type Values,
 } from './files.js';
+import { selectSnapshot, snapshot, stageRestore } from './snapshots.js';
 import { configure } from './wizard.js';
 import { cliLogin } from './login.js';
 
@@ -127,55 +128,25 @@ export async function saveWizard(io: ConsoleIO, root: string, name?: string) {
   if (policy.GROWTH_REPOSITORY) io.print('接続先と全履歴を確認し、管理者が growth connect で接続してください。');
 }
 
-// Snapshots include private operator settings and the workspace, but never
-// login caches, learning records, runtime databases or temporary downloads.
-const snapshotId = /^\d{8}T\d{9}Z$/;
-function snapshot(p: Paths, stage: string, move: (from: string, to: string) => void) {
-  const when = new Date().toISOString().replace(/[-:.]/g, '');
-  const dir = path.join(stage, 'snapshot');
-  const data = path.join(dir, 'data');
-  mkdir(data);
-  for (const f of ['.env', 'policy.json']) write(path.join(data, f), read(path.join(p.state, f)));
-  tree(p.work, path.join(data, 'workspace'));
-  write(path.join(dir, 'manifest.json'), json({ bot: p.id, digest: tree(data).digest }));
-  move(dir, path.join(p.backups, when));
-  return when;
-}
-
 export async function backup(io: ConsoleIO, p: Paths) {
   checkPaths(p, p.id);
   await transaction(p, async (stage, move) => {
-    const id = snapshot(p, stage, move);
-    io.print('認証情報を含むバックアップを保存しました。.kaede/.backups/' + p.id + '/' + id);
+    const saved = snapshot(p, stage, move);
+    if (!saved) throw new OperatorError('バックアップするファイルがありません。');
+    const message = saved.complete ? '認証情報を含むバックアップを保存しました。'
+      : '⚠️ 設定の欠損または形式の誤りがあるため、復元対象外として原本を退避しました。';
+    io.print(message + '.kaede/.backups/' + p.id + '/' + saved.id);
   });
 }
 
 export async function restore(io: ConsoleIO, p: Paths, version?: string) {
   checkPaths(p, p.id);
-  const id = version ?? readdirSync(safePath(p.backups)).filter(v => snapshotId.test(v)).sort().at(-1);
-  if (!id || !snapshotId.test(id)) throw new OperatorError('バックアップの識別子を確認してください。');
+  const id = selectSnapshot(p, message => io.print(message), version);
   io.print(id + ' の設定、認証情報、ワークスペース（Git 履歴を含む）を復元します。');
   await confirmStopped(io);
   await transaction(p, async (stage, move) => {
-    const from = path.join(p.backups, id);
-    const manifest = JSON.parse(read(path.join(from, 'manifest.json')));
-    const draft = path.join(stage, 'restore');
-    if (manifest.bot !== p.id || tree(path.join(from, 'data'), draft).digest !== manifest.digest) {
-      throw new OperatorError('バックアップの整合性を確認できません。');
-    }
-    readSettings(draft);
-    chatSettings.parse(JSON.parse(read(path.join(draft, 'workspace', 'config.json'))));
-    const originals = ['.env', 'policy.json'].map(name => path.join(p.state, name));
-    if (existsSync(p.work) && originals.every(f => existsSync(f))) {
-      snapshot(p, stage, move);
-    } else if (existsSync(p.work) || originals.some(f => existsSync(f))) {
-      // Keep incomplete pre-restore data, but never select it for automatic restore.
-      const partial = path.join(stage, 'incomplete');
-      mkdir(partial);
-      for (const file of originals) if (existsSync(file)) write(path.join(partial, path.basename(file)), read(file));
-      if (existsSync(p.work)) tree(p.work, path.join(partial, 'workspace'));
-      move(partial, path.join(p.backups, 'incomplete-' + Date.now()));
-    }
+    const draft = stageRestore(p, id, stage);
+    snapshot(p, stage, move);
     for (const f of ['.env', 'policy.json']) move(path.join(draft, f), path.join(p.state, f), true);
     move(path.join(draft, 'workspace'), p.work, true);
   });

@@ -449,6 +449,59 @@ test('authenticated backup scope, restore preview, integrity failure and prior-v
   await assert.rejects(restore(input(), p, '../outside'));
 });
 
+test('broken settings are preserved separately and cannot poison the next automatic restore', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }, ['details', 'git', 'n']), root, p.id);
+  await backup(input(), p);
+  const [good] = fs.readdirSync(p.backups);
+  const config = path.join(p.work, 'config.json');
+  const original = read(config);
+  fs.writeFileSync(config, '{broken');
+  await restore(input(), p);
+  assert.equal(read(config), original);
+  const partial = fs.readdirSync(p.backups).find(id => id.startsWith('incomplete-'))!;
+  assert.equal(read(path.join(p.backups, partial, 'workspace', 'config.json')), '{broken');
+  assert.equal(fs.readdirSync(p.backups).length, 2);
+  const policy = path.join(p.state, 'policy.json');
+  fs.writeFileSync(policy, '{"AGENT_PROVIDER":"invalid"}');
+  const lines: string[] = [];
+  await backup({ ...input(), print: line => lines.push(line) }, p);
+  assert.match(lines.join(''), /復元対象外.*incomplete-/);
+  await restore(input(), p);
+  assert.equal(resolveBotEnv(p.id, {}, root).AGENT_PROVIDER, 'codex');
+  const names = fs.readdirSync(p.backups);
+  assert.deepEqual(names.filter(id => !id.startsWith('incomplete-')), [good]);
+  assert.equal(names.length, 4);
+});
+
+test('only intact legacy snapshots with invalid settings can be skipped in automatic selection', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'Discord Bot': token }, ['details', 'git', 'n']), root, p.id);
+  await backup(input(), p);
+  const [good] = fs.readdirSync(p.backups);
+  const old = '20991231T235959999Z';
+  const dir = path.join(p.backups, old);
+  const data = path.join(dir, 'data');
+  fs.cpSync(path.join(p.backups, good), dir, { recursive: true });
+  const config = path.join(data, 'workspace', 'config.json');
+  fs.writeFileSync(config, '{"invalid":"private-test-key"}');
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ bot: p.id, digest: tree(data).digest }));
+  const file = path.join(p.work, 'personality.md');
+  const original = read(file);
+  fs.writeFileSync(file, 'new');
+  await assert.rejects(restore(input(), p, old), /この世代/);
+  assert.equal(read(file), 'new');
+  const lines: string[] = [];
+  await restore({ ...input(), print: s => lines.push(s) }, p);
+  assert.match(lines[0], new RegExp(old + '.*復元候補'));
+  assert.ok(lines[1].includes(good));
+  assert.doesNotMatch(lines.join(''), /private-test-key/);
+  assert.equal(read(file), original);
+  fs.writeFileSync(config, 'changed after backup');
+  await assert.rejects(restore(input(), p), /整合性/);
+  assert.equal(read(file), original);
+});
+
 test('reject links, unsafe templates and conflicting storage domains, roll back partial publication', async t => {
   const { root, p } = fixture(t);
   fs.writeFileSync(path.join(p.template, '.env'), 'PRIVATE');
