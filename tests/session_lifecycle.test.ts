@@ -682,6 +682,54 @@ createInterface({input:process.stdin}).on('line', line => {
   return { context, provider, file, options, calls, records, account, failures, onTool };
 }
 
+test('Codex retries a failed reference save on a warm thread without replaying the prompt', async t => {
+  const { context, provider, file, records, options } = codexAppServer(t);
+  const rename = fs.promises.rename;
+  let writes = 0;
+  t.mock.method(fs.promises, 'rename', async (from: string, to: string) => {
+    if (to === file && ++writes === 1) throw new Error('ENOSPC');
+    return rename(from, to);
+  });
+  await provider.sendPrompt('first', options);
+  assert.equal(fs.existsSync(file), false);
+  await provider.sendPrompt('second', options);
+  await provider.sendPrompt('third', options);
+  assert.equal(writes, 2);
+  assert.equal((await readSessionFile(file, 'threadId'))?.id, 'saved');
+  assert.equal(records().filter(r => r.method === 'thread/start').length, 1);
+  assert.deepEqual(records().filter(r => r.method === 'turn/start').map(r => r.params.input[0].text),
+    ['first', 'second', 'third']);
+  provider.dispose();
+  const reopened = new CodexCodeProvider(context);
+  t.after(() => reopened.dispose());
+  await reopened.sendPrompt('resume', options);
+  assert.equal(records().find(r => r.method === 'thread/resume').params.threadId, 'saved');
+});
+
+test('clearing a Codex session waits for a pending retry and prevents the next turn', async t => {
+  const { provider, file, records, options } = codexAppServer(t);
+  const rename = fs.promises.rename;
+  const pending = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let writes = 0;
+  t.mock.method(fs.promises, 'rename', async (from: string, to: string) => {
+    if (to === file) {
+      if (++writes === 1) throw new Error('ENOSPC');
+      started.resolve();
+      await pending.promise;
+    }
+    return rename(from, to);
+  });
+  await provider.sendPrompt('first', options);
+  const sending = provider.sendPrompt('cancelled', options);
+  await started.promise;
+  const clearing = provider.deleteSession();
+  pending.resolve();
+  await Promise.all([clearing, assert.rejects(sending, { name: 'AbortError' })]);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(records().filter(r => r.method === 'turn/start').length, 1);
+});
+
 test('Codex keeps the app-server warm, resumes saved threads, and checks auth before each turn', async t => {
   const { context, provider: first, file, options, records, account, failures, onTool } = codexAppServer(t);
   context.messenger.activeRequest = {} as Messenger['activeRequest'];

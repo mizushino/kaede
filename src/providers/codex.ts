@@ -81,6 +81,8 @@ export class CodexCodeProvider extends BaseProvider {
   private disposed = false;
   private threadId: string | null = null;
   private threadStateLoaded = false;
+  private threadUnsaved = false;
+  private threadWrite?: Promise<void>;
   private currentAbort?: AbortController;
 
   protected getIcon(): string {
@@ -115,8 +117,11 @@ export class CodexCodeProvider extends BaseProvider {
 
   async deleteSession(): Promise<void> {
     this.dispose();
+    // A pending atomic rename must finish before /clear unlinks the file.
+    await this.threadWrite;
     await removeSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey));
     this.threadId = null;
+    this.threadUnsaved = false;
     this.threadStateLoaded = true;
   }
 
@@ -180,9 +185,16 @@ export class CodexCodeProvider extends BaseProvider {
     let turnFailed: string | null = null;
 
     try {
+      // A warm app-server only announces a thread when it opens it. Retry
+      // just the reference write, without replaying the previous turn.
+      if (this.threadUnsaved) {
+        await this.persistThreadState();
+        turnSignal.throwIfAborted();
+      }
       logger.log(`[${this.name}] Sending turn (thread=${this.threadId ?? 'new'})`);
       for await (const event of this.threadEvents(prompt, this.buildThreadOptions(options), turnSignal)) {
         if (event.type === 'thread.started') {
+          turnSignal.throwIfAborted();
           this.threadId = event.thread_id;
           await this.persistThreadState();
           continue;
@@ -451,13 +463,20 @@ export class CodexCodeProvider extends BaseProvider {
     this.threadStateLoaded = true;
   }
 
-  private async persistThreadState(): Promise<void> {
+  private persistThreadState() {
     if (!this.threadId) return;
+    this.threadWrite = this.saveThreadId(this.threadId);
+    return this.threadWrite;
+  }
+
+  private async saveThreadId(threadId: string) {
     try {
       await writeSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey), {
-        threadId: this.threadId, updatedAt: new Date().toISOString(),
+        threadId, updatedAt: new Date().toISOString(),
       });
+      this.threadUnsaved = false;
     } catch {
+      this.threadUnsaved = true;
       // The provider may already have started work. Do not replay the turn.
       logger.error('[codex] Failed to save thread reference');
     }
