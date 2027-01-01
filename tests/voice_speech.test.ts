@@ -124,6 +124,7 @@ function fixture(t: TestContext, streaming = true) {
         const text = Buffer.from(data, 'base64').toString();
         if (text === 'cancelled') return console.log(JSON.stringify(String(cancelled)));
         if (text === 'crash') process.exit(1);
+        if (text === 'malformed') return console.log('{}');
         if (text === 'wait') return;
         if (text === 'fail') return console.log('null');
         return console.log(JSON.stringify(text));
@@ -155,6 +156,22 @@ test('streamed speakers stay isolated through resumed speech, a failed push and 
   assert.equal(await left.finish(), undefined);
   assert.equal(await active.finish(), '途中から');
   assert.equal(launch.mock.callCount(), 1);
+});
+
+test('a failed offline inference preserves other speakers and completed previews', async t => {
+  const { speech, signal, launch } = fixture(t);
+  await speech.ready(signal);
+  const preview = speech.startRecognition(signal)!;
+  const active = speech.startRecognition(signal)!;
+  preview.push(Buffer.from('先に完了'), true);
+  active.push(Buffer.from('まだ'));
+  await assert.rejects(speech.transcribe(Buffer.from('fail'), signal), /inference failed/);
+  assert.equal(await preview.finish(), '先に完了');
+  active.push(Buffer.from('継続中'));
+  assert.equal(await active.finish(), 'まだ継続中');
+  assert.equal(await speech.transcribe(Buffer.from('次の発話'), signal), '次の発話');
+  assert.equal(launch.mock.callCount(), 1);
+  assert.equal(launch.mock.calls[0].result!.killed, false);
 });
 
 test('finished and pending previews bypass later work for another speaker', async t => {
@@ -276,6 +293,9 @@ test('aborted, malformed and crashed worker requests cannot poison the next conv
   assert.equal(await next, '次の発話');
   assert.equal(launch.mock.callCount(), 2);
   await assert.rejects(speech.transcribe(Buffer.from('fail'), signal), /inference failed/);
+  await assert.rejects(speech.transcribe(Buffer.from('malformed'), signal), /Invalid speech worker response/);
+  await speech.ready(signal);
+  assert.equal(launch.mock.callCount(), 3);
   await assert.rejects(speech.transcribe(Buffer.from('crash'), signal), /stopped/);
   await speech.ready(signal);
 });

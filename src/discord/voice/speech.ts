@@ -181,8 +181,9 @@ export class LocalASR extends SpeechWorker {
       }
       pipe.send({ op, data, id: stream?.id });
       const reply = await pipe.receive();
-      // A failed stream is isolated by the Python worker. Keep its peers alive.
-      if (typeof reply !== 'string' && !stream) throw new Error('Speech inference failed');
+      // Python returns null for a single failed inference. The pipe remains
+      // synchronized, so report it outside run() without discarding peers.
+      if (reply !== null && typeof reply !== 'string') throw new Error('Invalid speech worker response');
       return reply;
     }, stream);
     if (typeof result !== 'string') throw new Error('Speech inference failed');
