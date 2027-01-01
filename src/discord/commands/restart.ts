@@ -1,6 +1,7 @@
 import { requestSwitch, SWITCH_EXIT } from '../../cli/supervisor.js';
 import { MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import type { Commands } from './types.js';
+import { replyWithResult } from './result.js';
 
 export const command = new SlashCommandBuilder()
   .setName('restart')
@@ -24,8 +25,11 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
       return;
     }
   }
-  if (process.env.pm_id) requestSwitch(name || process.env.AGENT!, interaction.user.id);
   ctx.counter.flush();
-  await interaction.editReply('再起動します。');
-  setTimeout(() => process.exit(process.env.pm_id ? SWITCH_EXIT : 0), 1000);
+  const exitCode = process.env.pm_id ? SWITCH_EXIT : 0;
+  // Writing the supervisor's one-shot request commits us to exiting, even
+  // when Discord never acknowledges the notification.
+  if (exitCode === SWITCH_EXIT) requestSwitch(name || process.env.AGENT!, interaction.user.id);
+  setTimeout(() => process.exit(exitCode), 1000);
+  await replyWithResult(interaction, '再起動します。');
 }
