@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
-import { restoreMirror, withdrawFailedSteps } from './skill_lifecycle.js';
+import { restoreMirror, validateProcedures, withdrawFailedSteps } from './skill_lifecycle.js';
 import type { Experience, replay, Skill } from './skills.js';
 
 export type Evaluation = ReturnType<typeof replay>;
@@ -66,9 +66,10 @@ export class ProfileStore {
     const file = this.file(user);
     if (!fs.existsSync(file)) return;
     const p = JSON.parse(fs.readFileSync(file, 'utf8')) as Profile;
-    if (!p || typeof p.session !== 'string' || !Array.isArray(p.skills) || !Array.isArray(p.reports) || !Array.isArray(p.events)) {
+    if (!p || typeof p.session !== 'string' || !Array.isArray(p.reports) || !Array.isArray(p.events)) {
       throw new TypeError('Invalid growth profile');
     }
+    validateProcedures(p);
     // Older releases could restore archived procedures despite a failed live
     // operation. Reconcile these before matching or indexing their evidence.
     if (withdrawFailedSteps(p)) this.save(user, p);

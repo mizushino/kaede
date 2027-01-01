@@ -542,6 +542,30 @@ test('known injection is excluded and rolled-back lessons cannot be proposed und
   assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).skills, []);
 });
 
+for (const collection of ['skills', 'archive']) {
+  test('recover detects damaged procedures in ' + collection + ' and checks the mirror before writing', async t => {
+    const { store, open, file } = setup(t);
+    store.record('3','1','今後は天気に傘の説明を');
+    await store.reflect('3');
+    if (collection === 'archive') store.memory('3', 'archive', '1');
+    const mirror = fs.readFileSync(file + '.memory', 'utf8');
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete data[collection][0].triggers;
+    const damaged = JSON.stringify(data);
+    fs.writeFileSync(file, damaged);
+    assert.throws(() => open().record('3', '2', '天気'), /Invalid growth/);
+    assert.equal(fs.readFileSync(file + '.memory', 'utf8'), mirror);
+    fs.writeFileSync(file + '.memory', damaged);
+    assert.throws(() => store.recover('3'), /Invalid growth/);
+    assert.equal(fs.readFileSync(file, 'utf8'), damaged);
+    fs.writeFileSync(file + '.memory', mirror);
+    assert.match(store.recover('3'), /復旧/);
+    assert.match(store.recover('3'), /正常/);
+    if (collection === 'archive') store.memory('3', 'restore', '1');
+    assert.equal(open().record('3', '3', '天気')?.hints.length, 1);
+  });
+}
+
 test('archived procedures survive restart and can be restored, recovered after damage and forgotten',async t=>{
   const {store,open,file} = setup(t);
   store.record('3','1','今後は天気に傘の説明を');

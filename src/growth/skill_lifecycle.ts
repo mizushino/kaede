@@ -152,13 +152,23 @@ export function rollback(p: Profile, reason: '低評価で復元' | '手動復�
   report(p, reason, removed.goal);
 }
 
-export function restoreMirror(backup: SkillMirror): Profile {
-  const skills = [...backup.skills, ...(backup.archive ?? [])];
-  for (const skill of skills) {
-    const { source, goal, lesson, triggers, steps, descriptions } = skill;
-    previewSchema.parse({ source, goal, lesson, triggers, steps, descriptions });
-    if (typeof skill.example !== 'string' || !Number.isFinite(skill.created)) throw new Error('Invalid memory');
+export function validateProcedures(data: SkillMirror) {
+  if (!Array.isArray(data?.skills) || (data.archive !== undefined && !Array.isArray(data.archive)) ||
+      (data.rejected !== undefined && (!Array.isArray(data.rejected) || data.rejected.some(key => typeof key !== 'string')))) {
+    throw new TypeError('Invalid growth procedures');
   }
+  for (const skill of [...data.skills, ...(data.archive ?? [])]) {
+    if (!skill || typeof skill !== 'object') throw new TypeError('Invalid growth procedure');
+    const { source, goal, lesson, triggers, steps, descriptions } = skill;
+    if (!previewSchema.safeParse({ source, goal, lesson, triggers, steps, descriptions }).success ||
+        typeof skill.example !== 'string' || !Number.isFinite(skill.created)) {
+      throw new TypeError('Invalid growth procedure');
+    }
+  }
+}
+
+export function restoreMirror(backup: SkillMirror): Profile {
+  validateProcedures(backup);
   const profile: Profile = { session: randomUUID(), events: [], reports: [], skills: [],
     archive: backup.archive, rejected: backup.rejected };
   for (const skill of backup.skills) {
