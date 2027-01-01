@@ -109,6 +109,22 @@ test('independent counters survive interleaved sends and a retry is suppressed o
   assert.deepEqual(counter.getLogs().map(row => [row.model, row.sent]), [['test:default', 1], ['other', 2]]);
 });
 
+test('retries add provider attempts without counting a Discord input twice', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2027, 0, 1) });
+  let attempts = 0;
+  const { agent, counter } = fixture(t, async req => {
+    if (++attempts === 1) throw new Error('temporary');
+    req.meter.sentMessages();
+  });
+  const turn = agent.processMessage(input, []);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(2_000);
+  await turn;
+  assert.deepEqual(counter.getLogs().map(log => [log.recv, log.sent]), [[1, 0], [0, 1]]);
+  const [today] = counter.getDailyStats(1);
+  assert.deepEqual([today.requests, today.recv, today.sent], [2, 1, 1]);
+});
+
 for (const end of ['voice leave', 'session clear']) {
   test(end + ' interrupts a pending retry before the next session action', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
