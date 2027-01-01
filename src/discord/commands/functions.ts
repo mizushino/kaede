@@ -1,6 +1,7 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import type { Commands } from './types.js';
 import { listPages, replyPrivatePages } from '../pages.js';
+import { replyWithResult } from './result.js';
 
 export const command = new SlashCommandBuilder()
   .setName('function')
@@ -32,32 +33,28 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
       );
       await replyPrivatePages(interaction, listPages(`📦 **Functions (${files.length})**\n\n`, lines));
     }
-  } else if (sub === 'info') {
-    const name = interaction.options.getString('name', true);
-    const filename = await ctx.functions.resolve(name);
-    if (!filename) {
-      await interaction.editReply({ content: `❌ Function \`${name}\` not found` });
-    } else {
-      try {
-        const content = await ctx.functions.read(filename);
-        const truncated = content.length > 1800 ? content.slice(0, 1800) + '\n... (truncated)' : content;
-        await interaction.editReply({ content: `📄 **${filename}**\n\`\`\`ts\n${truncated}\n\`\`\`` });
-      } catch {
-        await interaction.editReply({ content: `❌ Function \`${name}\` not found` });
-      }
-    }
-  } else if (sub === 'delete') {
-    const name = interaction.options.getString('name', true);
-    const filename = await ctx.functions.resolve(name);
-    if (!filename) {
-      await interaction.editReply({ content: `❌ Function \`${name}\` not found` });
-    } else {
-      try {
-        await ctx.functions.delete(filename);
-        await interaction.editReply({ content: `✅ Deleted function \`${filename}\`` });
-      } catch {
-        await interaction.editReply({ content: `❌ Failed to delete \`${filename}\`` });
-      }
-    }
+    return;
   }
+
+  const name = interaction.options.getString('name', true);
+  const filename = await ctx.functions.resolve(name);
+  if (!filename) {
+    await interaction.editReply({ content: `❌ Function \`${name}\` not found` });
+    return;
+  }
+
+  let result: string;
+  try {
+    if (sub === 'info') {
+      const content = await ctx.functions.read(filename);
+      const truncated = content.length > 1800 ? content.slice(0, 1800) + '\n... (truncated)' : content;
+      result = `📄 **${filename}**\n\`\`\`ts\n${truncated}\n\`\`\``;
+    } else if (sub === 'delete') {
+      await ctx.functions.delete(filename);
+      result = `✅ Deleted function \`${filename}\``;
+    } else return;
+  } catch {
+    result = sub === 'delete' ? `❌ Failed to delete \`${filename}\`` : `❌ Failed to read \`${filename}\``;
+  }
+  await replyWithResult(interaction, result);
 }

@@ -1,6 +1,7 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import type { Commands } from './types.js';
 import { listPages, replyPrivatePages } from '../pages.js';
+import { replyWithResult } from './result.js';
 
 export const command = new SlashCommandBuilder()
   .setName('schedule')
@@ -38,18 +39,20 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
     const promptText = interaction.options.getString('prompt', true);
     const description = interaction.options.getString('description') || undefined;
 
+    let entry;
     try {
-      const entry = ctx.scheduler.add({
+      entry = ctx.scheduler.add({
         cron: cronExpr,
         channelId: channel.id,
         guildId: interaction.guildId ?? undefined,
         prompt: promptText,
         description,
       });
-      await interaction.editReply({ content: `✅ Schedule added: \`${entry.id}\`\nCron: \`${entry.cron}\` → <#${entry.channelId}>\nPrompt: ${entry.prompt.slice(0, 100)}` });
     } catch (err) {
       await interaction.editReply({ content: `❌ ${(err as Error).message}` });
+      return;
     }
+    await replyWithResult(interaction, `✅ Schedule added: \`${entry.id}\`\nCron: \`${entry.cron}\` → <#${entry.channelId}>\nPrompt: ${entry.prompt.slice(0, 100)}`);
   } else if (sub === 'list') {
     const entries = ctx.scheduler.list();
     if (entries.length === 0) {
@@ -63,6 +66,6 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
   } else if (sub === 'remove') {
     const id = interaction.options.getString('id', true);
     const removed = ctx.scheduler.remove(id);
-    await interaction.editReply({ content: removed ? `✅ Removed schedule \`${id}\`` : `❌ Schedule \`${id}\` not found` });
+    await replyWithResult(interaction, removed ? `✅ Removed schedule \`${id}\`` : `❌ Schedule \`${id}\` not found`);
   }
 }

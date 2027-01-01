@@ -4,7 +4,9 @@ import { test, type TestContext } from 'node:test';
 import type { ChatInputCommandInteraction } from 'discord.js';
 import { SWITCH_EXIT } from '../src/cli/supervisor.js';
 import { logger } from '../src/core/logger.js';
+import { run as functions } from '../src/discord/commands/functions.js';
 import { run as restart } from '../src/discord/commands/restart.js';
+import { run as schedule } from '../src/discord/commands/schedule.js';
 import type { Commands } from '../src/discord/commands/types.js';
 
 function supervisor(t: TestContext) {
@@ -59,4 +61,50 @@ test('a rejected switch never schedules an exit and a valid retry still works', 
   t.mock.timers.tick(1000);
   assert.deepEqual(exits, [SWITCH_EXIT]);
   assert.equal(writes.length, 1);
+});
+
+for (const [run, sub, expected] of [
+  [schedule, 'add', /Schedule added.*sched_123/],
+  [schedule, 'remove', /Removed schedule/],
+  [functions, 'delete', /Deleted function/],
+  [functions, 'info', /example source/],
+] as const) {
+  test(`${sub} retries only the original result when Discord fails after the operation`, async t => {
+    const action = t.mock.fn(() => sub === 'add'
+      ? { id: 'sched_123', prompt: 'example', cron: '* * * * *', channelId: '100' }
+      : 'example source');
+    const ctx = {
+      scheduler: { add: action, remove: action },
+      functions: { resolve: async () => 'example.ts', read: action, delete: action },
+    } as unknown as Commands;
+    const replies: string[] = [];
+    await run(ctx, {
+      options: { getSubcommand: () => sub, getString: () => 'example', getChannel: () => ({ id: '100' }) },
+      async deferReply() {},
+      async editReply({ content }: { content: string }) {
+        replies.push(content);
+        if (replies.length === 1) throw new Error('Discord unavailable');
+      },
+    } as unknown as ChatInputCommandInteraction);
+    assert.equal(action.mock.callCount(), 1);
+    assert.match(replies[0], expected);
+    assert.deepEqual(replies, [replies[0], replies[0]]);
+  });
+}
+
+test('failed schedule and function operations still report the failure', async () => {
+  const fail = () => { throw new Error('Invalid cron'); };
+  const ctx = {
+    scheduler: { add: fail }, functions: { resolve: async () => 'example.ts', delete: fail },
+  } as unknown as Commands;
+  for (const [run, sub] of [[schedule, 'add'], [functions, 'delete']] as const) {
+    const replies: string[] = [];
+    await run(ctx, {
+      options: { getSubcommand: () => sub, getString: () => 'example', getChannel: () => ({ id: '100' }) },
+      async deferReply() {},
+      async editReply({ content }: { content: string }) { replies.push(content); },
+    } as unknown as ChatInputCommandInteraction);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0], sub === 'add' ? /❌ Invalid cron/ : /❌ Failed to delete/);
+  }
 });
