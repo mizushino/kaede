@@ -11,6 +11,7 @@ import type { ContextUsageInfo, ElicitationSchema, ProviderOptions } from './pro
 import { logger } from '../core/logger.js';
 import { PromptQueue } from '../core/prompt_queue.js';
 import { replayStatus } from '../core/queue_state.js';
+import { resolveEffort, type ReasoningEffort } from '../core/reasoning.js';
 import { getClaudeDiscordAllowedTools } from '../core/tool_contract.js';
 
 const require_ = createRequire(import.meta.url);
@@ -274,7 +275,7 @@ export class ClaudeCodeProvider extends BaseProvider {
   async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
     const request = this.context.messenger.activeRequest;
     const requestedModel = options?.model?.trim() || undefined;
-    const requestedEffort = this.resolveEffort(options);
+    const requestedEffort = resolveEffort(this.name, options?.reasoningEffort);
 
     try {
       try {
@@ -299,7 +300,7 @@ export class ClaudeCodeProvider extends BaseProvider {
     prompt: string,
     options: ProviderOptions | undefined,
     modelOverride: string | undefined,
-    effort: 'low' | 'medium' | 'high' | 'xhigh' | undefined,
+    effort: ReasoningEffort | undefined,
   ): Promise<void> {
     const signature = this.computeStreamSignature(modelOverride, effort);
     if (this.streamSignature && this.streamSignature !== signature) {
@@ -342,7 +343,7 @@ export class ClaudeCodeProvider extends BaseProvider {
   private async ensureStream(
     options: ProviderOptions | undefined,
     modelOverride: string | undefined,
-    effort: 'low' | 'medium' | 'high' | 'xhigh' | undefined,
+    effort: ReasoningEffort | undefined,
     signature: string,
   ): Promise<void> {
     if (this.activeStream && !this.streamDead && this.streamSignature === signature) {
@@ -501,7 +502,7 @@ export class ClaudeCodeProvider extends BaseProvider {
   private async buildQueryOptions(
     options: ProviderOptions | undefined,
     modelOverride: string | undefined,
-    effort: 'low' | 'medium' | 'high' | 'xhigh' | undefined,
+    effort: ReasoningEffort | undefined,
   ): Promise<Options> {
     const workspaceDir = path.resolve(this.context.workspaceDir);
     const permissionMode = this.getPermissionMode();
@@ -784,11 +785,5 @@ export class ClaudeCodeProvider extends BaseProvider {
 
       this.context.messenger.setStatus(this.formatToolStatus(normalized, detail || undefined));
     }
-  }
-
-  private resolveEffort(options: ProviderOptions | undefined): 'low' | 'medium' | 'high' | 'xhigh' | undefined {
-    const raw = (options?.reasoningEffort || process.env.AGENT_REASONING_EFFORT || '').trim().toLowerCase();
-    if (raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh') return raw;
-    return undefined;
   }
 }

@@ -1,4 +1,5 @@
 import type { Messenger } from '../core/messenger.js';
+import type { ReasoningEffort } from '../core/reasoning.js';
 import { STATUS_ICON } from '../core/status.js';
 
 const STATUS_MAX_LENGTH = 88;
@@ -58,7 +59,7 @@ export function asJsonObject(value: unknown): JsonObject | null {
   return value as JsonObject;
 }
 
-export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
+export type { ReasoningEffort };
 
 export interface ProviderOptions {
   model?: string;

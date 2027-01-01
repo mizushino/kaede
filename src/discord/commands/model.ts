@@ -1,5 +1,5 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
-import type { ReasoningEffort } from '../../providers/provider.js';
+import { effortChoices, reasoningEfforts, resolveEffort } from '../../core/reasoning.js';
 import type { Commands } from './types.js';
 import { changeSession } from './session.js';
 
@@ -18,12 +18,7 @@ export const command = new SlashCommandBuilder()
       .addStringOption(opt =>
         opt.setName('effort')
           .setDescription('推論レベル（単独で変更できます）')
-          .addChoices(
-            { name: 'low', value: 'low' },
-            { name: 'medium', value: 'medium' },
-            { name: 'high', value: 'high' },
-            { name: 'xhigh', value: 'xhigh' },
-          )));
+          .addChoices(...reasoningEfforts.map(value => ({ name: value, value })))));
 
 export async function run(ctx: Commands, interaction: ChatInputCommandInteraction) {
   const sub = interaction.options.getSubcommand();
@@ -34,12 +29,17 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
   } else if (sub === 'get') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const agent = await ctx.agent(interaction);
-    const current = agent.reasoningEffort ? ` (reasoning: ${agent.reasoningEffort})` : '';
-    await interaction.editReply({ content: `Current model: \`${agent.model}\`${current}` });
+    const effort = resolveEffort(ctx.providerType, agent.reasoningEffort);
+    const current = effort ? ` (reasoning: ${effort})` : '';
+    await interaction.editReply({ content: `Current model: \`${agent.model || 'default'}\`${current}` });
   } else if (sub === 'set') {
     const modelId = interaction.options.getString('model_id')?.trim();
-    const effort = (interaction.options.getString('effort') ?? '') as ReasoningEffort | '';
+    const requested = interaction.options.getString('effort');
+    const effort = reasoningEfforts.find(level => level === requested) ?? '';
     await changeSession(ctx, interaction, async target => {
+      if (requested && (!effort || !effortChoices(ctx.providerType).includes(effort))) {
+        return 'このプロバイダーは指定された推論レベルに対応していません。設定は変更していません。';
+      }
       if (!modelId && !effort) return '`model_id` または `effort` を指定してください。推論レベルだけなら `/model set effort:high` のように使えます。';
       const agent = await ctx.agent(interaction);
       await agent.setModel(modelId || agent.model, effort);

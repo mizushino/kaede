@@ -381,7 +381,9 @@ GROWTH の有無にかかわらず会話の共有範囲は同じです。学習�
 
 `/clear` と `/model set` は現在の共有範囲全体に適用されます。DM では本人、`channel` では `/watch` と同じ権限の人、`server` と `global` では Bot 管理者だけが変更できます。モデルや推論レベルの変更は以降の新しい依頼に適用されます。
 
-`/model set` では `model_id` と `effort` の少なくとも一方を指定してください。`model_id` だけを指定すると推論レベルの個別指定は解除されます。`effort` は Copilot、Claude、Codex の対応モデルで使えます。現在の Antigravity と汎用 ACP には推論レベルを渡していません。
+`/model set` では `model_id` と `effort` の少なくとも一方を指定してください。`model_id` だけを指定すると推論レベルの個別指定が解除され、Bot の既定値に戻ります。`effort` は Copilot、Claude、Codex の対応モデルで使えます。Antigravity と汎用 ACP で `effort` を指定すると、モデルを含めて設定を変更せずにお知らせします。
+
+`/model get` には、次の依頼で Kaede が指定する推論レベルを表示します。セッションの指定を優先し、なければ Bot の `AGENT_REASONING_EFFORT` を使います。どちらにも有効な指定がない場合はプロバイダーに任せるため、推論レベルの表示を省略します。
 
 `/clear` の処理中に届いた同じセッション宛ての依頼は、処理が終わるまで待機します。失敗すると元の会話が残ることがあります。Codex、Antigravity、汎用 ACP では、Kaede が再開に使う ID を削除します。プロバイダー側の保存履歴は別途管理してください。再開時に通信障害が起きても、履歴の自動削除は行いません。
 

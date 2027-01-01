@@ -9,7 +9,7 @@ import { buildIncomingMessagePrompt } from '../core/prompt_helpers.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { BaseAgent, type ModelListing } from './base_agent.js';
-import { CopilotCodeProvider, DEFAULT_REASONING_EFFORT, type ReasoningEffort } from './copilot.js';
+import { CopilotCodeProvider } from './copilot.js';
 
 type TokenPricing = {
 	input: string;
@@ -224,7 +224,6 @@ export class CopilotAgent extends BaseAgent {
 
 	constructor(messenger: Messenger, workspaceDir: string, model: string, counter: RequestCounter, scheduler: Scheduler | undefined, sessionKey?: string, botUserId?: string) {
 		super(messenger, workspaceDir, model, counter, scheduler, sessionKey, botUserId);
-		this.reasoningEffort = DEFAULT_REASONING_EFFORT;
 		this.clientManager = CopilotAgent.getClientManager();
 		const functionsDir = functionsPath(workspaceDir);
 		this.functionLoader = new FunctionLoader(functionsDir, () => this.request);

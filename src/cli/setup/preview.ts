@@ -1,5 +1,6 @@
 import { growthEnabled } from '../../core/config.js';
 import { defaultGrowthCron } from '../../core/growth_settings.js';
+import { resolveEffort } from '../../core/reasoning.js';
 import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } from '../../core/tool_features.js';
 import { usesAiReflection } from '../../growth/model.js';
 import { practiceEnabled } from '../../growth/practice.js';
@@ -30,8 +31,9 @@ export function preview(print: ConsoleIO['print'], id: string, policy: Values, c
   const language = languages.find(([code]) => code === config.language)?.[1] ?? '個別指定';
   const style = config.replyStyle === 'natural' ? '自然な文章' : styles.includes(config.replyStyle) ? config.replyStyle : '個別指定';
   print('【保存内容の確認】');
-  print('Bot　' + id + ' / ' + (policy.AGENT_PROVIDER || 'copilot') + ' / モデル ' + displayValue(policy.AGENT_MODEL || '既定') +
-    ' / 推論 ' + displayValue(policy.AGENT_REASONING_EFFORT || '既定'));
+  const provider = policy.AGENT_PROVIDER || 'copilot';
+  print('Bot　' + id + ' / ' + provider + ' / モデル ' + displayValue(policy.AGENT_MODEL || '既定') +
+    ' / 推論 ' + (resolveEffort(provider, '', policy) ?? '既定'));
   print('Discord　応答 ' + (policy.RESPONSE_MODE || 'mention') + ' / 履歴 ' + (policy.SESSION_SCOPE || 'server') +
     ' / 管理者 ' + (policy.BOT_ADMIN_IDS ? policy.BOT_ADMIN_IDS.split(',').length + '人' : '未設定'));
   const clarification = config.clarification === 'ask' ? '先に質問' : config.clarification === 'suggest' ? '軽微なら仮定して回答' : 'AI に任せる';

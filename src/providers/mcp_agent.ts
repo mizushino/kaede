@@ -8,7 +8,7 @@ import { buildIncomingMessagePrompt, discordInstructions } from '../core/prompt_
 import { BaseProvider } from './provider.js';
 import { BaseAgent } from './base_agent.js';
 
-export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
+export type { ReasoningEffort } from '../core/reasoning.js';
 
 export interface ProviderConstructorArgs {
   channelId: string;

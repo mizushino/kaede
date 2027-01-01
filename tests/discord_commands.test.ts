@@ -245,11 +245,41 @@ test('session changes respect the actual scope and show it privately, including 
   await exercise('channel', '999', false, false);
 });
 
+test('model get uses the session override or the supported bot default for each provider', async t => {
+  fixture(t);
+  const agent = { model: 'selected', reasoningEffort: '' };
+  async function get(providerType: string) {
+    const ctx = { agent: async () => agent, providerType } as unknown as Commands;
+    let reply = '';
+    await dispatch(ctx, {
+      commandName: 'model', user: { id: '999' }, options: { getSubcommand: () => 'get' },
+      async deferReply({ flags }: { flags: number }) { assert.equal(flags, MessageFlags.Ephemeral); },
+      async editReply({ content }: { content: string }) { reply = content; },
+    } as unknown as ChatInputCommandInteraction);
+    assert.match(reply, /selected/);
+    return reply;
+  }
+  process.env.AGENT_REASONING_EFFORT = ' HIGH ';
+  for (const provider of ['codex', 'claude', 'copilot']) {
+    assert.match(await get(provider), /reasoning: high/);
+    agent.reasoningEffort = 'low';
+    assert.match(await get(provider), /reasoning: low/);
+    agent.reasoningEffort = '';
+    assert.match(await get(provider), /reasoning: high/);
+  }
+  for (const provider of ['acp', 'antigravity']) assert.doesNotMatch(await get(provider), /reasoning:/);
+  process.env.AGENT_REASONING_EFFORT = 'minimal';
+  assert.match(await get('codex'), /reasoning: minimal/);
+  for (const provider of ['claude', 'copilot']) assert.doesNotMatch(await get(provider), /reasoning:/);
+  process.env.AGENT_REASONING_EFFORT = 'unknown';
+  assert.doesNotMatch(await get('codex'), /reasoning:/);
+});
+
 test('model set accepts effort alone for the current session and requires at least one option', async t => {
   fixture(t);
   const agent = { model: 'selected', setModel: t.mock.fn(async (_id: string, _effort: string) => {}) };
   const resolve = t.mock.fn(async () => agent);
-  const ctx = { agent: resolve, model: 'bot-default', sessionScope: () => 'personal' } as unknown as Commands;
+  const ctx = { agent: resolve, model: 'bot-default', providerType: 'copilot', sessionScope: () => 'personal' } as unknown as Commands;
   async function set(options: { model_id?: string; effort?: string }) {
     let response = '';
     await dispatch(ctx, {
@@ -274,6 +304,9 @@ test('model set accepts effort alone for the current session and requires at lea
   await set({ effort: 'low' });
   await set({ model_id: 'new' });
   await set({ model_id: 'other', effort: 'xhigh' });
+  ctx.providerType = 'acp';
+  assert.match(await set({ effort: 'high' }), /推論レベル.*対応していません/);
+  ctx.providerType = 'copilot';
   ctx.sessionScope = () => 'server';
   assert.match(await set({ effort: 'medium' }), /権限が必要/);
   assert.equal(resolve.mock.callCount(), 4);

@@ -11,7 +11,6 @@ import {
   type CommandExecutionItem,
   type FileChangeItem,
   type McpToolCallItem,
-  type ModelReasoningEffort,
   type SandboxMode,
   type Thread,
   type ThreadEvent,
@@ -23,6 +22,7 @@ import { BaseProvider, asJsonObject } from './provider.js';
 import type { JsonObject, ProviderContext, ProviderOptions, ReasoningEffort } from './provider.js';
 import { logger } from '../core/logger.js';
 import { codexModelIds } from '../core/model_choices.js';
+import { effortChoices, resolveEffort } from '../core/reasoning.js';
 import { sessionFile, readSessionFile, writeSessionFile, removeSessionFile } from './session_state.js';
 
 const THREAD_STATE_DIRNAME = 'codex-threads';
@@ -64,7 +64,7 @@ export class CodexCodeProvider extends BaseProvider {
     return codexModelIds(process.env.CODEX_MODELS).map(id => ({
       id,
       displayName: id,
-      effort: 'minimal/low/medium/high/xhigh',
+      effort: effortChoices('codex').join('/'),
     }));
   }
 
@@ -400,7 +400,7 @@ export class CodexCodeProvider extends BaseProvider {
   private buildThreadOptions(options: ProviderOptions | undefined): ThreadOptions {
     const workspaceDir = path.resolve(this.context.workspaceDir);
     const model = (options?.model || process.env.AGENT_MODEL || '').trim();
-    const effort = this.resolveEffort(options);
+    const effort = resolveEffort(this.name, options?.reasoningEffort);
     const sandboxMode = this.resolveSandboxMode();
     const approvalPolicy = this.resolveApprovalPolicy();
 
@@ -414,12 +414,6 @@ export class CodexCodeProvider extends BaseProvider {
       networkAccessEnabled: process.env.CODEX_NETWORK_DISABLED ? false : true,
       webSearchEnabled: process.env.CODEX_WEB_SEARCH_DISABLED ? false : true,
     };
-  }
-
-  private resolveEffort(options: ProviderOptions | undefined): ModelReasoningEffort | undefined {
-    const raw = (options?.reasoningEffort || process.env.AGENT_REASONING_EFFORT || '').trim().toLowerCase();
-    if (raw === 'minimal' || raw === 'low' || raw === 'medium' || raw === 'high' || raw === 'xhigh') return raw;
-    return undefined;
   }
 
   private resolveSandboxMode(): SandboxMode {

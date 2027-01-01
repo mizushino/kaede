@@ -1,4 +1,5 @@
 import { growthEnabled } from '../../core/config.js';
+import { effortChoices, resolveEffort } from '../../core/reasoning.js';
 import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } from '../../core/tool_features.js';
 import type { Ask, Choice } from '../dialog.js';
 import { languages, styles, type ChatConfig } from './chat.js';
@@ -31,12 +32,11 @@ export async function configureDetails(q: Questions, config: ChatConfig, editGit
   const { ask, policy, print } = q;
   const items: MenuItem[] = [];
   const provider = policy.AGENT_PROVIDER || 'copilot';
-  if (['copilot', 'claude', 'codex'].includes(provider)) {
+  const efforts = effortChoices(provider);
+  if (efforts.length) {
     items.push(['effort', '推論レベル', async () => {
-      const efforts = ['low', 'medium', 'high', 'xhigh'];
-      if (provider === 'codex') efforts.unshift('minimal');
       policy.AGENT_REASONING_EFFORT = await ask('推論レベル', {
-        choices: [['', 'モデルの既定値'], ...efforts], initial: policy.AGENT_REASONING_EFFORT, clearable: true,
+        choices: [['', 'モデルの既定値'], ...efforts], initial: resolveEffort(provider, '', policy), clearable: true,
       });
     }]);
   }

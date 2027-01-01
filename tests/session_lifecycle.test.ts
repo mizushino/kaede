@@ -100,6 +100,20 @@ function copilot(t: TestContext, client: object, voice = false) {
   return { provider, loadTools, messenger: context.messenger, workspaceDir: context.workspaceDir };
 }
 
+test('Copilot session config resolves the bot effort after an override is cleared', async t => {
+  const { provider } = copilot(t, {});
+  const config = async () => (await provider['buildSessionConfig']()).config;
+  process.env.AGENT_REASONING_EFFORT = ' HIGH ';
+  assert.equal((await config()).reasoningEffort, 'high');
+  provider['context'].getReasoningEffort = () => 'low';
+  assert.equal((await config()).reasoningEffort, 'low');
+  provider['context'].getReasoningEffort = () => '';
+  assert.equal((await config()).reasoningEffort, 'high');
+  process.env.AGENT_REASONING_EFFORT = 'minimal';
+  assert.equal((await config()).reasoningEffort, undefined);
+  await provider.dispose();
+});
+
 test('voice Copilot refreshes changed workspace instructions on the next turn without clearing history', async t => {
   const systems: string[] = [], sends: string[] = [];
   const ids: string[] = [];
@@ -219,6 +233,9 @@ test('voice prefill uses a disposable copy with the real prefix, one output toke
   assert.equal(abort.mock.callCount(), 1);
   assert.equal(disconnect.mock.callCount(), 1);
   assert.deepEqual(deleted, ['temporary']);
+  process.env.AGENT_REASONING_EFFORT = ' HIGH ';
+  await provider.warmVoice(signal, 'selected', '');
+  assert.equal(prepared.reasoningEffort, 'high');
   await provider.dispose();
 });
 

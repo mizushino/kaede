@@ -9,6 +9,7 @@ import { createPermissionHandler, type PermissionConfig } from '../core/permissi
 import { logger } from '../core/logger.js';
 import { discordInstructions, voiceSessionInstructions } from '../core/prompt_helpers.js';
 import { hasDiscordOutcome, type ActiveRequest } from '../core/queue_state.js';
+import { resolveEffort } from '../core/reasoning.js';
 import { prefillVoice } from './copilot_warmup.js';
 import { CopilotVoiceSteering } from './copilot_voice.js';
 import type { QueuedMessage } from '../core/messages.js';
@@ -19,7 +20,6 @@ export type ReasoningEffort = BaseReasoningEffort;
 export type CopilotSendErrorAction = 'retry' | 'connection' | 'fail';
 
 const USER_RESPONSE_TIMEOUT = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
-export const DEFAULT_REASONING_EFFORT = (process.env.AGENT_REASONING_EFFORT || '') as ReasoningEffort | '';
 
 export interface CopilotProviderContext extends ProviderContext {
 	clientManager: CopilotClientManager;
@@ -93,7 +93,7 @@ export class CopilotCodeProvider extends BaseProvider {
 			deadline.throwIfAborted();
 			const client = await this.context.clientManager.getClient();
 			await prefillVoice(client, this.getSessionId(), {
-				...config, model, reasoningEffort: effort || undefined,
+				...config, model, reasoningEffort: resolveEffort(this.name, effort),
 			}, deadline);
 			if (!deadline.aborted) logger.log(`[Voice] AI 履歴の先読み完了 (${Math.round(performance.now() - start)} ms)。`);
 		})();
@@ -297,7 +297,7 @@ export class CopilotCodeProvider extends BaseProvider {
 
 	private async buildSessionConfig(instructions = this.systemInstructions()) {
 		const provider = copilotProviderConfig();
-		const reasoningEffort = this.context.getReasoningEffort();
+		const reasoningEffort = resolveEffort(this.name, this.context.getReasoningEffort());
 		const maxContextWindowTokens = readPositiveIntegerEnv('COPILOT_MAX_CONTEXT_WINDOW_TOKENS');
 		const maxPromptTokens = readPositiveIntegerEnv('COPILOT_MAX_PROMPT_TOKENS');
 		const bgCompactionThreshold = readThresholdEnv('COPILOT_BACKGROUND_COMPACTION_THRESHOLD');
