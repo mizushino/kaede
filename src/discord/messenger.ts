@@ -1,6 +1,6 @@
 import { askDiscordQuestion } from './questions.js';
 import { Client, ActivityType, Routes } from 'discord.js';
-import { isChatChannel } from './channel.js';
+import { getDiscordChannels, isChatChannel } from './channel.js';
 import { sendDiscordMessage } from './delivery.js';
 import { getDiscordHistory } from './history.js';
 import { requestDiscordApi } from './api.js';
@@ -39,15 +39,7 @@ export class DiscordMessenger extends Messenger {
   }
 
   async getChannels(serverId: string): Promise<ChannelInfo[]> {
-    const guild = await this.client.guilds.fetch(serverId);
-    const channels = await guild.channels.fetch();
-    return Array.from(channels.values())
-      .filter(ch => ch !== null)
-      .map(ch => ({
-        id: ch!.id,
-        name: ch!.name,
-        type: ch!.type,
-      }));
+    return getDiscordChannels(this.client, serverId);
   }
 
   protected async sendTypingIndicator(): Promise<void> {

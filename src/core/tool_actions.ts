@@ -1,0 +1,37 @@
+import type { SendMessageResult } from './messenger.js';
+import { deferReplyIfPending, type ActiveRequest, type Reply } from './queue_state.js';
+import type { Scheduler } from './scheduler.js';
+import { toolInputs } from './tool_contract.js';
+import type { SCHEDULE_MANAGEMENT_TOOL_NAMES } from './tool_features.js';
+
+// Only the standalone MCP server may send without a Discord turn.
+export async function sendReply(args: unknown, target: ActiveRequest | 'standalone' | undefined,
+  deliver: (reply: Reply) => Promise<SendMessageResult>) {
+  if (!target) throw new Error('No active Discord turn');
+  const request = target === 'standalone' ? undefined : target;
+  try {
+    const reply = toolInputs.send_message.parse(args);
+    const deferred = request && deferReplyIfPending(request, reply);
+    return deferred ?? await deliver(reply);
+  } catch (error) {
+    if (request) request.sendFailed = true;
+    throw error;
+  }
+}
+
+export class ScheduleNotFound extends Error {
+  constructor() { super('Schedule not found'); }
+}
+
+export function manageSchedule(name: typeof SCHEDULE_MANAGEMENT_TOOL_NAMES[number], args: unknown, scheduler?: Scheduler) {
+  if (!scheduler) throw new Error('Schedule management unavailable');
+  switch (name) {
+    case 'add_schedule':
+      return { success: true, schedule: scheduler.add(toolInputs.add_schedule.parse(args)) };
+    case 'list_schedules':
+      return { schedules: scheduler.list() };
+    case 'remove_schedule':
+      if (!scheduler.remove(toolInputs.remove_schedule.parse(args).id)) throw new ScheduleNotFound();
+      return { success: true };
+  }
+}

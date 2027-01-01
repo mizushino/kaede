@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { z } from 'zod';
+import { toolInputs } from './tool_contract.js';
 import { describeFunction, MAX_FUNCTION_BYTES, runIsolatedFunction } from '../security/function_runner.js';
 import { growthEnabled } from './config.js';
 import type { ActiveRequest } from './queue_state.js';
@@ -11,15 +11,6 @@ import { failedResult, FunctionVerificationError, verifyDiscordSkill, verifyFunc
 import { areFunctionManagementToolsEnabled } from './tool_features.js';
 import { storageRoot, workspacePath } from './workspace_paths.js';
 
-const fileName = z.object({ filename: z.string() });
-const writeFileArgs = fileName.extend({ content: z.string() });
-const invokeArgs = fileName.extend({
-  tool: z.string().min(1),
-  args: z.record(z.string(), z.unknown()).optional(),
-});
-const verifyArgs = invokeArgs.extend({
-  expected: z.union([z.strictObject({ discord: z.unknown() }), z.strictObject({ result: z.unknown() })]),
-});
 const extension = /\.(ts|js|mjs)$/;
 
 export interface FunctionInfo {
@@ -129,9 +120,9 @@ export class FunctionService {
   async invoke(operation: string, args: unknown, request?: ActiveRequest): Promise<unknown> {
     switch (operation) {
       case 'list_funcs': return { functions: await this.list() };
-      case 'read_func': return { content: await this.read(fileName.parse(args).filename) };
+      case 'read_func': return { content: await this.read(toolInputs.read_func.parse(args).filename) };
       case 'write_func': {
-        const { filename, content } = writeFileArgs.parse(args);
+        const { filename, content } = toolInputs.write_func.parse(args);
         const skill = /^(reaction|edit)\.(?:ts|m?js)$/.exec(filename)?.[1];
         if (skill === 'reaction' || skill === 'edit') {
           this.file(filename);
@@ -140,14 +131,14 @@ export class FunctionService {
         return { success: true, path: await this.write(filename, content) };
       }
       case 'verify_func': {
-        const { filename, tool, args: input, expected } = verifyArgs.parse(args);
+        const { filename, tool, args: input, expected } = toolInputs.verify_func.parse(args);
         return verifyFunction(await this.read(filename), filename.endsWith('.ts'), tool, input ?? {}, expected);
       }
       case 'delete_func':
-        await this.delete(fileName.parse(args).filename);
+        await this.delete(toolInputs.delete_func.parse(args).filename);
         return { success: true };
       case 'run_func': {
-        const { filename, tool, args: input } = invokeArgs.parse(args);
+        const { filename, tool, args: input } = toolInputs.run_func.parse(args);
         return this.run(filename, tool, input, request);
       }
       default: throw new Error('Unknown function operation');

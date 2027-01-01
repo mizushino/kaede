@@ -1,29 +1,10 @@
-import { z } from 'zod';
+import { toolInputs } from '../core/tool_contract.js';
 import type { Client } from 'discord.js';
 import { activeRequest } from '../core/queue_state.js';
 import { askDiscordQuestion } from '../discord/questions.js';
 
-const AskUserOptionSchema = z.object({
-  label: z.string().min(1),
-  description: z.string().optional(),
-  preview: z.string().optional(),
-});
-
-const AskUserQuestionSchema = z.object({
-  header: z.string().min(1).max(50).default('質問'),
-  question: z.string().min(1),
-  options: z.array(AskUserOptionSchema).min(2).max(10).optional(),
-  multiSelect: z.boolean().default(false),
-  allowFreeform: z.boolean().optional(),
-});
-
-const AskUserSchema = z.object({
-  channelId: z.string(),
-  questions: z.array(AskUserQuestionSchema).min(1).max(4),
-});
-
 export async function askUser(discord: Client, args: unknown, sessionKey: string) {
-  const parsed = AskUserSchema.parse(args);
+  const parsed = toolInputs.ask_user.parse(args);
   const target = activeRequest(sessionKey);
   if (!target?.requesterId || target.channelId !== parsed.channelId) throw new Error('No matching Discord requester');
 

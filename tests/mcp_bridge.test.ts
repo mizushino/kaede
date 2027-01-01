@@ -267,3 +267,40 @@ test('attachments accept regular workspace and temporary files, rejecting state,
     workspace, temp, file,
   ]) await assert.rejects(attachmentBytes(invalid, env));
 });
+
+test('Copilot and MCP validate the same schedule edits and both report missing IDs as failures', async t => {
+  const { root } = fixture(t);
+  const scheduler = Scheduler.forManagement(path.join(root, 'schedules.json'));
+  const native = copilotTools({ model: '', request: () => undefined, messenger: {} as Messenger, scheduler });
+  const mcp = createTools({} as DiscordClient, scheduler, new FunctionService(root));
+  const call = async (name: string, args: unknown) => {
+    const tool = native.find(tool => tool.name === name)!;
+    return await tool.handler!(args as never, {} as never) as { resultType: string; textResultForLlm: string };
+  };
+  const entry = { cron: '0 8 * * *', channelId: '123', prompt: 'daily' };
+  const added = await call('add_schedule', { ...entry, enabled: false, id: 'forged' });
+  const { schedule } = JSON.parse(added.textResultForLlm);
+  assert.equal(schedule.enabled, true);
+  assert.notEqual(schedule.id, 'forged');
+  assert.deepEqual(JSON.parse((await mcp('list_schedules', {}, '')).content[0].text), { schedules: [schedule] });
+  const args = { id: schedule.id };
+  assert.equal((await call('remove_schedule', args)).resultType, 'success');
+  const missing = await call('remove_schedule', args);
+  assert.equal(missing.resultType, 'failure');
+  const other = await mcp('remove_schedule', args, '');
+  assert.equal('isError' in other && other.isError, true);
+  assert.equal(JSON.parse(other.content[0].text).error, missing.textResultForLlm);
+});
+
+test('Copilot rejects invalid send arguments before a pending draft can be queued', async () => {
+  const request: ActiveRequest = {
+    queue: [{ model: 'test', message: pending, attachments: [], files: [] }],
+    model: 'test', channelId: '123', meter: { sent: 0, sentMessages() {} },
+  };
+  const tools = copilotTools({ model: 'test', request: () => request, messenger: { stopTyping() {} } as Messenger });
+  const send = tools.find(t => t.name === 'send_message')!;
+  const result = await send.handler!({ ...draft, interrupt: 'false' } as never, {} as never) as { resultType: string };
+  assert.equal(result.resultType, 'failure');
+  assert.equal(request.sendFailed, true);
+  assert.equal(request.queue.length, 1);
+});

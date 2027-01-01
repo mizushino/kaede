@@ -1,53 +1,23 @@
 import type { Client } from 'discord.js';
-import { z } from 'zod';
-import { activeRequest, deferReplyIfPending } from '../core/queue_state.js';
+import { activeRequest } from '../core/queue_state.js';
+import { sendReply } from '../core/tool_actions.js';
+import { toolInputs } from '../core/tool_contract.js';
+import { getDiscordChannels } from '../discord/channel.js';
 import { sendDiscordMessage } from '../discord/delivery.js';
 import { getDiscordHistory } from '../discord/history.js';
-
-const SendMessageSchema = z.object({
-  channelId: z.string(),
-  content: z.string().optional(),
-  messageId: z.string().optional(),
-  imagePath: z.string().optional(),
-  interrupt: z.boolean().optional(),
-}).refine(data => data.content || data.imagePath, {
-  message: 'Either content or imagePath must be provided',
-});
-
-const GetMessagesSchema = z.object({
-  channelId: z.string(),
-  limit: z.number().min(1).max(100).default(10),
-});
-
-const GetChannelsSchema = z.object({
-  serverId: z.string(),
-});
 
 export class DiscordTools {
   constructor(private readonly discord: Client) {}
 
   async sendMessage(args: unknown, sessionKey: string) {
     const request = activeRequest(sessionKey);
-    if (sessionKey && !request) throw new Error('No active Discord turn');
-    let sent;
-    try {
-      const parsed = SendMessageSchema.parse(args);
-      const deferred = request && deferReplyIfPending(request, parsed);
-      if (deferred) {
-        return { content: [{ type: 'text' as const, text: JSON.stringify(deferred) }] };
-      }
-      sent = await sendDiscordMessage(this.discord, parsed, request);
-    } catch (error) {
-      if (request) request.sendFailed = true;
-      throw error;
-    }
-    return {
-      content: [{ type: 'text' as const, text: JSON.stringify(sent) }],
-    };
+    const sent = await sendReply(args, sessionKey ? request : 'standalone',
+      reply => sendDiscordMessage(this.discord, reply, request));
+    return { content: [{ type: 'text' as const, text: JSON.stringify(sent) }] };
   }
 
   async getMessages(args: unknown) {
-    const { channelId, limit } = GetMessagesSchema.parse(args);
+    const { channelId, limit } = toolInputs.get_messages.parse(args);
     const history = await getDiscordHistory(this.discord, channelId, limit);
     const data = history.map(({ info, bot, attachments }) => ({
       ...info,
@@ -65,19 +35,8 @@ export class DiscordTools {
   }
 
   async getChannels(args: unknown) {
-    const parsed = GetChannelsSchema.parse(args);
-    const guild = await this.discord.guilds.fetch(parsed.serverId);
-    const channels = await guild.channels.fetch();
-    const data = Array.from(channels.values())
-      .filter(channel => channel !== null)
-      .map(channel => ({
-        id: channel.id,
-        name: channel.name,
-        type: channel.type,
-      }));
-
-    return {
-      content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
-    };
+    const { serverId } = toolInputs.get_channels.parse(args);
+    const data = await getDiscordChannels(this.discord, serverId);
+    return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
   }
 }
