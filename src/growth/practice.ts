@@ -21,11 +21,14 @@ type Subject = keyof typeof subjects;
 const keys = Object.keys(subjects) as Subject[];
 type Method = { index: 2 | 3; verified: number };
 type Supplemental = { count: number; correct: number } | 'budget' | 'failed';
-type State = {
-  day: string; model: string;
+type ModelState = {
+  day: string;
   active: Partial<Record<Subject, Method>>;
   records: { at: number; before: number[]; after: number[]; focus: Subject; promoted: boolean; advanced: boolean; withdrawn: Subject[]; extra?: Supplemental }[];
 };
+// One snapshot lets a single conditional write publish both the bot's
+// completion date and the evaluated model's results.
+type State = { day: string; models: Record<string, ModelState> };
 
 export function practiceEnabled(env: NodeJS.ProcessEnv) {
   return usesAiReflection(env) && curiosityEnabled(env) && (env.GROWTH_TRAINING_ENABLED || '1') === '1';
@@ -35,10 +38,14 @@ function identity(env: NodeJS.ProcessEnv) {
   return digest(JSON.stringify(['conversation-v2', growthAiOrigin(env), env.GROWTH_CHAT_URL, env.GROWTH_MODEL, env.AGENT_MODEL, env.COPILOT_MODEL]));
 }
 
-function state(env: NodeJS.ProcessEnv, value?: string): State {
-  const model = identity(env);
-  const previous: State | undefined = value && JSON.parse(value);
-  return previous?.model === model ? previous : { model, day: '', active: {}, records: [] };
+function state(value?: string): State {
+  if (!value) return { day: '', models: {} };
+  const previous: State | (ModelState & { model: string }) = JSON.parse(value);
+  if ('models' in previous) return previous;
+  // Older installations saved just the last model. Preserve that identity
+  // even if the first run after upgrading uses a different provider.
+  const { model, ...history } = previous;
+  return { day: history.day, models: { [model]: history } };
 }
 
 // One stable control and two fresh transfer questions per subject. The
@@ -65,14 +72,17 @@ const result = z.record(z.string(), z.string().max(120));
 const total = (scores: number[]) => scores.reduce((a,b) => a+b, 0);
 
 export function practiceReport(env: NodeJS.ProcessEnv, run: Control) {
-  const p = state(env, run.get('practice'));
-  const last = p.records.at(-1);
-  if (!last) return '自主練習の結果はまだありません。';
+  const saved = state(run.get('practice'));
+  const p = saved.models[identity(env)];
+  const other = saved.day === run.day() && saved.day !== p?.day
+    ? '本日の自主練習は別のモデル設定で完了しました。' : '';
+  const last = p?.records.at(-1);
+  if (!last) return other || '自主練習の結果はまだありません。';
   const i = keys.indexOf(last.focus);
   const decision = total(last.before) === 18 ? '全問正解のため比較を省略' :
     '比較「' + subjects[last.focus][0] + '」' + last.before[i] + '/3 → ' + last.after[i] + '/3　' +
     (last.promoted ? '手順を採用' : '採用見送り');
-  return [p.day + (last.advanced ? ' 応用' : ' 基礎') + ' 会話の確認テスト',
+  return [other, p.day + (last.advanced ? ' 応用' : ' 基礎') + ' 会話の確認テスト',
     (last.withdrawn?.length ? '再試験で停止「' + last.withdrawn.map(k => subjects[k][0]).join('・') + '」　' : '') +
     decision,
     last.extra && ('追加教材（参考）' + (last.extra === 'budget' ? '実験の予算不足で見送り'
@@ -130,13 +140,14 @@ function savePractice(run: Control, p: State, snapshot: string | undefined) {
 async function train(env: NodeJS.ProcessEnv, run: Control, now: number, solve: typeof askModel) {
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone }).format(now);
   let snapshot = run.get('practice');
-  const p = state(env, snapshot);
-  if (p.day >= day) return '';
+  const saved = state(snapshot);
+  if (saved.day >= day) return '';
+  const p = saved.models[identity(env)] ??= { day: '', active: {}, records: [] };
   run.charge({ experiments: 1 });
   const previous = p.records.at(-1);
   const advanced = !!previous && total(previous.before) >= (previous.advanced ? 12 : 17);
   const items = exercises(day, advanced);
-  const attempt = async (methods: State['active']) => {
+  const attempt = async (methods: ModelState['active']) => {
     const tasks = items.map(({ id, question, subject }) => {
       const m = methods[subject];
       return { id, question, method: m && subjects[subject][m.index] };
@@ -162,7 +173,7 @@ async function train(env: NodeJS.ProcessEnv, run: Control, now: number, solve: t
   const withdrawn = keys.filter((k,j) => p.active[k] && before.scores[j] <= 1);
   if (withdrawn.length) {
     for (const k of withdrawn) delete p.active[k];
-    snapshot = savePractice(run, p, snapshot);
+    snapshot = savePractice(run, saved, snapshot);
     if (snapshot === undefined) return '';
   } else if (run.get('practice') !== snapshot) return '';
 
@@ -172,9 +183,9 @@ async function train(env: NodeJS.ProcessEnv, run: Control, now: number, solve: t
     before.hits.every((hit,j) => !hit || after.hits[j]);
   if (promoted) p.active[focus] = candidate[focus];
   const extra = await supplement(env, run, day, solve);
-  p.day = day;
+  saved.day = p.day = day;
   p.records.push({ at: now, before: before.scores, after: after.scores, focus, promoted, advanced, withdrawn, extra });
-  if (savePractice(run, p, snapshot) === undefined) return '';
+  if (savePractice(run, saved, snapshot) === undefined) return '';
   return practiceReport(env, run);
 }
 
@@ -190,9 +201,9 @@ export function studyHint(env: NodeJS.ProcessEnv, question: string, now = Date.n
     const db = new DatabaseSync(databasePath(env), { readOnly: true, timeout: 50 });
     try {
       const row = db.prepare("SELECT value FROM state WHERE key='practice'").get();
-      const p = state(env, row?.value as string | undefined);
+      const p = state(row?.value as string | undefined).models[identity(env)];
       for (const key of matches) {
-        const m = p.active[key];
+        const m = p?.active[key];
         if (m && (m.index === 2 || m.index === 3) && m.verified <= now && now - m.verified < week) {
           return { lesson: subjects[key][m.index], steps: [], results: [] as string[] };
         }

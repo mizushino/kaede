@@ -19,11 +19,13 @@ function diary(run: Control): Entry[] {
 export function progress(env: NodeJS.ProcessEnv, count: number | 'all' = 3) {
   const run = new Control(env);
   try {
-    const latest = run.get('lastCycle') || '';
+    // Older cycles appended a model-specific report to this shared text.
+    // Always render that section from the currently selected model instead.
+    const latest = (run.get('lastCycle') || '').split(/^\d{4}-\d{2}-\d{2} (?:基礎|応用) 会話の確認テスト/m, 1)[0].trimEnd();
     const report = [run.get('roadmap'), projectReport(run), run.get('workspaceReview'), costs(env,run),
       curiosityEnabled(env) && run.get('explorationReview'),
       curiosityEnabled(env) && run.get('openQuestions'),
-      !latest.includes('会話の確認テスト') && practiceReport(env, run), latest,
+      practiceReport(env, run), latest,
       ...diary(run).reverse().slice(0, count === 'all' ? undefined : count).map(e => e.date + '　' + e.text)]
       .filter(Boolean).join('\n');
     return count === 'all' ? report : report.slice(0, 1900);
@@ -72,9 +74,9 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
         else deferred++;
       } catch (error) { postpone(error, 'ワークスペース'); }
     }
+    let exercise = '';
     try {
-      const result = await actions.practice(env, run, now);
-      if (result) lines.push(result);
+      exercise = await actions.practice(env, run, now);
     } catch (error) { postpone(error, '自主練習'); }
     run.remaining();
     const questions = curious ? impact.questions.report(growthPolicy(env), run, now) : '';
@@ -96,6 +98,7 @@ export async function growthCycle(env: NodeJS.ProcessEnv, config: GrowthConfig, 
         run.set('lastCycle', 'バックアップ失敗。保存先を確認してください。\n'+run.get('lastCycle'));
       }
     }
+    if (exercise) lines.push(exercise);
     lines.push(text);
     return lines.join('\n').slice(0,1900);
   });

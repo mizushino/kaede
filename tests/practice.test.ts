@@ -7,7 +7,7 @@ import { BudgetExceeded, withControl } from '../src/growth/control.js';
 import { growthCycle, progress } from '../src/growth/cycle.js';
 import { GrowthChannels } from '../src/growth/store.js';
 import { loadGrowthConfig } from '../src/growth/runner.js';
-import { exercises, practice, studyHint } from '../src/growth/practice.js';
+import { exercises, practice, practiceReport, studyHint } from '../src/growth/practice.js';
 import { GrowthPaused, setPaused } from '../src/growth/stop.js';
 import { remember, roadmap, week, weeklyGoal } from '../src/growth/strategy.js';
 
@@ -21,6 +21,13 @@ const day = (time: number) => new Date(time).toISOString().slice(0,10);
 const rows = exercises(day(now));
 const correct = Object.fromEntries(rows.map(item => [item.id, item.answer]));
 const initial = { ...correct, correction1: '?', correction2: '?' };
+
+function onlyModel(value: string) {
+  const { models } = JSON.parse(value);
+  const [model] = Object.keys(models);
+  assert.equal(Object.keys(models).length, 1);
+  return { model, ...models[model] };
+}
 
 test('study on held-out tasks grades locally, scopes the tactic to model/topic/time, and survives restart', async t => {
   const env = fixture(t);
@@ -69,7 +76,7 @@ test('practice keeps more than four weeks of results', async t => {
       const answers = Object.fromEntries(exercises(day(date), i > 0).map(row => [row.id, row.answer]));
       await practice(env, run, date, async () => answers);
     }
-    const records = JSON.parse(run.get('practice')!).records;
+    const { records } = onlyModel(run.get('practice')!);
     assert.equal(records.length, 35);
     assert.equal(records[0].at, now);
   });
@@ -162,6 +169,94 @@ async function promoted(t: TestContext) {
   return { env, tomorrow, fresh, poor };
 }
 
+test('legacy practice migrates on a model switch without resetting the daily slot, history or tactics', async t => {
+  const { env, tomorrow, fresh } = await promoted(t);
+  const other = { ...env, AGENT_MODEL: 'other-provider-model' };
+  await withControl(env, async run => {
+    const legacy = onlyModel(run.get('practice')!);
+    run.set('practice', JSON.stringify(legacy));
+    run.set('lastCycle', '共通の報告\n' + practiceReport(env, run));
+    const available = run.available('experiments');
+    assert.equal(await practice(other, run, now, async () => assert.fail()), '');
+    assert.equal(run.available('experiments'), available);
+    assert.equal(run.get('practice'), JSON.stringify(legacy));
+    assert.ok(studyHint(env, '訂正', now));
+    assert.equal(studyHint(other, '訂正', now), undefined);
+    assert.match(progress(other), /共通の報告/);
+    assert.doesNotMatch(progress(other), /手順を採用|会話の確認テスト/);
+    const report = await practice(other, run, tomorrow, async (_, _prompt, data) => {
+      const { tasks } = data as { tasks: { method?: string }[] };
+      assert.ok(tasks.every(task => !task.method));
+      return fresh;
+    });
+    assert.match(report, /全問正解/);
+    assert.equal(await practice(env, run, tomorrow, async () => assert.fail()), '');
+    assert.equal(run.available('experiments'), available - 1);
+    const value = run.get('practice')!;
+    assert.doesNotMatch(value, /other-provider-model/);
+    const { models, day: completed } = JSON.parse(value);
+    assert.equal(completed, day(tomorrow));
+    assert.equal(Object.keys(models).length, 2);
+    assert.deepEqual({ model: legacy.model, ...models[legacy.model] }, legacy);
+    assert.ok(practiceReport(env, run).includes(day(now)));
+    assert.ok(practiceReport(other, run).includes(day(tomorrow)));
+    assert.match(progress(other), /全問正解/);
+    assert.doesNotMatch(progress(other), /手順を採用/);
+    assert.equal(progress(env).match(/会話の確認テスト/g)?.length, 1);
+  });
+  const later = tomorrow + 86_400_000;
+  assert.ok(studyHint(env, '訂正', later));
+  assert.equal(studyHint(other, '訂正', later), undefined);
+  await withControl(env, async run => {
+    const result = await practice(env, run, later, async (_, _prompt, data) => {
+      const { tasks } = data as { tasks: { method?: string }[] };
+      assert.equal(tasks.filter(task => task.method).length, 3);
+      return Object.fromEntries(exercises(day(later)).map(item => [item.id, item.answer]));
+    });
+    assert.match(result, /基礎/);
+    assert.ok(practiceReport(other, run).includes(day(tomorrow)));
+  });
+});
+
+test('the current cycle shows its practice result once and progress never reuses it for another model', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const env = { ...fixture(t), GROWTH_ENABLED: '1', GROWTH_SOURCE_ENABLED: '0' };
+  const channels = new GrowthChannels(env.CONFIG_DIR, '1', async () => null);
+  const message = await growthCycle(env, loadGrowthConfig(env), channels, {
+    source: async () => assert.fail(),
+    practice: (model, run, at) => practice(model, run, at, async () => correct),
+  });
+  assert.match(message, /全問正解/);
+  assert.equal(progress(env).match(/全問正解/g)?.length, 1);
+  const other = progress({ ...env, AGENT_MODEL: 'another' });
+  assert.match(other, /別のモデル設定で完了/);
+  assert.doesNotMatch(other, /全問正解/);
+});
+
+test('a failed comparison on a returning model withdraws only its tactic and preserves the last completed day', async t => {
+  const { env, tomorrow, fresh, poor } = await promoted(t);
+  const other = { ...env, AGENT_MODEL: 'other' };
+  const later = tomorrow + 86_400_000;
+  await withControl(env, async run => {
+    let calls = 0;
+    await practice(other, run, tomorrow, async () => calls++ ? fresh : poor);
+    assert.ok(studyHint(other, '訂正', later));
+    const answers = Object.fromEntries(exercises(day(later)).map(item => [item.id, item.answer]));
+    calls = 0;
+    await assert.rejects(practice(env, run, later, async () => {
+      if (calls++) throw new Error('comparison failed');
+      return { ...answers, correction0: '?', correction1: '?' };
+    }), /comparison failed/);
+    assert.equal(studyHint(env, '訂正', later), undefined);
+    assert.ok(studyHint(other, '訂正', later));
+    assert.equal(JSON.parse(run.get('practice')!).day, day(tomorrow));
+    assert.equal(await practice(env, run, tomorrow, async () => assert.fail()), '');
+    assert.match(await practice(other, run, later, async () => answers), /全問正解/);
+    assert.equal(await practice(env, run, later, async () => assert.fail()), '');
+    assert.equal(studyHint(env, '訂正', later), undefined);
+  });
+});
+
 test('a previously promoted procedure is suspended on poor transfer to fresh examples', async t => {
   const { env, tomorrow, poor } = await promoted(t);
   const report = await withControl(env, run => practice(env, run, tomorrow, async () => poor));
@@ -201,14 +296,14 @@ for (const failure of ['provider', 'incomplete', 'deadline', 'pause'] as const) 
     await withControl(env, async run => {
       const previous = JSON.parse(run.get('practice')!);
       assert.equal(previous.day, day(now));
-      assert.equal(previous.records.length, 1);
+      assert.equal(onlyModel(run.get('practice')!).records.length, 1);
       const result = await practice(env, run, tomorrow, async (_, _prompt, data) => {
         const { tasks } = data as { tasks: { method?: string }[] };
         assert.ok(tasks.every(task => !task.method));
         return fresh;
       });
       assert.match(result, /全問正解/);
-      assert.equal(JSON.parse(run.get('practice')!).records.length, 2);
+      assert.equal(onlyModel(run.get('practice')!).records.length, 2);
       assert.equal(await practice(env, run, tomorrow, async () => assert.fail()), '');
     });
   });
