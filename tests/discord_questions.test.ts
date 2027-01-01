@@ -17,10 +17,13 @@ function fixture(t: TestContext, prototype: TextChannel | VoiceChannel = TextCha
   t.after(() => { process.env = original; });
   const sent = new EventEmitter();
   const channel = Object.create(prototype);
+  type Payload = { content: string; allowedMentions: { parse: string[] }; files?: { name: string; attachment: Buffer }[] };
+  const posts: Payload[] = [], edits: Payload[] = [];
   let id = 0;
-  channel.send = async () => {
+  channel.send = async (payload: Payload) => {
+    posts.push(payload);
     const message = {
-      id: String(++id), reactions: { async removeAll() {} }, async edit() {}, async react() {},
+      id: String(++id), reactions: { async removeAll() {} }, async edit(edit: Payload) { edits.push(edit); }, async react() {},
       createReactionCollector({ filter }: {filter: (...args: unknown[]) => boolean}) {
         return { stop() {}, on(_event: string, collect: (reaction: unknown) => void) {
           react = (userId, name, bot = false) => {
@@ -38,7 +41,7 @@ function fixture(t: TestContext, prototype: TextChannel | VoiceChannel = TextCha
   const messenger = new DiscordMessenger(client, '100');
   messenger.requesterId = '101';
   return {
-    client, messenger, react: (user: string, name: string, bot?: boolean) => react(user, name, bot),
+    client, messenger, posts, edits, react: (user: string, name: string, bot?: boolean) => react(user, name, bot),
     async prompt() {
       const [id] = await once(sent, 'question');
       await setImmediate();
@@ -309,6 +312,68 @@ test('ACP approval requires an authorized reaction, independently of the person 
   consumeQuestionReply(reply(id, 'Allow', '999'));
   react('999', '2️⃣');
   assert.deepEqual(await request, { answer: 'Deny', wasFreeform: false });
+});
+
+test('a near-limit prompt replaces its instructions with the final status without cutting text', async t => {
+  const { messenger, prompt, posts, edits } = fixture(t);
+  const question = 'あ'.repeat(1965);
+  const ready = prompt();
+  const requested = messenger.requestUserInput(question);
+  const id = await ready;
+  assert.equal(consumeQuestionReply(reply(id, '東京')), true);
+  assert.equal((await requested).answer, '東京');
+  assert.match(posts[0].content, /回答を送れます/);
+  assert.match(edits[0].content, /回答済み/);
+  for (const part of [...posts, ...edits]) {
+    assert.ok(part.content.length <= 2000 && part.content.includes(question));
+    assert.equal(part.files, undefined);
+    assert.deepEqual(part.allowedMentions, { parse: [] });
+  }
+});
+
+test('long questions keep the complete choices and a single requester-only reaction target', async t => {
+  const { client, prompt, posts, edits, react } = fixture(t);
+  const ready = prompt();
+  const description = '詳細🌸'.repeat(900);
+  const requested = askDiscordQuestion(client, { channelId: '100', requesterId: '101' }, {
+    question: 'どちらですか？', options: [{ label: '東京', description }, { label: '大阪' }],
+  });
+  const id = await ready;
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].content, /添付.*\n.*リアクション/);
+  const [file] = posts[0].files!;
+  assert.equal(file.name, 'question.txt');
+  assert.ok(file.attachment.toString().includes('どちらですか？\n1️⃣ 東京 - ' + description + '\n2️⃣ 大阪'));
+  react('999', '1️⃣');
+  react('101', '2️⃣');
+  assert.equal((await requested).answer, '大阪');
+  assert.equal(consumeQuestionReply(reply(id, 'late')), false);
+  assert.match(edits[0].content, /回答済み/);
+  assert.ok(edits[0].content.length <= 2000);
+});
+
+test('long confirmations reserve space for approval, rejection, cancellation and timeout', async t => {
+  const { client, prompt, posts, edits, react } = fixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const question = '🌸'.repeat(1000);
+  for (const [action, status] of [['✅', '許可されました'], ['❌', '拒否されました'], ['stop', '取り消しました'], ['wait', 'タイムアウト']]) {
+    const controller = new AbortController();
+    const ready = prompt();
+    const answer = askDiscordQuestion(client, { channelId: '100', signal: controller.signal }, { question },
+      { mode: 'confirm', timeoutMs: 50 });
+    await ready;
+    const sent = posts.at(-1)!;
+    assert.ok(sent.content.length <= 2000);
+    assert.equal(sent.files![0].attachment.toString(), question);
+    react('101', '✅');
+    if (action === 'stop') controller.abort();
+    else if (action === 'wait') t.mock.timers.tick(50);
+    else react('999', action);
+    assert.equal((await answer).answer, action === 'stop' || action === 'wait' ? '' : action);
+    const edited = edits.at(-1)!;
+    assert.ok(edited.content.length <= 2000 && edited.content.includes(status));
+    assert.equal(edited.files, undefined);
+  }
 });
 
 test('questions are removed on timeout', async t => {

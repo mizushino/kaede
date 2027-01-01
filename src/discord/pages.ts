@@ -1,6 +1,6 @@
 import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
 
-const messageLimit = 2000;
+export const messageLimit = 2000;
 
 export function* discordChunks(text: string, limit = messageLimit) {
   if (limit < 2) throw new Error('Discord page has no room for content');

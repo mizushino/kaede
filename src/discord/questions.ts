@@ -1,5 +1,6 @@
 import { type Client, type Message, MessageType } from 'discord.js';
 import { isChatChannel } from './channel.js';
+import { messageLimit } from './pages.js';
 import { irodoriTranscript } from './voice/irodori.js';
 import { isAdmin } from '../security/admin.js';
 import { queueSpeech } from '../core/messages.js';
@@ -86,6 +87,38 @@ function timeoutMs(controls: Controls) {
   return controls.timeoutMs ?? (Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000);
 }
 
+const statusLines = {
+  cancelled: '\n\n**→ 取り消しました**',
+  timedOut: '\n\n**→ ⏰ タイムアウト**',
+  approved: '\n\n**→ ✅ 許可されました**',
+  denied: '\n\n**→ ❌ 拒否されました**',
+  answered: '\n\n**→ 回答済み**',
+};
+const statusSpace = Math.max(...Object.values(statusLines).map(line => line.length));
+
+function questionPrompt(question: Question, mode: Controls['mode'], multiple: boolean) {
+  const confirm = mode === 'confirm';
+  const lines = [`❓ **${question.header ?? '質問'}**\n${question.question}`];
+  for (const [i, option] of (question.options ?? []).entries()) {
+    lines.push(`${numbers[i] ?? (i + 1) + '.'} ${option.label}${option.description ? ' - ' + option.description : ''}`);
+  }
+  const body = confirm ? question.question : lines.join('\n');
+  const hint = confirm ? ''
+    : mode === 'approval' ? '\n承認する方はリアクションで選択してください。'
+    : multiple ? '\n質問が複数あるため、答えたい質問に直接返信してください。'
+    : question.multiSelect ? '\n番号やラベルをカンマで区切って、このまま送ってください。'
+    : question.options?.length ? '\nリアクションで選ぶか、番号やラベルをそのまま送ってください。'
+    : '\n依頼した方はここにそのまま回答を送れます。';
+
+  // Keep a single reply/reaction target. The final status replaces the hint.
+  if (body.length + Math.max(hint.length, statusSpace) <= messageLimit) return { body, hint };
+  return {
+    body: mode ? '承認の前に添付の全文を確認してください。' : '❓ 質問の全文は添付ファイルにあります。',
+    hint: confirm ? '\n✅ で許可、❌ で拒否します。' : hint,
+    files: [{ name: 'question.txt', attachment: Buffer.from(body) }],
+  };
+}
+
 function askSpokenQuestion(target: Target, voice: NonNullable<Target['voice']>, question: Question, controls: Controls) {
   const signal = target.signal ? AbortSignal.any([target.signal, voice.signal]) : voice.signal;
   signal.throwIfAborted();
@@ -155,20 +188,10 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
 
   const reactions = confirm ? ['✅', '❌'] : question.multiSelect ? [] : numbers.slice(0, options.length);
   const indexOf = (emoji: string | null) => reactions.findIndex(item => emojiKey(item) === emojiKey(emoji ?? ''));
-  const lines = [`❓ **${question.header ?? '質問'}**\n${question.question}`];
-  for (const [i, option] of options.entries()) {
-    lines.push(`${numbers[i] ?? (i + 1) + '.'} ${option.label}${option.description ? ' - ' + option.description : ''}`);
-  }
-  if (approval) lines.push('承認する方はリアクションで選択してください。');
-  else if (Array.from(pending.values()).some(q => q.channelId === channelId && q.requesterId === requesterId)) {
-    lines.push('質問が複数あるため、答えたい質問に直接返信してください。');
-  }
-  else if (question.multiSelect) lines.push('番号やラベルをカンマで区切って、このまま送ってください。');
-  else if (reactions.length) lines.push('リアクションで選ぶか、番号やラベルをそのまま送ってください。');
-  else lines.push('依頼した方はここにそのまま回答を送れます。');
-  const prompt = confirm ? question.question : lines.join('\n');
+  const multiple = Array.from(pending.values()).some(q => q.channelId === channelId && q.requesterId === requesterId);
+  const { body, hint, files } = questionPrompt(question, controls.mode, multiple);
   target.toolStarted = true;
-  const message = await channel.send({ content: prompt, allowedMentions: { parse: [] } });
+  const message = await channel.send({ content: body + hint, files, allowedMentions: { parse: [] } });
   if (!approval) target.questionAsked = true;
 
   return new Promise<Answer>(resolve => {
@@ -190,9 +213,9 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       resume?.();
       collector?.stop();
       if (collector) void message.reactions.removeAll().catch(() => {});
-      const status = result.cancelled ? '取り消しました' : result.timedOut ? '⏰ タイムアウト'
-        : confirm ? (result.answer === '✅' ? '✅ 許可されました' : '❌ 拒否されました') : '回答済み';
-      void message.edit({ content: prompt + '\n\n**→ ' + status + '**', allowedMentions: { parse: [] } }).catch(() => {});
+      const status = result.cancelled ? 'cancelled' : result.timedOut ? 'timedOut'
+        : confirm ? (result.answer === '✅' ? 'approved' : 'denied') : 'answered';
+      void message.edit({ content: body + statusLines[status], allowedMentions: { parse: [] } }).catch(() => {});
       resolve(result);
     }
 
