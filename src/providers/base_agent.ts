@@ -5,9 +5,9 @@ import type { IncomingMessage, QueuedMessage } from '../core/messages.js';
 import type { Messenger } from '../core/messenger.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { logger } from '../core/logger.js';
+import { maxProviderAttempts, providerRetryDelayMs } from '../core/config.js';
 import type { BaseProvider, ContextUsageInfo, ReasoningEffort } from './provider.js';
 
-const DEFAULT_MAX_RETRIES = Number(process.env.MAX_RETRIES) || 5;
 const DELIVERY_GRACE_MS = 10_000;
 
 // A provider error can arrive while one or more Discord sends are still in
@@ -57,7 +57,7 @@ export abstract class BaseAgent implements Agent {
   protected get activeModel() { return this.applied?.model ?? this.model; }
   protected get activeEffort() { return this.applied?.effort ?? this.reasoningEffort; }
   protected processingPromise: Promise<void> | null = null;
-  private readonly maxRetries = DEFAULT_MAX_RETRIES;
+  private readonly maxRetries = maxProviderAttempts();
   protected readonly providerLabel: string = 'AI';
 
   constructor(
@@ -274,7 +274,7 @@ export abstract class BaseAgent implements Agent {
         this.attemptController = undefined;
         this.messenger.activeRequest = this.request = undefined;
       }
-      if (attempt < this.maxRetries) await new Promise(r => setTimeout(r, attempt * 2_000));
+      if (attempt < this.maxRetries) await new Promise(r => setTimeout(r, attempt * providerRetryDelayMs));
     }
     return false;
   }

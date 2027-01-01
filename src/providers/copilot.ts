@@ -2,7 +2,7 @@ import { CopilotSession } from '@github/copilot-sdk';
 import type { ElicitationContext, ElicitationResult, MessageOptions, ProviderConfig, SessionEvent, SessionHooks } from '@github/copilot-sdk';
 import path from 'path';
 import type { CopilotClientManager } from '../core/client.js';
-import { copilotTurnTimeout } from '../core/config.js';
+import { copilotTurnTimeout, userResponseTimeout } from '../core/config.js';
 import { FunctionLoader } from '../core/functions.js';
 import { createTools, type ToolContext } from '../core/tools.js';
 import { createPermissionHandler, type PermissionConfig } from '../core/permissions.js';
@@ -18,8 +18,6 @@ import type { ContextUsageInfo, ProviderContext, ProviderOptions, ReasoningEffor
 
 export type ReasoningEffort = BaseReasoningEffort;
 export type CopilotSendErrorAction = 'retry' | 'connection' | 'fail';
-
-const USER_RESPONSE_TIMEOUT = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
 
 function isMainEvent(event: SessionEvent) {
 	return !event.agentId && !event.checkpoint;
@@ -357,7 +355,7 @@ export class CopilotCodeProvider extends BaseProvider {
 			onPermissionRequest: createPermissionHandler(this.context.messenger, this.context.permissionConfig, this.context.workspaceDir),
 			onElicitationRequest: async (context: ElicitationContext): Promise<ElicitationResult> => {
 				const { message, requestedSchema } = context;
-				const outcome = await this.runElicitation(message, requestedSchema ?? {}, USER_RESPONSE_TIMEOUT);
+				const outcome = await this.runElicitation(message, requestedSchema ?? {}, userResponseTimeout());
 				if (outcome.action === 'accept') {
 					return { action: 'accept', content: outcome.content };
 				}

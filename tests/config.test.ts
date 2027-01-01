@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { Bot } from '../src/core/bot.js';
-import { assertAvailableWorkspace, listBots, loadBotEnvironment, resolveBotEnv, runtimeConfig, validatePolicy, voiceSilenceMs } from '../src/core/config.js';
+import {
+  assertAvailableWorkspace, listBots, loadBotEnvironment, maxProviderAttempts, resolveBotEnv,
+  runtimeConfig, userResponseTimeout, validatePolicy, voiceSilenceMs,
+} from '../src/core/config.js';
+import { loadPermissionConfig } from '../src/core/permissions.js';
 
 test('only named bots use their own policy, credentials and paths', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'config-'));
@@ -60,6 +64,32 @@ test('unsupported settings cannot be silently dropped', () => {
   for (const value of ['0', '-1', '1.5', '2147483648', 'bad', '']) {
     assert.throws(() => validatePolicy({ COPILOT_TURN_TIMEOUT_MS: value }), /COPILOT_TURN_TIMEOUT_MS/);
   }
+});
+
+test('provider attempts and response timers reject values that skip sends or overflow Node timers', () => {
+  for (const [key, parse, initial, max] of [
+    ['MAX_RETRIES', maxProviderAttempts, 5, 1_073_742],
+    ['USER_RESPONSE_TIMEOUT_MS', userResponseTimeout, 300_000, 2_147_483_647],
+  ] as const) {
+    assert.equal(parse({}), initial);
+    for (const n of [1, initial, max]) assert.equal(parse(validatePolicy({ [key]: String(n) })), n);
+    for (const value of ['', '0', '-1', '1.5', '2e2', 'NaN', 'Infinity', ' 2', String(max + 1), '2147483648']) {
+      const env = { [key]: value };
+      assert.throws(() => validatePolicy(env), new RegExp(key));
+      assert.throws(() => parse(env), new RegExp(key));
+    }
+  }
+});
+
+test('permission requests read the current bot response timeout', t => {
+  const original = process.env;
+  t.after(() => { process.env = original; });
+  process.env = {};
+  assert.equal(loadPermissionConfig().approvalTimeoutMs, 300_000);
+  process.env.USER_RESPONSE_TIMEOUT_MS = '1200';
+  assert.equal(loadPermissionConfig().approvalTimeoutMs, 1200);
+  process.env.USER_RESPONSE_TIMEOUT_MS = '2147483648';
+  assert.throws(() => loadPermissionConfig(), /USER_RESPONSE_TIMEOUT_MS/);
 });
 
 test('voice silence defaults to 300 ms and accepts whole milliseconds in the supported range', () => {

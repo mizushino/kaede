@@ -57,14 +57,35 @@ export function voiceApiBaseUrl(value: string): string {
   throw new Error('Invalid VOICE_API_BASE_URL');
 }
 
-export function voiceSilenceMs(env: NodeJS.ProcessEnv = process.env) {
-  const value = env.VOICE_SILENCE_MS;
-  if (value === undefined) return 300;
-  const ms = Number(value);
-  if (!/^\d+$/.test(value) || ms < 100 || ms > 5000) {
-    throw new Error('Invalid VOICE_SILENCE_MS (expected 100–5000)');
+// Node timers outside the signed 32-bit range fire almost immediately.
+const maxTimerMs = 2_147_483_647;
+export const providerRetryDelayMs = 2_000;
+
+function integerSetting(env: NodeJS.ProcessEnv, key: string, initial: number, min: number, max: number) {
+  const value = env[key];
+  if (value === undefined) return initial;
+  const n = Number(value);
+  if (!/^\d+$/.test(value) || n < min || n > max) {
+    throw new Error(`Invalid ${key} (expected ${min}–${max})`);
   }
-  return ms;
+  return n;
+}
+
+export function voiceSilenceMs(env: NodeJS.ProcessEnv = process.env) {
+  return integerSetting(env, 'VOICE_SILENCE_MS', 300, 100, 5000);
+}
+
+export function copilotTurnTimeout(env: NodeJS.ProcessEnv = process.env) {
+  return integerSetting(env, 'COPILOT_TURN_TIMEOUT_MS', 600_000, 1, maxTimerMs);
+}
+
+export function userResponseTimeout(env: NodeJS.ProcessEnv = process.env) {
+  return integerSetting(env, 'USER_RESPONSE_TIMEOUT_MS', 300_000, 1, maxTimerMs);
+}
+
+export function maxProviderAttempts(env: NodeJS.ProcessEnv = process.env) {
+  // MAX_RETRIES includes the first attempt. Only retries have a linear delay.
+  return integerSetting(env, 'MAX_RETRIES', 5, 1, Math.floor(maxTimerMs / providerRetryDelayMs) + 1);
 }
 
 export function validatePolicy(input: unknown): Record<string, string> {
@@ -75,13 +96,15 @@ export function validatePolicy(input: unknown): Record<string, string> {
   }
   if (data.AGENT_PROVIDER) z.enum(providers).parse(data.AGENT_PROVIDER);
   if (data.VOICE_ENABLED !== undefined) z.enum(['0', '1']).parse(data.VOICE_ENABLED);
-  if (data.VOICE_SILENCE_MS !== undefined) voiceSilenceMs(data);
+  voiceSilenceMs(data);
+  copilotTurnTimeout(data);
+  userResponseTimeout(data);
+  maxProviderAttempts(data);
   if (data.VOICE_API_BASE_URL !== undefined) data.VOICE_API_BASE_URL = voiceApiBaseUrl(data.VOICE_API_BASE_URL);
   if (data.VOICE_API_VOICE !== undefined) apiVoice.parse(data.VOICE_API_VOICE);
   if (data.RESPONSE_MODE) responseMode.parse(data.RESPONSE_MODE);
   if (data.SESSION_SCOPE) sessionScope.parse(data.SESSION_SCOPE);
   if (data.COPILOT_PROVIDER_WIRE_API !== undefined) z.enum(['completions', 'responses']).parse(data.COPILOT_PROVIDER_WIRE_API);
-  if (data.COPILOT_TURN_TIMEOUT_MS !== undefined) copilotTurnTimeout(data);
   if (data.GROWTH_EVALUATION) z.enum(['smallest', 'speed']).parse(data.GROWTH_EVALUATION);
   for (const key of growthLimitKeys) growthLimit(data, key);
   if (data.ACP_STATE_SUBDIR && !botId.test(data.ACP_STATE_SUBDIR)) throw new Error('Invalid ACP_STATE_SUBDIR');
@@ -89,16 +112,6 @@ export function validatePolicy(input: unknown): Record<string, string> {
     if (data[key] && data[key].split(',').some(id => !/^\d{1,20}$/.test(id.trim()))) throw new Error('Invalid ' + key);
   }
   return data;
-}
-
-export function copilotTurnTimeout(env: NodeJS.ProcessEnv = process.env) {
-  const value = env.COPILOT_TURN_TIMEOUT_MS;
-  if (value === undefined) return 600_000;
-  // Node timers outside the signed 32-bit range fire almost immediately.
-  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 2_147_483_647) {
-    throw new Error('Invalid COPILOT_TURN_TIMEOUT_MS');
-  }
-  return Number(value);
 }
 
 export function listBots(root = process.cwd()): string[] {

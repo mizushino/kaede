@@ -4,6 +4,7 @@ import { messageLimit } from './pages.js';
 import { irodoriTranscript } from './voice/irodori.js';
 import { isAdmin } from '../security/admin.js';
 import { queueSpeech } from '../core/messages.js';
+import { userResponseTimeout } from '../core/config.js';
 import type { ActiveRequest } from '../core/queue_state.js';
 
 const numbers = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
@@ -84,7 +85,7 @@ function parseAnswer(text: string, question: Question): Answer | undefined {
 }
 
 function timeoutMs(controls: Controls) {
-  return controls.timeoutMs ?? (Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000);
+  return controls.timeoutMs ?? userResponseTimeout();
 }
 
 const statusLines = {

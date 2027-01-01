@@ -9,6 +9,7 @@ import { deleteSession, getSessionInfo, query, type ModelInfo, type Options, typ
 import { BaseProvider } from './provider.js';
 import type { ContextUsageInfo, ElicitationSchema, ProviderOptions } from './provider.js';
 import { logger } from '../core/logger.js';
+import { userResponseTimeout } from '../core/config.js';
 import { PromptQueue } from '../core/prompt_queue.js';
 import { replayStatus } from '../core/queue_state.js';
 import { resolveEffort, type ReasoningEffort } from '../core/reasoning.js';
@@ -52,8 +53,6 @@ export function claudeLaunchOptions(env: NodeJS.ProcessEnv, override?: string, g
   const launch = providerLaunch('claude', binary, env, growthDir);
   return { env: launch?.env ?? env, pathToClaudeCodeExecutable: launch?.command ?? binary };
 }
-
-const USER_RESPONSE_TIMEOUT = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
 
 interface ClaudeStream {
   signature: string;
@@ -482,7 +481,7 @@ export class ClaudeCodeProvider extends BaseProvider {
 
         const approved = await this.context.messenger.requestApproval(
           this.buildPermissionPrompt(toolName, input, toolOptions),
-          USER_RESPONSE_TIMEOUT,
+          userResponseTimeout(),
         );
 
         if (approved && this.activeStream === stream) {
@@ -503,7 +502,7 @@ export class ClaudeCodeProvider extends BaseProvider {
         if (request.mode === 'url' && request.url) {
           const approved = await this.context.messenger.requestApproval(
             `${request.title || 'Claude が認証を要求しています。'}\n\n${request.message}\n${request.url}`,
-            USER_RESPONSE_TIMEOUT,
+            userResponseTimeout(),
           );
 
           if (this.activeStream !== stream) return { action: 'cancel' };
@@ -511,7 +510,7 @@ export class ClaudeCodeProvider extends BaseProvider {
         }
 
         const schema = this.toJsonSchemaShape(request.requestedSchema);
-        const outcome = await this.runElicitation(request.message, schema, USER_RESPONSE_TIMEOUT);
+        const outcome = await this.runElicitation(request.message, schema, userResponseTimeout());
         if (this.activeStream !== stream) return { action: 'cancel' };
         if (outcome.action === 'accept') {
           return { action: 'accept', content: outcome.content };

@@ -1,4 +1,5 @@
 import { workspacePath } from './workspace_paths.js';
+import { userResponseTimeout } from './config.js';
 import type { PermissionRequest, PermissionRequestResult, PermissionHandler } from '@github/copilot-sdk';
 import type { Messenger } from './messenger.js';
 import { logger } from './logger.js';
@@ -12,7 +13,7 @@ export interface PermissionConfig {
   approveAll: boolean;
   /** Permission kinds that are automatically approved without user interaction */
   autoApprove: Set<PermissionKind>;
-  /** Timeout in ms for waiting for user reaction (default: 120s) */
+  /** Timeout in ms for waiting for user reaction */
   approvalTimeoutMs: number;
 }
 
@@ -32,9 +33,7 @@ export function loadPermissionConfig(): PermissionConfig {
     autoApprove = new Set(parsed);
   }
 
-  const approvalTimeoutMs = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
-
-  return { approveAll, autoApprove, approvalTimeoutMs };
+  return { approveAll, autoApprove, approvalTimeoutMs: userResponseTimeout() };
 }
 
 /** Build a human-readable description of a permission request */
