@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { explicitPlan } from './local_plan.js';
 import type { Profile } from './profile_store.js';
 import { poorlyRated, wasRejected } from './skill_lifecycle.js';
-import { previewSchema, recall, usable, type Experience, type Skill } from './skills.js';
+import { recall, storedSkillSchema, usable, type Experience, type Skill } from './skills.js';
 import { normalize, triggerPositions } from './triggers.js';
 
 const privateOnly = /ここ(?:で|の話)?(?:だけ|限定|のみ)|この(?:チャンネル|スレッド|通話|部屋|サーバー)|(?:私|僕|俺|自分)(?:に|の時|のとき|向け)?(?:だけ|限定|のみ|専用)|内緒|口外|他(?:の|では|の人に).{0,12}(?:言わない|使わない|共有しない)|this (?:channel|thread|server) only|only (?:for|to) me|just for me/i;
@@ -22,11 +22,10 @@ function transferable(p: Profile) {
   const sources = new Map(p.events.map(e => [e.id, e]));
   // Resolve superseded versions before filtering out local-only lessons.
   return usable(p.skills).flatMap(skill => {
-    const { source, goal, lesson, triggers, steps, descriptions } = skill;
+    const { source, lesson, triggers, descriptions } = skill;
     const event = sources.get(source);
     // A recovered mirror has no evidence with which to rule out a quotation.
-    if (!event || !previewSchema.safeParse({ source, goal, lesson, triggers, steps, descriptions }).success ||
-        !Number.isFinite(skill.created) || lesson.startsWith('過去の好評例') ||
+    if (!event || !storedSkillSchema.safeParse(skill).success || lesson.startsWith('過去の好評例') ||
         restricted(skill, event) ||
         identifying.test(normalize([lesson, ...triggers, ...(descriptions ?? [])].join(' '))) ||
         [event.answer, ...(event.answerIds ? event.answer?.split('\n') ?? [] : []),

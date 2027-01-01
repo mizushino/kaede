@@ -13,6 +13,30 @@ const proposal = (source: string, triggers: string[]) => previewSchema.parse({
   source, triggers, goal: '計算', lesson: '合計を示す', steps: ['sum'],
 });
 
+test('mirrors and sharing validate stored procedure metadata before using or renewing it', () => {
+  const p = profile(event('1', 'sum 2 4'));
+  assert.equal(applyReview(p, p.events, proposal('1', ['sum'])), 'adopted');
+  const [skill] = p.skills;
+  const index = new Map<string, Skill[]>();
+  const sharing = new SkillSharing('10', index);
+  for (const confidence of [0, 1]) {
+    sharing.update('1', { ...p, skills: [{ ...skill, adopted: undefined, confidence }] });
+    assert.equal(index.size, 1);
+  }
+  for (const patch of [
+    { confirmed: 'invalid' }, { confirmed: null }, { adopted: 0.5 }, { created: -1 },
+    { lastUsed: 8_640_000_000_000_001 }, { lastUsed: undefined }, { disputed: 0 },
+    { confidence: -0.1 }, { confidence: 1.1 }, { confidence: '1' }, { confidence: undefined },
+    { descriptions: [] },
+  ]) {
+    const broken = { ...skill, ...patch } as Skill;
+    assert.throws(() => restoreMirror({ skills: [broken] }), /Invalid growth procedure/);
+    assert.throws(() => restoreMirror({ skills: [], archive: [broken] }), /Invalid growth procedure/);
+    sharing.update('1', { ...p, skills: [broken] });
+    assert.equal(index.size, 0);
+  }
+});
+
 test('active, archived and rolled-back lessons use the same normalized set of triggers', () => {
   const p = profile(event('1', 'sum 2 4'));
   assert.equal(applyReview(p, p.events, proposal('1', ['sum'])), 'adopted');

@@ -95,6 +95,22 @@ test('usage and confidence reflect only procedures passed to the provider, inclu
   assert.deepEqual(saved.events.at(-1).used, []);
 });
 
+test('a corrupt confirmation cannot revive an expired procedure for another user on startup', t => {
+  const { dir, open, a } = fixture(t);
+  a.record('3', '1', '今後は天気を箇条書きで');
+  const file = path.join(dir, 'memory/1/10/3.json');
+  const profile = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const expired = Date.now() - 100 * 86_400_000;
+  Object.assign(profile.skills[0], { created: expired, adopted: expired, confirmed: 'invalid' });
+  fs.writeFileSync(file, JSON.stringify(profile));
+  const restarted = open();
+  assert.deepEqual(restarted.forChannel('20').record('4', '2', '天気')!.prepareHints(), []);
+  const teacher = restarted.forChannel('10');
+  assert.throws(() => teacher.record('3', '3', '天気'), /Invalid growth procedure/);
+  assert.match(teacher.recover('3'), /復旧/);
+  assert.equal(teacher.record('3', '4', '天気')!.hints.length, 1);
+});
+
 test('manual reflection shares verified procedures across users of one bot without importing the source profile', async t => {
   const { dir, open, a, b } = fixture(t, async () => ({
     source: '123456789', goal: '計算', triggers: ['合計'], steps: ['sum'], lesson: '合計を計算する',

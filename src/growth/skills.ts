@@ -22,7 +22,19 @@ export const previewSchema = proposalSchema.extend({
   descriptions: z.array(description).max(5).optional(),
 }).refine(p => !p.descriptions || p.descriptions.length === p.steps.length);
 export type Proposal = z.infer<typeof previewSchema>;
-export type Skill = Proposal & { example: string; created: number; adopted?: number; confirmed?: number; disputed?: boolean; lastUsed: number; confidence: number };
+
+// Stored procedures can have legacy fields. Keep the planner's schema strict.
+const timestamp = z.int().min(0).max(8_640_000_000_000_000); // JavaScript Date range, in milliseconds
+export const storedSkillSchema = previewSchema.safeExtend({
+  example: z.string(),
+  created: timestamp,
+  adopted: timestamp.optional(),
+  confirmed: timestamp.optional(),
+  disputed: z.boolean().optional(),
+  lastUsed: timestamp,
+  confidence: z.number().min(0).max(1),
+}).strip();
+export type Skill = z.infer<typeof storedSkillSchema>;
 export type Experience = {
   id: string;
   at: number;
@@ -97,6 +109,7 @@ function validity(skill: Skill, now: number) {
   if (skill.disputed) return '訂正または低評価で停止';
   const duration = /最新|今日|現在|時点|ニュース|天気|価格|料金|バージョン|current|latest/i.test(text) ? 7 : 90;
   const verified = skill.confirmed ?? skill.adopted ?? skill.created;
+  if (!Number.isFinite(verified)) return '検証日時が不正なため停止';
   if (now < verified || now - verified >= duration*day) return '期限切れ';
   return '';
 }

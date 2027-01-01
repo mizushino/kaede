@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { previewSchema, replay, sensitive, skillStates, type Experience, type Proposal, type Skill } from './skills.js';
+import { replay, sensitive, skillStates, storedSkillSchema, type Experience, type Proposal, type Skill } from './skills.js';
 import { canonicalTriggers, maxTriggers, normalize } from './triggers.js';
 import type { Evaluation, Profile, ProfileReport, SkillMirror } from './profile_store.js';
 
@@ -158,12 +158,7 @@ export function validateProcedures(data: SkillMirror) {
     throw new TypeError('Invalid growth procedures');
   }
   for (const skill of [...data.skills, ...(data.archive ?? [])]) {
-    if (!skill || typeof skill !== 'object') throw new TypeError('Invalid growth procedure');
-    const { source, goal, lesson, triggers, steps, descriptions } = skill;
-    if (!previewSchema.safeParse({ source, goal, lesson, triggers, steps, descriptions }).success ||
-        typeof skill.example !== 'string' || !Number.isFinite(skill.created)) {
-      throw new TypeError('Invalid growth procedure');
-    }
+    if (!storedSkillSchema.safeParse(skill).success) throw new TypeError('Invalid growth procedure');
   }
 }
 
