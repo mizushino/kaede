@@ -327,7 +327,14 @@ test('stats use calendar days in Japan and preserve the full breakdown in a priv
   const counter = new RequestCounter(dir);
   assert.deepEqual(counter.getDailyStats(1).map(item => item.date), ['2027-01-01']);
   assert.deepEqual(counter.getDailyStats().map(item => item.date), ['2027-01-01', '2026-12-31', '2026-12-26']);
-  const ctx = { counter, responseFilter: new ResponseFilter(dir), providerType: 'copilot', model: 'test' } as Commands;
+  let session: { model: string } | undefined;
+  const ctx = {
+    counter, responseFilter: new ResponseFilter(dir), providerType: 'copilot', model: 'test',
+    current: (i: ChatInputCommandInteraction) => {
+      assert.equal(i.channelId, '123');
+      return session;
+    },
+  } as Commands;
   async function stats(days: number | null) {
     let result!: { content: string; files?: { attachment: Buffer }[] };
     await dispatch(ctx, {
@@ -340,12 +347,20 @@ test('stats use calendar days in Japan and preserve the full breakdown in a priv
   }
   const short = await stats(null);
   assert.match(short.content, /3 req \(↓6 ↑9\)/);
+  assert.match(short.content, /Model: `copilot` \/ `test`/);
+  assert.doesNotMatch(short.content, /Bot 既定/);
   assert.equal(short.files, undefined);
+  session = { model: 'override' };
+  assert.match((await stats(1)).content, /Model: `copilot` \/ `override`（Bot 既定 `test`）/);
   const long = await stats(90);
+  assert.match(long.content, /Model: `copilot` \/ `override`/);
   assert.match(long.content, /86 req \(↓172 ↑258\)/);
   const report = long.files![0].attachment.toString();
+  assert.match(report, /Model: `copilot` \/ `override`/);
   assert.match(report, /model-89\(1\)/);
   assert.doesNotMatch(report, /future|model-90/);
+  session.model = '';
+  assert.match((await stats(1)).content, /Model: `copilot` \/ `default`（Bot 既定 `test`）/);
 });
 
 function watchCommands(filter: ResponseFilter) {

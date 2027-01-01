@@ -16,7 +16,7 @@ function fixture(t: TestContext) {
 
 async function report(counter: RequestCounter) {
   let message = '';
-  await stats({ counter, responseFilter: { getEffectiveMode: () => 'all' } } as unknown as Commands, {
+  await stats({ counter, current: () => undefined, responseFilter: { getEffectiveMode: () => 'all' } } as unknown as Commands, {
     options: { getInteger: () => 7 }, async deferReply() {},
     async editReply({ content }: { content: string }) { message = content; },
   } as unknown as ChatInputCommandInteraction);

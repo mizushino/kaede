@@ -1,4 +1,5 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
+import { messageLimit } from '../pages.js';
 import type { Commands } from './types.js';
 
 export const command = new SlashCommandBuilder()
@@ -43,16 +44,19 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
     .join(' ') || 'none';
 
   const watchMode = ctx.responseFilter.getEffectiveMode(interaction.channelId);
-  const modelLabel = ctx.model ? `\`${ctx.providerType}\` / \`${ctx.model}\`` : `\`${ctx.providerType}\``;
+  const model = ctx.current(interaction)?.model ?? ctx.model;
+  const defaultNote = model === ctx.model ? '' : `（Bot 既定 \`${ctx.model || 'default'}\`）`;
+  const modelLine = `🤖 Model: \`${ctx.providerType}\` / \`${model || 'default'}\`${defaultNote}`;
   const watch = `👀 Watch: \`${watchMode}\``;
   const warning = ctx.counter.storageIssue === 'read'
     ? '\n⚠️ 統計を読み込めず保存を停止しています。今回の起動後の集計だけを表示します。'
     : ctx.counter.storageIssue === 'write' ? '\n⚠️ 統計の保存に失敗しました。未保存の集計を含みます。' : '';
   const total = `## 📋 ${days}-Day Total (JST)\n${totalReq} req (↓${totalRecv} ↑${totalSent})`;
-  const content = `## 📊 Request Statistics${warning}\n🤖 Model: ${modelLabel}\n${watch}\n\n` +
+  const content = `## 📊 Request Statistics${warning}\n${modelLine}\n${watch}\n\n` +
     `## 📆 Last ${days} Day${days === 1 ? '' : 's'} (JST, ↓recv ↑sent)\n${dailyLines}\n\n${total} [${modelSummary}]`;
-  await interaction.editReply(content.length <= 2000 ? { content } : {
-    content: `${total}\n${watch}${warning}\n日別・モデル別の内訳は添付ファイルにあります。`,
+  const summary = `${total}\n${watch}${warning}\n日別・モデル別の内訳は添付ファイルにあります。`;
+  await interaction.editReply(content.length <= messageLimit ? { content } : {
+    content: modelLine.length + 1 + summary.length <= messageLimit ? modelLine + '\n' + summary : summary,
     files: [{ attachment: Buffer.from(content), name: 'stats.txt' }],
   });
 }
