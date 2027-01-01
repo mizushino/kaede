@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { CopilotClientManager } from '../core/client.js';
+import type { AcpSpawnConfig } from './acp.js';
 
 interface Inference {
   model?: string;
@@ -133,19 +134,26 @@ async function requestProvider(
     }
     case 'acp':
     case 'antigravity': {
-      const { requestAcpText } = await import('./acp.js');
+      const { requestAcpText, IncompleteAcpResponse } = await import('./acp.js');
+      let config: AcpSpawnConfig;
       if (provider === 'antigravity') {
         const { resolveAntigravityCommand, buildAntigravityArgs } = await import('./antigravity.js');
-        return requestAcpText({
-          command: resolveAntigravityCommand(env), args: buildAntigravityArgs(env), env, cwd,
-        }, prompt, model, signal);
+        config = { command: resolveAntigravityCommand(env), args: buildAntigravityArgs(env), env, cwd };
+      } else {
+        const { resolveCommand, buildArgs, collectAcpEnv } = await import('./acp_generic.js');
+        const command = resolveCommand(env);
+        config = {
+          command: /[\\/]/.test(command) ? path.resolve(command) : command,
+          args: buildArgs(env), env: { ...env, ...collectAcpEnv(env) }, cwd,
+        };
       }
-      const { resolveCommand, buildArgs, collectAcpEnv } = await import('./acp_generic.js');
-      const command = resolveCommand(env);
-      return requestAcpText({
-        command: /[\\/]/.test(command) ? path.resolve(command) : command,
-        args: buildArgs(env), env: { ...env, ...collectAcpEnv(env) }, cwd,
-      }, prompt, model, signal);
+      try {
+        return await requestAcpText(config, prompt, model, signal);
+      } catch (error) {
+        if (!(error instanceof IncompleteAcpResponse)) throw error;
+        const { PermanentFailure } = await import('../growth/control.js');
+        throw new PermanentFailure('Growth inference failed');
+      }
     }
     default: throw new Error('Unsupported AGENT_PROVIDER');
   }

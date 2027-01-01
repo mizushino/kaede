@@ -2,6 +2,7 @@ import type { Messenger } from '../core/messenger.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
 import type { ModelListing } from './base_agent.js';
+import { IncompleteAcpResponse } from './acp.js';
 import { McpAgent, type McpAgentConfig } from './mcp_agent.js';
 
 export type AcpAgentConfig = McpAgentConfig;
@@ -31,6 +32,11 @@ export abstract class AcpAgent extends McpAgent {
     botUserId?: string,
   ) {
     super(config, messenger, workspaceDir, model, counter, scheduler, sessionKey, botUserId);
+  }
+
+  protected override async recoverProvider(error: Error) {
+    if (error instanceof IncompleteAcpResponse) return false;
+    return super.recoverProvider(error);
   }
 
   /**

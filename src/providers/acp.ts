@@ -16,6 +16,14 @@ import { sessionFile, readSessionFile, writeSessionFile, removeSessionFile } fro
 
 const sessionMethods = acp.methods.agent.session;
 
+// A refusal or a limit is a terminal response. Resending the same prompt
+// cannot fix it and may repeat an action the agent already performed.
+export class IncompleteAcpResponse extends Error {}
+
+function checkStopReason(reason: acp.StopReason, provider: string) {
+  if (reason !== 'end_turn') throw new IncompleteAcpResponse(`${provider} prompt ${reason}`);
+}
+
 function requestOptions(signal?: AbortSignal) {
   signal?.throwIfAborted();
   return { cancellationSignal: signal, stopWaitingOnCancel: true };
@@ -358,15 +366,12 @@ export abstract class AcpProvider extends BaseProvider {
       }, requestOptions(signal));
       signal?.throwIfAborted();
 
-      if (response.stopReason === 'cancelled') {
-        throw new Error(`${this.name} prompt cancelled`);
-      }
-
       // Older ACP peers only report usage in the prompt result. Prefer usage_update.
       if (this.currentUsage === previousUsage && this.getContextWindow && 'usage' in response) {
         const used = asJsonObject(response.usage)?.totalTokens;
         if (typeof used === 'number') this.updateUsage(used, this.getContextWindow(this.currentModelId));
       }
+      checkStopReason(response.stopReason, this.name);
     } catch (err) {
       if (signal?.aborted) {
         // Session notifications have no turn ID. Reconnect before the next
@@ -821,7 +826,7 @@ export async function requestAcpText(config: AcpSpawnConfig, prompt: string, mod
     const reply = await agent.request(sessionMethods.prompt, {
       sessionId, prompt: [{ type: 'text', text: prompt }],
     }, timeout);
-    if (reply.stopReason !== 'end_turn') throw new Error('Incomplete ACP response');
+    checkStopReason(reply.stopReason, 'acp');
     return result;
   } finally {
     await closeAcpProcess(active);

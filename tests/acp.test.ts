@@ -14,6 +14,8 @@ import { GenericAcpProvider } from '../src/providers/acp_generic.js';
 import { AntigravityCodeProvider } from '../src/providers/antigravity.js';
 import { GenericAcpAgent } from '../src/providers/acp_generic_agent.js';
 import { AntigravityAgent } from '../src/providers/antigravity_agent.js';
+import { inferText } from '../src/providers/inference.js';
+import { PermanentFailure } from '../src/growth/control.js';
 
 // Run this file as a local ACP agent so the tests exercise the real stdio transport.
 function startAgent() {
@@ -65,6 +67,7 @@ function startAgent() {
       }
       assert.equal(sessionId, 'test-session');
       assert.equal(model.currentValue, 'large');
+      if (process.argv[3] === '--refuse') return { stopReason: 'refusal' };
       if (params.prompt[0].type === 'text' && params.prompt[0].text === 'single turn') {
         await peer.notify(client.session.update, {
           sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: model.currentValue } },
@@ -115,6 +118,58 @@ if (process.argv[2] === '--stdio') {
     const config = { command: process.execPath, args, env: {}, cwd: tmpdir() };
     assert.equal(await requestAcpText(config, 'single turn', 'large'), 'large');
   });
+
+  test('ACP disposable inference treats a refusal as a permanent failure', async () => {
+    const env = { AGENT_PROVIDER: 'acp', ACP_COMMAND: process.execPath, ACP_ARGS: [...args, '--refuse'].join(' ') };
+    await assert.rejects(inferText(env, {
+      model: 'large', system: 'test', input: 'test', signal: AbortSignal.timeout(10_000),
+    }), PermanentFailure);
+  });
+
+  for (const Agent of [GenericAcpAgent, AntigravityAgent]) {
+    test(Agent.name + ' preserves receipts and never retries a refused or truncated turn', { timeout: 3000 }, async t => {
+      const messenger = {
+        channelId: 'room', setStatus() {}, clearStatus() {}, startTyping() {}, stopTyping() {}, setIdle() {}, dispose() {},
+      } as unknown as Messenger;
+      const counter = { startRequest: () => ({ sent: 0, sentMessages() { this.sent++; } }) } as unknown as RequestCounter;
+      const agent = new Agent(messenger, tmpdir(), 'large', counter, undefined, 'test');
+      const provider = agent['provider'] as AcpProvider;
+      t.after(() => agent.dispose());
+      agent['buildPrompt'] = () => 'test';
+      agent['spawnProvider'] = () => assert.fail('a completed request should keep its connection');
+      provider['sessionId'] = 'test';
+      provider['currentModelId'] = 'large';
+      provider['getApprovalMode'] = () => '';
+      const run = async (stopReason: acp.StopReason, receipt: 'none' | 'voice' | 'chat') => {
+        const failures: string[] = [];
+        const voice = { signal: new AbortController().signal, speak: t.mock.fn(), failed: t.mock.fn(), silent: t.mock.fn() };
+        const request = t.mock.fn(async () => {
+          if (receipt === 'voice') messenger.activeRequest!.voiceQueued = true;
+          if (receipt === 'chat') messenger.activeRequest!.meter.sentMessages();
+          return { stopReason };
+        });
+        provider['ensureConnection'] = async () => ({
+          connection: { agent: { request } }, capabilities: {},
+        } as unknown as Awaited<ReturnType<typeof provider['ensureConnection']>>);
+        await agent.processMessage({
+          channelId: 'room', requesterId: 'user', author: 'person', id: '1', content: 'test',
+          ...(receipt === 'chat' ? {} : { kind: 'voice', voice }),
+          growth: { hints: [], failure: reason => failures.push(reason) },
+        }, []);
+        const failed = receipt === 'none' && stopReason !== 'end_turn';
+        assert.equal(request.mock.callCount(), 1);
+        assert.equal(voice.failed.mock.callCount(), failed ? 1 : 0);
+        assert.equal(voice.silent.mock.callCount(), receipt === 'none' && !failed ? 1 : 0);
+        assert.deepEqual(failures, failed ? ['provider'] : []);
+      };
+      await run('end_turn', 'none');
+      for (const reason of ['max_tokens', 'max_turn_requests', 'refusal'] as const) {
+        await run(reason, 'none');
+        await run(reason, 'voice');
+        await run(reason, 'chat');
+      }
+    });
+  }
 
   for (const Provider of [GenericAcpProvider, AntigravityCodeProvider]) {
     test(Provider.name + ' keeps the active model in sync with session notifications and replies', async () => {
