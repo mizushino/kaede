@@ -10,6 +10,17 @@ import type { MessageInfo, ChannelInfo } from '../core/messenger.js';
 import type { Reaction, ReactionAction } from '../core/reactions.js';
 import { logger } from '../core/logger.js';
 
+// Discord presence belongs to the client, while each session has a messenger.
+const sessions = new WeakMap<Client, Map<DiscordMessenger, string>>();
+
+function visibleActivity(active: Map<DiscordMessenger, string>) {
+  if (!active.size) return undefined;
+  // A cleared activity still represents a busy session until it goes idle.
+  let text = '';
+  for (const activity of active.values()) if (activity) text = activity;
+  return text;
+}
+
 export class DiscordMessenger extends Messenger {
   private client: Client;
 
@@ -50,17 +61,31 @@ export class DiscordMessenger extends Messenger {
   }
 
   protected applyStatus(text: string): void {
-    if (!this.client.user) return;
-    this.client.user.setPresence({
-      status: 'online',
-      activities: text ? [{ name: text, type: ActivityType.Custom }] : [],
-    });
+    this.updatePresence(text);
   }
 
   protected applyIdle(): void {
-    if (!this.client.user) return;
-    logger.log('[Discord] Presence: idle');
-    this.client.user.setPresence({ status: 'idle', activities: [] });
+    this.updatePresence(undefined);
+  }
+
+  private updatePresence(text: string | undefined): void {
+    let active = sessions.get(this.client);
+    if (!active) {
+      if (text === undefined) return;
+      active = new Map();
+      sessions.set(this.client, active);
+    }
+    const previous = visibleActivity(active);
+    // Reinsert to keep the most recently updated session last.
+    active.delete(this);
+    if (text !== undefined) active.set(this, text);
+    const next = visibleActivity(active);
+    if (next === previous || !this.client.user) return;
+    if (next === undefined) logger.log('[Discord] Presence: idle');
+    this.client.user.setPresence({
+      status: next === undefined ? 'idle' : 'online',
+      activities: next ? [{ name: next, type: ActivityType.Custom }] : [],
+    });
   }
 
   async sendError(message: string): Promise<void> {

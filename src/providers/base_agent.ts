@@ -188,7 +188,6 @@ export abstract class BaseAgent implements Agent {
     } finally {
       this.processingPromise = null;
       this.messenger.stopTyping();
-      this.messenger.clearStatus();
       this.messenger.setIdle();
     }
   }

@@ -64,12 +64,7 @@ export abstract class Messenger {
   setActiveChannel(channelId: string): void {
     if (this._channelId === channelId) return;
     this.stopTyping();
-    if (this.statusUpdateTimeout) {
-      clearTimeout(this.statusUpdateTimeout);
-      this.statusUpdateTimeout = null;
-    }
-    this.lastStatus = '';
-    this.lastStatusChangeTime = 0;
+    this.resetStatus();
     this._channelId = channelId;
   }
 
@@ -132,8 +127,17 @@ export abstract class Messenger {
   private lastStatus = '';
   private lastStatusChangeTime = 0;
   private statusUpdateTimeout: NodeJS.Timeout | null = null;
+  private disposed = false;
+
+  private resetStatus(): void {
+    if (this.statusUpdateTimeout) clearTimeout(this.statusUpdateTimeout);
+    this.statusUpdateTimeout = null;
+    this.lastStatus = '';
+    this.lastStatusChangeTime = 0;
+  }
 
   setStatus(text: string): void {
+    if (this.disposed) return;
     if (this.statusUpdateTimeout) {
       clearTimeout(this.statusUpdateTimeout);
       this.statusUpdateTimeout = null;
@@ -159,22 +163,14 @@ export abstract class Messenger {
   }
 
   setIdle(): void {
-    if (this.statusUpdateTimeout) {
-      clearTimeout(this.statusUpdateTimeout);
-      this.statusUpdateTimeout = null;
-    }
-    this.lastStatus = '';
+    this.resetStatus();
     this.applyIdle();
   }
 
   /** Release timers held by this messenger. Call on agent dispose. */
   dispose(): void {
+    this.disposed = true;
     this.stopTyping();
-    if (this.statusUpdateTimeout) {
-      clearTimeout(this.statusUpdateTimeout);
-      this.statusUpdateTimeout = null;
-    }
-    this.lastStatus = '';
-    this.lastStatusChangeTime = 0;
+    this.setIdle();
   }
 }
