@@ -1,6 +1,7 @@
 import { ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
   type AutocompleteInteraction, type ChatInputCommandInteraction } from 'discord.js';
 import { canManageChannel } from '../../security/admin.js';
+import { replyWithResult } from './result.js';
 import type { Commands } from './types.js';
 
 export const command = new SlashCommandBuilder()
@@ -98,10 +99,7 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
   } else if (channel?.type !== ChannelType.GuildVoice) {
     await reply('先に通常のボイスチャンネルに参加してください。');
   } else {
-    const [, result] = await Promise.all([
-      i.deferReply({ flags: MessageFlags.Ephemeral }),
-      voice.join(channel, id),
-    ]);
-    await i.editReply(result);
+    const result = await voice.joinAfterAcknowledgement(channel, id, () => i.deferReply({ flags: MessageFlags.Ephemeral }));
+    await replyWithResult(i, result);
   }
 }

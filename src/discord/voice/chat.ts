@@ -64,6 +64,7 @@ const listening = '**この通話では音声認識が有効です。** 途中�
 
 export class VoiceChat {
   private readonly rooms = new Map<string, Room>();
+  private readonly pendingJoins = new Set<{ guildId: string; channelId: string; userId: string }>();
   private readonly voiceFile: string;
   private readonly voices: GuildOverrides<string>;
   private readonly volumes = new GuildOverrides('volumes.json', volumePercent);
@@ -87,6 +88,11 @@ export class VoiceChat {
   }
 
   private readonly changed = (before: VoiceState, after: VoiceState) => {
+    for (const join of this.pendingJoins) {
+      if (join.guildId === after.guild.id && join.userId === after.id && join.channelId !== after.channelId) {
+        this.pendingJoins.delete(join);
+      }
+    }
     const room = this.rooms.get(after.guild.id);
     if (!room) return;
     const left = after.channelId !== room.channel.id;
@@ -209,6 +215,24 @@ export class VoiceChat {
     }
   }
 
+  // No connection or opt-out change until Discord accepts the private response.
+  // A late acknowledgement must not reopen a call or resume recognition after departure.
+  async joinAfterAcknowledgement(channel: VoiceChannel, userId: string, acknowledge: () => Promise<unknown>) {
+    const pending = { guildId: channel.guild.id, channelId: channel.id, userId };
+    this.pendingJoins.add(pending);
+    try {
+      await acknowledge();
+      if (!this.pendingJoins.has(pending)) return '接続を中止しました。';
+      return this.join(channel, userId);
+    } finally {
+      this.pendingJoins.delete(pending);
+    }
+  }
+
+  private cancelPendingJoins(guildId: string) {
+    for (const join of this.pendingJoins) if (join.guildId === guildId) this.pendingJoins.delete(join);
+  }
+
   async join(channel: VoiceChannel, userId: string) {
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
@@ -325,10 +349,12 @@ export class VoiceChat {
   leave(guildId: string) {
     const room = this.rooms.get(guildId);
     if (room) this.end(room);
+    else this.cancelPendingJoins(guildId);
   }
 
   private end(room: Room) {
     if (this.rooms.get(room.channel.guild.id) !== room) return;
+    this.cancelPendingJoins(room.channel.guild.id);
     this.rooms.delete(room.channel.guild.id);
     if (room.connected) logger.log('[Voice] 通話を終了しました。');
     clearTimeout(room.idle);
@@ -343,6 +369,7 @@ export class VoiceChat {
 
   close() {
     this.closed = true;
+    this.pendingJoins.clear();
     this.client.off('voiceStateUpdate', this.changed);
     this.client.off('guildDelete', this.removed);
     this.client.off('guildUnavailable', this.removed);

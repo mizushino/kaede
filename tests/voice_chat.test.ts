@@ -104,6 +104,8 @@ function fixture(t: TestContext, warmup?: Warmup) {
     } as unknown as AutocompleteInteraction);
     return result.map(choice => choice.value);
   }
+  const defer = t.mock.fn(async () => {});
+  const edit = t.mock.fn(async (_content: string) => {});
   async function command(sub: string, id = '1', server = guild, origin?: VoiceChannel, value?: number | string) {
     let output = '';
     const check = ({ flags }: { flags: number }) => assert.equal(flags, MessageFlags.Ephemeral);
@@ -115,13 +117,17 @@ function fixture(t: TestContext, warmup?: Warmup) {
         getInteger: (name: string) => name === (sub === 'volume' ? 'percent' : 'page') ? value ?? null : null,
         getString: (name: string) => name === 'voice' ? value : null,
       },
-      deferReply: async (options: any) => check(options),
+      deferReply: async (options: any) => { check(options); await defer(); },
       reply: async (options: any) => {
         check(options);
         if (ctx.voice) assert.deepEqual(options.allowedMentions, { parse: [] });
         output = options.content;
       },
-      editReply: async (text: string) => { output = text; },
+      editReply: async ({ content, allowedMentions }: { content: string; allowedMentions: unknown }) => {
+        assert.deepEqual(allowedMentions, { parse: [] });
+        await edit(content);
+        output = content;
+      },
     } as unknown as ChatInputCommandInteraction);
     return output;
   }
@@ -129,7 +135,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const setVolume = (value: number, id = '3', server = guild) => command('volume', id, server, undefined, value);
   const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text), undefined, performance.now());
   return { ctx, client, guild, channel, send, move, restart, command, choices, setVoice, setVolume, workspace, speech, connect, transport,
-    get voice() { return voice; }, get hooks() { return hooks; }, conversation, played, talk };
+    get voice() { return voice; }, get hooks() { return hooks; }, conversation, played, talk, defer, edit };
 }
 
 function seedLegacyOptOut(f: ReturnType<typeof fixture>, user: string) {
@@ -179,6 +185,68 @@ test('voice is optional, guild-only, checks permissions and listens to the human
   f.ctx.voice = undefined;
   assert.equal((await definitions(f.ctx)).some(x => x.name === 'voice'), false);
   assert.match(await f.command('join'), /無効/);
+});
+
+test('a failed join acknowledgement never starts listening or clears a prior opt-out', async t => {
+  const f = fixture(t);
+  const file = seedLegacyOptOut(f, '2');
+  const fail = async () => { throw new Error('Unknown interaction'); };
+  f.defer.mock.mockImplementationOnce(fail);
+  await assert.rejects(f.command('join'), /Unknown interaction/);
+  assert.equal(f.connect.mock.callCount(), 0);
+  assert.equal(f.transport.resumeListening.mock.callCount(), 0);
+  assert.equal(await f.command('join'), joined);
+  assert.equal(f.hooks.allowed('2'), false);
+  f.defer.mock.mockImplementationOnce(fail);
+  await assert.rejects(f.command('join', '2'), /Unknown interaction/);
+  assert.equal(f.hooks.allowed('2'), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { [f.guild.id]: ['2'] });
+  assert.equal(f.edit.mock.callCount(), 1);
+});
+
+test('pending join acknowledgements cannot outlive an admin leave, departure or shutdown', async t => {
+  const f = fixture(t);
+  for (const cancel of [
+    () => f.command('leave', '3'),
+    () => { f.move('1', null); f.move('1'); },
+    () => f.client.emit('guildUnavailable', f.guild),
+    () => f.voice.close(),
+  ]) {
+    const ack = Promise.withResolvers<void>();
+    f.defer.mock.mockImplementationOnce(() => ack.promise);
+    const joining = f.command('join');
+    await setImmediate();
+    assert.equal(f.connect.mock.callCount(), 0);
+    await cancel();
+    ack.resolve();
+    assert.match(await joining, /中止|終了/);
+    assert.equal(f.connect.mock.callCount(), 0);
+  }
+});
+
+test('a delayed resumption cannot opt a user back in after the room was replaced', async t => {
+  const f = fixture(t);
+  seedLegacyOptOut(f, '2');
+  await f.command('join');
+  const ack = Promise.withResolvers<void>();
+  f.defer.mock.mockImplementationOnce(() => ack.promise);
+  const joining = f.command('join', '2');
+  await setImmediate();
+  assert.equal(f.hooks.allowed('2'), false);
+  f.hooks.disconnected();
+  await f.command('join');
+  ack.resolve();
+  assert.match(await joining, /中止/);
+  assert.equal(f.hooks.allowed('2'), false);
+});
+
+test('a failed join receipt retries only the private response', async t => {
+  const f = fixture(t);
+  f.edit.mock.mockImplementationOnce(async () => { throw new Error('delivery failed'); });
+  assert.equal(await f.command('join'), joined);
+  assert.deepEqual(f.edit.mock.calls.map(call => call.arguments[0]), [joined, joined]);
+  assert.equal(f.connect.mock.callCount(), 1);
+  assert.equal(f.transport.resumeListening.mock.callCount(), 1);
 });
 
 test('voice waits for the connection and enrolls whoever is present when it becomes ready', async t => {
