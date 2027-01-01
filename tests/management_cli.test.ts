@@ -776,6 +776,10 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
   assert.equal(env.GROWTH_CRON, '0 6 * * *');
   assert.equal(env.GROWTH_TIMEZONE, 'UTC');
   assert.equal(env.GROWTH_OBJECTIVES, '説明をわかりやすく');
+  assert.equal(env.GROWTH_MAX_EXPERIMENTS, '6');
+  assert.equal(env.GROWTH_MAX_COMMITS_PER_DAY, '3');
+  assert.equal(env.GROWTH_MAX_RUNTIME_MINUTES, '30');
+  assert.equal(env.GROWTH_MAX_RETRIES, '2');
   assert.match(read(path.join(p.work, 'personality.md')), /丁寧で落ち着いた/);
   assert.deepEqual(readConversation(p.work).config, { language: 'ja', replyStyle: '箇条書き', clarification: 'ask' });
   assert.equal(fs.existsSync(path.join(p.work, '.git')), false);

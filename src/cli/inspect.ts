@@ -11,7 +11,7 @@ import { loadGrowthConfig } from '../growth/runner.js';
 import { workspaceSummary } from '../growth/health.js';
 import { type ConsoleIO, OperatorError } from './dialog.js';
 import { managementWarning, safePath } from './files.js';
-import { featureSummary } from './wizard.js';
+import { featureSummary } from './setup/preview.js';
 import { cliLogin, hasLogin } from './login.js';
 
 function providerName(env: NodeJS.ProcessEnv) {
