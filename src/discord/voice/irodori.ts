@@ -36,9 +36,9 @@ const SHORT_SENTENCE = 5;
 
 // Work on the untagged code points. Keep repeated punctuation and closing
 // quotes with the sentence. A decimal point or a comma never starts a request.
-function sentenceEnd(chars: string[], start: number) {
+function sentenceEnd(chars: string[], start: number, terminator = /[。｡]/u) {
   for (let i = start; i < chars.length; i++) {
-    if (chars[i] !== '。' && chars[i] !== '｡') continue;
+    if (!terminator.test(chars[i])) continue;
     let end = i + 1;
     while (end < chars.length && /[。｡！？!?」』”’）】〉》｣)]/u.test(chars[end])) end++;
     return end;
@@ -46,14 +46,32 @@ function sentenceEnd(chars: string[], start: number) {
   return chars.length;
 }
 
-function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }: { cut?: number; skip?: number } = {}) {
+// A CPU server can reject several sentences in a single custom-voice request.
+// Balance by sentence count so two retries per branch can handle four sentences.
+function sentenceMidpoint(text: string) {
+  const chars = Array.from(text);
+  const ends: number[] = [];
+  for (let start = 0; start < chars.length;) {
+    const end = sentenceEnd(chars, start, /[。｡！？!?\n]/u);
+    if (chars.slice(start, end).some(char => /[\p{L}\p{N}]/u.test(char))) ends.push(end);
+    start = end;
+  }
+  if (ends.length < 2) return;
+  // Convert the cut back to a UTF-16 offset for slicing and annotation positions.
+  return chars.slice(0, ends[Math.floor(ends.length / 2) - 1]).join('').trimEnd().length;
+}
+
+export type SpeechSplit = 'length' | 'sentences';
+type RenderOptions = { cut?: { offset: number; mode: SpeechSplit }; skip?: number };
+
+function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }: RenderOptions = {}) {
   const chunks: string[] = [];
   const chars = Array.from(text);
   // The API counts code points, but annotations use JS string indices.
   const offsets = [0];
   for (const char of chars) offsets.push(offsets.at(-1)! + char.length);
   // API retries use their requested midpoint instead of splitting anew.
-  let stop = offsets.indexOf(cut ?? skip);
+  let stop = offsets.indexOf(cut?.offset ?? skip);
   let boundary: ReturnType<typeof phraseBoundary> | undefined;
   let open: string[] = [];
   let initial = defaultTag;
@@ -132,7 +150,7 @@ function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }
     open = part.scopes;
     next = part.index;
     start = limit;
-    if (start === stop && cut === undefined) {
+    if (start === stop && cut?.mode !== 'length') {
       // Whitespace between sentences is already represented by the pause.
       // Stop at any tags so they stay attached to the following sentence.
       while (start < chars.length && marks[next]?.at !== offsets[start] && /\s/u.test(chars[start])) start++;
@@ -142,14 +160,13 @@ function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }
   return chunks;
 }
 
-// Only a service-requested retry needs a midpoint. Plain diagnostic
-// requests stay plain and tagged requests reopen scopes on both sides.
-export function bisectSpeech(input: string) {
+// Plain diagnostic requests stay plain and tagged requests reopen scopes on both sides.
+export function bisectSpeech(input: string, mode: SpeechSplit = 'length') {
   const line = input.startsWith('[') ? parseLine(input) : undefined;
   const text = line?.text ?? input;
-  const cut = speechMidpoint(text);
-  if (!cut) return;
-  return line ? render(line, { cut }) : [text.slice(0, cut).trim(), text.slice(cut).trim()];
+  const offset = mode === 'sentences' ? sentenceMidpoint(text) : speechMidpoint(text);
+  if (!offset) return;
+  return line ? render(line, { cut: { offset, mode } }) : [text.slice(0, offset).trim(), text.slice(offset).trim()];
 }
 
 function synthesisLine(raw: string) {

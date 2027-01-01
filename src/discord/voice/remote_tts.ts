@@ -1,5 +1,5 @@
 import type { ApiVoice } from '../../core/config.js';
-import { bisectSpeech, MAX_INPUT, validText } from './irodori.js';
+import { bisectSpeech, MAX_INPUT, validText, type SpeechSplit } from './irodori.js';
 import { DiscordPcm, MAX_PCM_BYTES } from './pcm.js';
 
 // The dedicated v5-small server fixes the output rate and rejects sample_rate.
@@ -8,7 +8,11 @@ const models = [
   { id: 'irodori-tts-v5-small', rate: 24_000 },
 ] as const;
 type Model = typeof models[number];
-class SplitRequired extends Error {}
+class SplitRequired extends Error {
+  constructor(readonly mode: SpeechSplit) {
+    super('Voice API request failed (HTTP 400)');
+  }
+}
 
 type Voice = { voice: 'custom'; caption: string } | { voice: Exclude<ApiVoice, 'custom'> };
 type Synthesis = { model: Model; voice: Voice; input: string };
@@ -117,10 +121,10 @@ export class RemoteTTS {
         if (length !== null && !response.headers.has('content-encoding') && size !== Number(length)) throw new Error();
         if (invalidInput) {
           const error = JSON.parse(Buffer.concat(errorBody).toString('utf8'))?.error;
+          if (error?.code === 'audio_too_long') throw new SplitRequired('length');
           // irodori-cpu serve requires a registered voice for multi-sentence requests.
-          if (error?.code === 'audio_too_long' || (synthesis.voice.voice === 'custom' &&
-              error?.code === 'invalid_argument' && error.param === 'voice' && /[。！？!?\n]\s*\S/u.test(synthesis.input))) {
-            throw new SplitRequired();
+          if (synthesis.voice.voice === 'custom' && error?.code === 'invalid_argument' && error.param === 'voice') {
+            throw new SplitRequired('sentences');
           }
           throw new Error();
         }
@@ -154,8 +158,7 @@ export class RemoteTTS {
     throw new Error('Voice API unavailable (irodori-tts)');
   }
 
-  // An overlong generation is deterministic at a fixed seed. Shorten just
-  // that input, without resubmitting the chat request or replaying any tools.
+  // Both split strategies share one recursion limit and retry only the failed input.
   private async render(synthesis: Synthesis, signal: AbortSignal, emit: Emit, depth: number): Promise<void> {
     try {
       const pcm = new DiscordPcm(synthesis.model.rate, emit);
@@ -163,7 +166,7 @@ export class RemoteTTS {
       pcm.finish();
     } catch (error) {
       if (!(error instanceof SplitRequired) || depth >= 2) throw error;
-      const parts = bisectSpeech(synthesis.input);
+      const parts = bisectSpeech(synthesis.input, error.mode);
       if (!parts) throw error;
       for (const input of parts) await this.render({ ...synthesis, input }, signal, emit, depth + 1);
     }

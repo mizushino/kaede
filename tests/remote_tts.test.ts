@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { irodoriChunks } from '../src/discord/voice/irodori.js';
 import { RemoteTTS } from '../src/discord/voice/remote_tts.js';
 import { createSpeech, LocalASR } from '../src/discord/voice/speech.js';
 
@@ -333,19 +334,83 @@ test('split TTS streams each part in order with a shared 30-second limit', async
   assert.equal(size, limit * 4);
 });
 
-test('CPU server can request individual sentences for a caption without replaying other errors', async () => {
+const rejectVoice = () => Response.json({ error: { code: 'invalid_argument', param: 'voice' } }, { status: 400 });
+
+test('CPU retries split at sentence breaks and carry the delivery tag of each sentence', async () => {
+  for (const [original, first, second] of [
+    ['[calm] 晴れです。寒いです。', '[calm] 晴れです。', '[calm] 寒いです。'],
+    ['[calm] <soft>はい｡</soft>\n[pause] どうぞ。', '[calm] <soft>はい｡</soft>', '[pause] どうぞ。'],
+    ['[calm] <slow>はい\nどうぞ。</slow>', '[calm] <slow>はい</slow>', '[calm] <slow>どうぞ。</slow>'],
+    ['はい！ 次の方？', 'はい！', '次の方？'],
+  ]) {
+    const inputs: string[] = [];
+    const remote = new RemoteTTS(base, undefined, custom, async (_, options) => {
+      inputs.push(JSON.parse(options!.body as string).input);
+      return inputs.length === 1 ? rejectVoice() : pcm([1, 0]);
+    });
+    await remote.synthesize(original, signal);
+    assert.deepEqual(inputs, [original, first, second]);
+  }
+});
+
+test('a CPU server requiring single sentences gets the complete longer sentence with all its commas', async () => {
+  const first = 'はい。';
+  const second = 'まずは、上のメニューから、設定画面を開いて、表示を選択し、一覧から日本語を選択してください。';
+  const chunks = irodoriChunks(first + second);
+  assert.deepEqual(chunks, ['[calm] ' + first + second]);
   const inputs: string[] = [];
-  const request = async (_: unknown, options?: RequestInit) => {
+  const remote = new RemoteTTS(base, undefined, custom, async (_, options) => {
     const { input } = JSON.parse(options!.body as string);
     inputs.push(input);
-    return inputs.length === 1
-      ? Response.json({ error: { code: 'invalid_argument', param: 'voice' } }, { status: 400 })
-      : pcm([1, 0]);
-  };
-  const remote = new RemoteTTS(base, undefined, custom, request);
-  await remote.synthesize('[calm] 晴れです。寒いです。', signal);
-  assert.deepEqual(inputs, ['[calm] 晴れです。寒いです。', '[calm] 晴れです。', '[calm] 寒いです。']);
-  inputs.length = 0;
-  await assert.rejects(remote.synthesize('[calm] 晴れです。', signal));
-  assert.equal(inputs.length, 1);
+    return /。.+/u.test(input) ? rejectVoice() : pcm([inputs.length, 0]);
+  });
+  const audio = await remote.synthesize(chunks[0], signal);
+  assert.deepEqual(inputs, [chunks[0], '[calm] ' + first, '[calm] ' + second]);
+  assert.deepEqual([audio.readInt16LE(0), audio.readInt16LE(4)], [2, 3]);
+});
+
+test('sentence retries balance four unequal sentences within two splits and restore tags and quotes', async () => {
+  const tag = (line: string) => '[shy] <soft><slow>' + line + '</slow></soft>';
+  const rest = ['二？', '三！', '四。'];
+  const count = 100 - tag('「！？」' + rest.join('')).length;
+  const parts = ['「' + '𠮷'.repeat(count) + '！？」', ...rest];
+  const original = tag(parts.join(''));
+  assert.equal(Array.from(original).length, 100);
+  const accepted = parts.map(tag);
+  const inputs: string[] = [];
+  const remote = new RemoteTTS(base, undefined, custom, async (_, options) => {
+    const { input } = JSON.parse(options!.body as string);
+    inputs.push(input);
+    return accepted.includes(input) ? pcm([accepted.indexOf(input) + 1, 0]) : rejectVoice();
+  });
+  const heard: number[] = [];
+  await remote.stream(original, signal, chunk => heard.push(chunk.readInt16LE()));
+  assert.deepEqual(heard, [1, 2, 3, 4]);
+  assert.equal(inputs.length, 7);
+  assert.ok(inputs.every(input => input.isWellFormed() && Array.from(input).length <= 100));
+});
+
+test('a voice error never retries a single tagged sentence, punctuation alone or a registered voice', async () => {
+  let calls = 0;
+  const remote = new RemoteTTS(base, undefined, custom, async () => { calls++; return rejectVoice(); });
+  for (const text of ['[calm] 晴れです。', '[calm] <soft>明日は、晴れです。</soft>', '[shy] 「聞こえる！？」', '[shy] ！？']) {
+    await assert.rejects(remote.synthesize(text, signal));
+  }
+  await assert.rejects(remote.forVoice({ voice: 'voice2' }).synthesize('晴れです。寒いです。', signal));
+  assert.equal(calls, 5);
+});
+
+test('voice and audio length errors share a single retry depth limit', async () => {
+  const inputs: string[] = [];
+  const remote = new RemoteTTS(base, undefined, custom, async (_, options) => {
+    inputs.push(JSON.parse(options!.body as string).input);
+    if (inputs.length === 1) return rejectVoice();
+    return Response.json({ error: { code: 'audio_too_long' } }, { status: 400 });
+  });
+  await assert.rejects(remote.synthesize('[calm] 朝は晴れ、昼は雨、夜は曇りです。寒いです。', signal));
+  assert.deepEqual(inputs, [
+    '[calm] 朝は晴れ、昼は雨、夜は曇りです。寒いです。',
+    '[calm] 朝は晴れ、昼は雨、夜は曇りです。',
+    '[calm] 朝は晴れ、昼は雨、',
+  ]);
 });
