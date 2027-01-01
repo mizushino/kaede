@@ -6,11 +6,14 @@ import { Readable, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
+import type { RequestCounter } from '../src/core/counter.js';
 import type { Messenger } from '../src/core/messenger.js';
 import type { PermissionConfig } from '../src/core/permissions.js';
 import { type AcpProvider, listAcpModels, requestAcpText, spawnAcpConnection } from '../src/providers/acp.js';
 import { GenericAcpProvider } from '../src/providers/acp_generic.js';
 import { AntigravityCodeProvider } from '../src/providers/antigravity.js';
+import { GenericAcpAgent } from '../src/providers/acp_generic_agent.js';
+import { AntigravityAgent } from '../src/providers/antigravity_agent.js';
 
 // Run this file as a local ACP agent so the tests exercise the real stdio transport.
 function startAgent() {
@@ -169,6 +172,71 @@ if (process.argv[2] === '--stdio') {
     );
   });
 
+  for (const [Agent, stage] of [
+    [GenericAcpAgent, 'new'], [AntigravityAgent, 'load'], [GenericAcpAgent, 'setMode'],
+    [AntigravityAgent, 'setConfigOption'], [GenericAcpAgent, 'prompt'],
+  ] as const) {
+    test(Agent.name + ' releases queued chat when voice leaves during ' + stage, { timeout: 3000 }, async t => {
+      const messenger = {
+        channelId: 'room', setStatus() {}, clearStatus() {}, startTyping() {}, stopTyping() {}, setIdle() {}, dispose() {},
+      } as unknown as Messenger;
+      const counter = { startRequest: () => ({ sent: 0, sentMessages() { this.sent++; } }) } as unknown as RequestCounter;
+      const agent = new Agent(messenger, tmpdir(), 'large', counter, undefined, 'test');
+      const provider = agent['provider'] as AcpProvider;
+      t.after(() => agent.dispose());
+      agent['buildPrompt'] = items => items[0].message.content;
+      agent['spawnProvider'] = () => provider;
+      provider['loadPersistedSessionState'] = async () => stage === 'load' ? { sessionId: 'saved' } : null;
+      provider['getApprovalMode'] = () => stage === 'setMode' ? 'plan' : '';
+      provider['getMcpServers'] = () => [];
+      const saved: string[] = [];
+      provider['persistSessionState'] = async () => { saved.push(provider['sessionId']!); };
+
+      // Real SDK request handling over in-memory streams. The first peer never
+      // answers the selected RPC, even when sent a cancellation notification.
+      const blocked = Promise.withResolvers<void>();
+      const connections: acp.ClientConnection[] = [];
+      const prompts: string[] = [];
+      provider['ensureConnection'] = async () => {
+        if (provider['active']) return provider['active'];
+        const first = connections.length === 0;
+        let reply: ReadableStreamDefaultController<Uint8Array>;
+        const input = new ReadableStream<Uint8Array>({ start(controller) { reply = controller; } });
+        const output = new WritableStream<Uint8Array>({ write(data) {
+          const { id, method, params } = JSON.parse(Buffer.from(data).toString());
+          if (id == null) return;
+          const session = acp.methods.agent.session;
+          if (first && method === session[stage]) return blocked.resolve();
+          if (method === session.prompt) {
+            prompts.push(params.prompt[0].text);
+            messenger.activeRequest!.meter.sentMessages();
+          }
+          const result = method === session.new ? { sessionId: first ? 'old' : 'new' }
+            : method === session.setConfigOption ? { configOptions: [] }
+            : method === session.prompt ? { stopReason: 'end_turn' } : {};
+          reply.enqueue(Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n'));
+        } });
+        const connection = acp.client().connect(acp.ndJsonStream(output, input));
+        connections.push(connection);
+        return provider['active'] = { connection, capabilities: { loadSession: true }, child: {} as never };
+      };
+
+      const leaving = new AbortController();
+      const voice = { signal: leaving.signal, speak: t.mock.fn(), failed: t.mock.fn() };
+      const message = { channelId: 'room', requesterId: 'user', author: 'person' };
+      const first = agent.processMessage({ ...message, id: '1', content: 'old', kind: 'voice', voice }, []);
+      await blocked.promise;
+      const next = agent.processMessage({ ...message, id: '2', content: 'chat' }, []);
+      leaving.abort();
+      await Promise.all([first, next]);
+      assert.equal(connections[0].signal.aborted, true);
+      assert.equal(connections.length, 2);
+      assert.deepEqual(prompts, ['chat']);
+      assert.equal(saved.at(-1), stage === 'load' ? 'saved' : 'new');
+      assert.equal(voice.failed.mock.callCount(), 0);
+    });
+  }
+
   class TestProvider extends GenericAcpProvider {
     protected override resolveCommand() { return process.execPath; }
     protected override buildArgs() { return args; }
@@ -180,6 +248,24 @@ if (process.argv[2] === '--stdio') {
     protected override async loadPersistedSessionState() { return null; }
     protected override async persistSessionState() {}
   }
+
+  test('ACP ignores a buffered session response if voice leaves before it is applied', async () => {
+    const provider = new TestProvider({
+      workspaceDir: tmpdir(), messenger: {} as Messenger, channelId: 'test', sessionKey: 'test',
+    });
+    const leaving = new AbortController();
+    const response = Promise.withResolvers<acp.NewSessionResponse>();
+    provider['getMcpServers'] = () => [];
+    provider['persistSessionState'] = async () => { assert.fail('stale session must not be saved'); };
+    const peer = {
+      capabilities: {}, connection: { agent: { request: () => response.promise } },
+    } as unknown as Parameters<typeof provider['ensureSession']>[0];
+    const pending = provider['ensureSession'](peer, undefined, leaving.signal);
+    response.resolve({ sessionId: 'stale' });
+    leaving.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(provider['sessionId'], null);
+  });
 
   test('ACP does not overwrite newer model state with an empty or stale response', async () => {
     const provider = new TestProvider({

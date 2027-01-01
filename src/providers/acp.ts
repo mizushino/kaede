@@ -16,6 +16,11 @@ import { sessionFile, readSessionFile, writeSessionFile, removeSessionFile } fro
 
 const sessionMethods = acp.methods.agent.session;
 
+function requestOptions(signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  return { cancellationSignal: signal, stopWaitingOnCancel: true };
+}
+
 export type SessionOpenResponse = acp.NewSessionResponse | acp.LoadSessionResponse;
 
 function modelSelector({ configOptions }: Pick<SessionOpenResponse, 'configOptions'>) {
@@ -184,7 +189,8 @@ async function closeAcpProcess({ child, connection }: AcpProcess): Promise<void>
   await terminateAcpChild(child);
 }
 
-export async function spawnAcpConnection(client: AcpClient, config: AcpSpawnConfig): Promise<AcpProcess> {
+export async function spawnAcpConnection(client: AcpClient, config: AcpSpawnConfig, signal?: AbortSignal): Promise<AcpProcess> {
+  signal?.throwIfAborted();
   const { fs: fileMethods, session } = acp.methods.client;
   const app = acp.client()
     .onRequest(session.requestPermission, ({ params }) => client.requestPermission(params))
@@ -224,12 +230,13 @@ export async function spawnAcpConnection(client: AcpClient, config: AcpSpawnConf
       Writable.toWeb(child.stdin),
       Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
     ));
+    const timeout = AbortSignal.timeout(30_000);
     const init = await Promise.race([
       connection.agent.request(acp.methods.agent.initialize, {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: !!read, writeTextFile: !!write } },
         clientInfo: { name: 'kaede', version: '1.0.0' },
-      }, { cancellationSignal: AbortSignal.timeout(30_000), stopWaitingOnCancel: true }),
+      }, requestOptions(signal ? AbortSignal.any([signal, timeout]) : timeout)),
       spawnError,
     ]);
     if (init.protocolVersion !== acp.PROTOCOL_VERSION) {
@@ -292,12 +299,13 @@ export abstract class AcpProvider extends BaseProvider {
 
   sendToTerminal(text: string): void {
     if (text.includes('\u0003')) {
-      if (this.sessionId && this.active && !this.currentAbort) {
+      const active = this.active;
+      if (this.sessionId && active && !this.currentAbort) {
         this.currentAbort = true;
-        void this.active.connection.agent.notify(sessionMethods.cancel, { sessionId: this.sessionId }).catch(err => {
-          logger.error(`[${this.name}] Failed to cancel prompt:`, err);
+        void active.connection.agent.notify(sessionMethods.cancel, { sessionId: this.sessionId }).catch(err => {
+          if (this.active === active) logger.error(`[${this.name}] Failed to cancel prompt:`, err);
         }).finally(() => {
-          this.currentAbort = false;
+          if (this.active === active) this.currentAbort = false;
         });
       }
       return;
@@ -319,7 +327,6 @@ export abstract class AcpProvider extends BaseProvider {
       }
     }
     await this.shutdownConnection();
-    this.sessionId = null;
     this.modelConfigId = 'model';
     this.currentModelId = '';
     this.currentUsage = null;
@@ -331,11 +338,13 @@ export abstract class AcpProvider extends BaseProvider {
   }
 
   async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
+    const signal = this.context.messenger.activeRequest?.signal;
+    let active: AcpProcess | undefined;
     try {
-      const signal = this.context.messenger.activeRequest?.signal;
-      const active = await this.ensureConnection();
       signal?.throwIfAborted();
-      await this.ensureSession(active, options);
+      active = await this.ensureConnection(signal);
+      signal?.throwIfAborted();
+      await this.ensureSession(active, options, signal);
       signal?.throwIfAborted();
 
       if (!this.sessionId) {
@@ -346,7 +355,8 @@ export abstract class AcpProvider extends BaseProvider {
       const response = await active.connection.agent.request(sessionMethods.prompt, {
         sessionId: this.sessionId,
         prompt: [{ type: 'text', text: prompt }],
-      });
+      }, requestOptions(signal));
+      signal?.throwIfAborted();
 
       if (response.stopReason === 'cancelled') {
         throw new Error(`${this.name} prompt cancelled`);
@@ -358,6 +368,12 @@ export abstract class AcpProvider extends BaseProvider {
         if (typeof used === 'number') this.updateUsage(used, this.getContextWindow(this.currentModelId));
       }
     } catch (err) {
+      if (signal?.aborted) {
+        // Session notifications have no turn ID. Reconnect before the next
+        // prompt so a late tool or usage update cannot belong to that turn.
+        if (active && this.active === active) await this.shutdownConnection();
+        signal.throwIfAborted();
+      }
       const message = err instanceof Error ? err.message : String(err);
       const lower = message.toLowerCase();
       if (lower.includes('api key') || lower.includes('authentication')) {
@@ -502,25 +518,23 @@ export abstract class AcpProvider extends BaseProvider {
     return env;
   }
 
-  protected async ensureConnection(): Promise<AcpProcess> {
+  protected async ensureConnection(signal?: AbortSignal): Promise<AcpProcess> {
     if (this.active && !this.active.connection.signal.aborted) return this.active;
-    if (this.active) {
-      await this.shutdownConnection();
-      this.sessionId = null;
-    }
+    if (this.active) await this.shutdownConnection();
     this.active = await spawnAcpConnection(this, {
       command: this.resolveCommand(),
       args: this.buildArgs(),
       env: this.getProcessEnv(),
       cwd: this.cwd,
       logTag: this.name,
-    });
+    }, signal);
     return this.active;
   }
 
   protected async ensureSession(
     { connection: { agent }, capabilities }: AcpProcess,
     options?: ProviderOptions,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (!this.sessionId) {
       const persisted = capabilities.loadSession ? await this.loadPersistedSessionState() : null;
@@ -531,7 +545,10 @@ export abstract class AcpProvider extends BaseProvider {
 
       if (persisted?.sessionId) {
         try {
-          const response = await agent.request(sessionMethods.load, { ...params, sessionId: persisted.sessionId });
+          const response = await agent.request(sessionMethods.load, {
+            ...params, sessionId: persisted.sessionId,
+          }, requestOptions(signal));
+          signal?.throwIfAborted();
           this.sessionId = persisted.sessionId;
           this.applySessionMetadata(response, persisted.currentModel);
           logger.log(`[${this.name}] Loaded ACP session ${this.sessionId}`);
@@ -547,7 +564,8 @@ export abstract class AcpProvider extends BaseProvider {
       }
 
       if (!this.sessionId) {
-        const response = await agent.request(sessionMethods.new, params);
+        const response = await agent.request(sessionMethods.new, params, requestOptions(signal));
+        signal?.throwIfAborted();
         this.sessionId = response.sessionId;
         this.applySessionMetadata(response);
         await this.persistSessionState();
@@ -555,7 +573,7 @@ export abstract class AcpProvider extends BaseProvider {
       }
     }
 
-    await this.applySessionOptions(agent, options);
+    await this.applySessionOptions(agent, options, signal);
   }
 
   protected applySessionMetadata(response: SessionOpenResponse, savedModel = ''): void {
@@ -576,6 +594,7 @@ export abstract class AcpProvider extends BaseProvider {
   protected async applySessionOptions(
     agent: acp.ClientContext,
     options?: ProviderOptions,
+    signal?: AbortSignal,
   ): Promise<void> {
     const sessionId = this.sessionId;
     if (!sessionId) return;
@@ -585,7 +604,8 @@ export abstract class AcpProvider extends BaseProvider {
       await agent.request(sessionMethods.setMode, {
         sessionId,
         modeId: targetMode,
-      });
+      }, requestOptions(signal));
+      signal?.throwIfAborted();
       if (this.sessionId !== sessionId) return;
       this.currentModeId = targetMode;
     }
@@ -597,7 +617,8 @@ export abstract class AcpProvider extends BaseProvider {
         sessionId,
         configId: this.modelConfigId,
         value: targetModel,
-      });
+      }, requestOptions(signal));
+      signal?.throwIfAborted();
       if (this.sessionId !== sessionId) return;
       // If the peer omits options, prefer any model change it just notified us of.
       const fallback = this.currentModelId === previousModel ? targetModel : this.currentModelId;
@@ -617,6 +638,8 @@ export abstract class AcpProvider extends BaseProvider {
   protected async shutdownConnection(): Promise<void> {
     const active = this.active;
     this.active = undefined;
+    this.sessionId = null;
+    this.currentAbort = false;
     if (active) await closeAcpProcess(active);
   }
 
@@ -785,10 +808,10 @@ export async function requestAcpText(config: AcpSpawnConfig, prompt: string, mod
         result += update.content.text;
       }
     },
-  }, { ...config, growthDir: config.cwd });
+  }, { ...config, growthDir: config.cwd }, signal);
   try {
     const agent = active.connection.agent;
-    const timeout = { cancellationSignal: signal ?? AbortSignal.timeout(90_000), stopWaitingOnCancel: true };
+    const timeout = requestOptions(signal ?? AbortSignal.timeout(90_000));
     const session = await agent.request(sessionMethods.new, { cwd: config.cwd, mcpServers: [] }, timeout);
     sessionId = session.sessionId;
     const selector = modelSelector(session);
