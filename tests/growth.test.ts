@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { GrowthChannels, GrowthStore } from '../src/growth/store.js';
 import { withControl } from '../src/growth/control.js';
+import { DiscordSkillError } from '../src/growth/discord_skills.js';
+import { GrowthPaused, setPaused } from '../src/growth/stop.js';
 import { createPlanner } from '../src/growth/planner.js';
 import { buildIncomingMessagePrompt } from '../src/core/prompt_helpers.js';
 import { type Planner, type Proposal } from '../src/growth/skills.js';
@@ -357,6 +359,57 @@ test('nightly excludes forgotten accounts but keeps evidence from failed planner
   assert.equal(result.impact.recent.completed, 1);
   assert.deepEqual(result.deliveries.prepare(), { requests: 1, failures: 1, corrections: 0, down: 0 });
   assert.equal(fs.existsSync(file), false);
+});
+
+test('nightly counts a failed Discord verification separately from a failed user request', async t => {
+  const message = 'edit の検証に失敗しました。関数と学習設定を確認してください。';
+  let broken = true;
+  const { file } = setup(t);
+  const channels = new GrowthChannels(path.resolve(path.dirname(file), '../../..'), '1', async () => {
+    if (broken) throw new DiscordSkillError(message);
+    return null;
+  });
+  const store = channels.forChannel('2');
+  store.record('3', '1', '投稿の編集');
+  store.reply('3', '1', '2', '完了しました');
+  assert.equal(await store.reflect('3'), message);
+  const result = await channels.nightly(true);
+  assert.equal(result.failed, 1);
+  assert.match(result.report, /処理失敗 1 件/);
+  assert.doesNotMatch(result.report, /edit|投稿の編集/);
+  assert.match(store.status('3'), /検証失敗/);
+  assert.deepEqual(result.deliveries.prepare(), { requests: 1, failures: 0, corrections: 0, down: 0 });
+  result.deliveries.acknowledge();
+  assert.ok(!JSON.parse(fs.readFileSync(file, 'utf8')).events[0].reviewed);
+  broken = false;
+  const retried = await channels.nightly(true);
+  assert.equal(retried.failed, 0);
+  assert.equal(retried.metrics.requests, 0);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).events[0].reviewed, true);
+});
+
+test('a verification error from a forgotten profile never counts against its replacement', async t => {
+  const { store } = setup(t, async () => {
+    store.forget('3');
+    store.record('3', '2', '別の依頼');
+    throw new DiscordSkillError('edit の検証に失敗しました。');
+  });
+  store.record('3', '1', '投稿の編集');
+  store.reply('3', '1', '10', '完了しました');
+  assert.equal((await store.nightly()).failed, 0);
+  assert.doesNotMatch(store.status('3'), /検証失敗/);
+});
+
+test('a verification error arriving after a pause cannot append a report', async t => {
+  const { store, file } = setup(t, async () => {
+    setPaused(env, true);
+    setPaused(env, false);
+    throw new DiscordSkillError('edit の検証に失敗しました。');
+  });
+  const env = { CONFIG_DIR: path.resolve(path.dirname(file), '../../..') };
+  store.record('3', '1', '投稿の編集');
+  await assert.rejects(withControl(env, () => store.reflect('3')), GrowthPaused);
+  assert.doesNotMatch(store.status('3'), /検証失敗/);
 });
 
 test('reflection alone counts events without queuing any workspace review', async t => {

@@ -9,6 +9,7 @@ import { applyReview, renew, report } from './skill_lifecycle.js';
 import { excerpt, previewSchema, usable, type Experience, type Planner, type Proposal } from './skills.js';
 
 const REPLY_GRACE_MS = 5 * 60_000;
+type ReviewResult = { message: string; failed?: true };
 
 // Include all safe history as context, and wait briefly for in-flight replies
 // during scheduled runs. Explicit requests and known failures need not wait.
@@ -25,11 +26,15 @@ export class Reflection {
   constructor(private readonly profiles: ProfileStore, private readonly planner: Planner) {}
 
   async reflect(user: string, automatic = false): Promise<string> {
-    if (this.busy.has(user)) return '振り返り中です。';
+    return (await this.review(user, automatic)).message;
+  }
+
+  private async review(user: string, automatic: boolean): Promise<ReviewResult> {
+    if (this.busy.has(user)) return { message: '振り返り中です。' };
     const snapshot = this.profiles.read(user);
-    if (!snapshot) return summary();
+    if (!snapshot) return { message: summary() };
     if (renew(snapshot)) this.profiles.save(user, snapshot);
-    if (!snapshot.events.some(e => !e.reviewed)) return summary(snapshot);
+    if (!snapshot.events.some(e => !e.reviewed)) return { message: summary(snapshot) };
     this.busy.add(user);
     try {
       let profile = snapshot;
@@ -45,19 +50,18 @@ export class Reflection {
           const canRetry = () => this.profiles.read(user)?.session === snapshot.session;
           proposal = previewSchema.nullable().parse(await this.planner(batch, usable(profile.skills), canRetry));
         } catch (error) {
+          if (!(error instanceof DiscordSkillError || error instanceof InputTooLarge)) throw error;
+          control()?.remaining();
+          const current = this.profiles.read(user);
+          if (!current || current.session !== snapshot.session) return { message: summary(current) };
           if (error instanceof DiscordSkillError) {
             // Leave the evidence pending for a retry after the function is fixed.
-            const current = this.profiles.read(user);
-            if (!current || current.session !== snapshot.session) return summary(current);
             report(current, '検証失敗', error.message);
             this.profiles.save(user, current, { mirror: false });
-            return error.message;
+            return { message: error.message, failed: true };
           }
           // Split only on an explicit payload rejection. Never truncate one
           // conversation or silently mark a rejected request as reviewed.
-          if (!(error instanceof InputTooLarge)) throw error;
-          const current = this.profiles.read(user);
-          if (!current || current.session !== snapshot.session) return summary(current);
           const pending = batch.filter(e => !e.reviewed);
           if (pending.length === 1) {
             refused = error;
@@ -70,14 +74,14 @@ export class Reflection {
         control()?.remaining();
         // Never resurrect forgotten data or adopt a stale proposal.
         const current = this.profiles.read(user);
-        if (!current || current.session !== snapshot.session) return summary(current);
+        if (!current || current.session !== snapshot.session) return { message: summary(current) };
         const result = applyReview(current, batch, proposal);
-        if (result === 'stale') return '経験が更新されたため次回再検証します。';
+        if (result === 'stale') return { message: '経験が更新されたため次回再検証します。' };
         this.profiles.save(user, current, { mirror: result === 'adopted' });
         profile = current;
       }
       if (refused) throw refused;
-      return summary(profile);
+      return { message: summary(profile) };
     } finally {
       this.busy.delete(user);
     }
@@ -98,13 +102,13 @@ export class Reflection {
       }
       for (const user of users) {
         control()?.remaining();
-        let reflectionFailed = false;
-        try { await store.reflect(user, true); }
+        let reflectionFailed: boolean;
+        try { reflectionFailed = !!(await store.review(user, true)).failed; }
         catch {
           reflectionFailed = true;
-          failed++;
           logger.warn('[Growth] Skipping failed reflection');
         }
+        if (reflectionFailed) failed++;
         profiles.push({ store, user, reflectionFailed });
       }
     }
