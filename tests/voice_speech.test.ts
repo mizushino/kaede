@@ -1,9 +1,99 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { OUTPUT_FRAME } from '../src/discord/voice/pcm.js';
 import { LocalASR, streamReply, type Synthesis } from '../src/discord/voice/speech.js';
+import type { launchWorker } from '../src/discord/voice/worker.js';
+
+// Keep the real JSON pipe and queue, with control over when a probe replies.
+function startupFixture(t: TestContext) {
+  const requests: string[] = [];
+  const config = { hold: '', streaming: true };
+  const launch = t.mock.fn(() => {
+    const stdin = new PassThrough(), stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      stdin, stdout, killed: false,
+      kill() {
+        child.killed = true;
+        stdout.end();
+        child.emit('close');
+      },
+    });
+    stdin.on('data', line => {
+      const { op, data } = JSON.parse(line);
+      requests.push(op);
+      if (op === config.hold) return;
+      const responses: Record<string, string> = {
+        ready: 'ready', asr_stream_ready: config.streaming ? 'ready' : 'unavailable',
+        asr_push: 'ok', asr_finish: '継続中', asr: Buffer.from(data ?? '', 'base64').toString(),
+      };
+      stdout.write(JSON.stringify(responses[op]) + '\n');
+    });
+    return child as unknown as ReturnType<typeof launchWorker>;
+  });
+  const speech = new LocalASR(launch);
+  t.after(() => speech.close());
+  return { launch, speech, config, requests, signal: AbortSignal.timeout(5000) };
+}
+
+test('a later guild joining and leaving does not probe or stop the active ASR worker', async t => {
+  const { speech, signal, launch, config, requests } = startupFixture(t);
+  await speech.ready(signal);
+  const active = speech.startRecognition(signal)!;
+  active.push(Buffer.from('継続中'));
+  await setImmediate();
+  config.hold = 'ready';
+  const other = new AbortController();
+  const joining = speech.ready(other.signal);
+  await setImmediate();
+  other.abort();
+  await joining;
+  assert.equal(launch.mock.calls[0].result!.killed, false);
+  assert.deepEqual(requests, ['ready', 'asr_stream_ready', 'asr_push']);
+  assert.equal(await active.finish(), '継続中');
+  assert.equal(launch.mock.callCount(), 1);
+});
+
+test('cancelling one join during ASR startup releases only its own wait', async t => {
+  const { speech, signal, launch, config, requests } = startupFixture(t);
+  const caller = new AbortController();
+  config.hold = 'asr_stream_ready';
+  const first = assert.rejects(speech.ready(caller.signal), { name: 'AbortError' });
+  await setImmediate();
+  const second = speech.ready(signal);
+  caller.abort();
+  await first;
+  const child = launch.mock.calls[0].result!;
+  assert.equal(child.killed, false);
+  assert.equal(speech.startRecognition(signal), undefined);
+  child.stdout.push(Buffer.from('"ready"\n'));
+  await second;
+  assert.deepEqual(requests, ['ready', 'asr_stream_ready']);
+  assert.ok(speech.startRecognition(signal));
+});
+
+test('ASR shutdown cancels pending joins and replacement workers negotiate streaming anew', async t => {
+  const { speech, signal, launch, config } = startupFixture(t);
+  config.hold = 'asr_stream_ready';
+  const opening = assert.rejects(speech.ready(signal), { name: 'AbortError' });
+  await setImmediate();
+  const queued = assert.rejects(speech.ready(signal), { name: 'AbortError' });
+  speech.close();
+  await Promise.all([opening, queued]);
+  assert.equal(launch.mock.calls[0].result!.killed, true);
+  assert.equal(launch.mock.callCount(), 1);
+  config.hold = '';
+  await speech.ready(signal);
+  assert.ok(speech.startRecognition(signal));
+  launch.mock.calls[1].result!.emit('close');
+  config.streaming = false;
+  assert.equal(await speech.transcribe(Buffer.from('復旧'), signal), '復旧');
+  assert.equal(speech.startRecognition(signal), undefined);
+  assert.equal(launch.mock.callCount(), 3);
+});
 
 // Test the production pipe and cancellation logic without downloading model weights.
 function fixture(t: TestContext, streaming = true) {

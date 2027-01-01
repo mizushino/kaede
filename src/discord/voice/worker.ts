@@ -59,20 +59,21 @@ export class SpeechWorker {
   }
 
   protected run<T>(signal: AbortSignal, timeoutMs: number,
-    exchange: (pipe: WorkerPipe, fresh: boolean, markOutput: () => void) => Promise<T>, stream?: { valid(): boolean }) {
+    exchange: (pipe: WorkerPipe, fresh: boolean, markOutput: () => void) => Promise<T>,
+    shared?: 'startup' | { valid(): boolean }) {
     const session = this.session.signal;
     let emitted = false;
     const attempt = async () => {
       session.throwIfAborted();
       signal.throwIfAborted();
       // A restarted worker cannot recognize just the tail of a previous stream.
-      if (stream && !stream.valid()) throw new Error('Recognition stream closed');
+      if (shared && shared !== 'startup' && !shared.valid()) throw new Error('Recognition stream closed');
       const fresh = !this.worker;
       const worker = this.worker ??= this.open();
       const timeout = AbortSignal.timeout(timeoutMs);
-      // Drain in-flight stream operations on speaker departure. Killing the
-      // shared ASR worker here would discard every other speaker too.
-      const deadline = AbortSignal.any(stream ? [session, timeout] : [session, signal, timeout]);
+      // Drain shared probes and stream operations after a caller leaves. Only
+      // shutdown or a stalled exchange should interrupt the shared pipe.
+      const deadline = AbortSignal.any(shared ? [session, timeout] : [session, signal, timeout]);
       deadline.addEventListener('abort', worker.close, { once: true });
       try {
         const result = await exchange(worker, fresh, () => {

@@ -5,7 +5,7 @@ import { apiVoice, voiceApiBaseUrl, type ApiVoice } from '../../core/config.js';
 import { IrodoriTTS } from './irodori_tts.js';
 import { OUTPUT_FRAME } from './pcm.js';
 import type { VoiceReferences } from './references.js';
-import { launchWorker, SpeechWorker } from './worker.js';
+import { launchWorker, SpeechWorker, type WorkerPipe } from './worker.js';
 import { RemoteTTS } from './remote_tts.js';
 
 // A stream belongs to one utterance. Only finish can release text to the caller.
@@ -156,11 +156,29 @@ function remoteSynthesis(base: string, env: NodeJS.ProcessEnv, root: string) {
 }
 
 export class LocalASR extends SpeechWorker {
-  private streaming = false;
+  private readonly streaming = new WeakMap<WorkerPipe, boolean>();
   private nextId = 0;
 
+  // Called inside the serialized pipe queue. Each worker negotiates once,
+  // including a replacement opened by an offline fallback during a call.
+  private async initialize(pipe: WorkerPipe) {
+    if (this.streaming.has(pipe)) return;
+    pipe.send({ op: 'ready' });
+    if (await pipe.receive() !== 'ready' || this.worker !== pipe) throw new Error('Speech worker unavailable');
+    pipe.send({ op: 'asr_stream_ready' });
+    const status = await pipe.receive();
+    if (this.worker !== pipe || (status !== 'ready' && status !== 'unavailable')) {
+      throw new Error('Speech worker unavailable');
+    }
+    this.streaming.set(pipe, status === 'ready');
+  }
+
   private async request(op: string, signal: AbortSignal, data?: string, stream?: { id: string; valid(): boolean }) {
-    const result = await this.run(signal, 45_000, async pipe => {
+    const result = await this.run(signal, 45_000, async (pipe, fresh) => {
+      if (fresh) {
+        await this.initialize(pipe);
+        signal.throwIfAborted();
+      }
       pipe.send({ op, data, id: stream?.id });
       const reply = await pipe.receive();
       // A failed stream is isolated by the Python worker. Keep its peers alive.
@@ -172,13 +190,24 @@ export class LocalASR extends SpeechWorker {
   }
 
   async ready(signal: AbortSignal) {
-    if (await this.request('ready', signal) !== 'ready') throw new Error('Speech worker unavailable');
-    this.streaming = await this.request('asr_stream_ready', signal) === 'ready';
+    signal.throwIfAborted();
+    if (this.worker && this.streaming.has(this.worker)) return;
+    // A joining guild owns its wait, while every guild shares the startup.
+    const cancelled = Promise.withResolvers<never>();
+    const cancel = () => cancelled.reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const startup = this.run(signal, 45_000, pipe => this.initialize(pipe), 'startup');
+      await Promise.race([startup, cancelled.promise]);
+      signal.throwIfAborted();
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
   }
 
   startRecognition(signal: AbortSignal): Recognition | undefined {
     const worker = this.worker;
-    if (!worker || !this.streaming || signal.aborted) return;
+    if (!worker || !this.streaming.get(worker) || signal.aborted) return;
     let closed = false, finishing = false, pending = 0;
     let latestPreview: Promise<string> | undefined;
     const id = String(++this.nextId);
