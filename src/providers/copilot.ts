@@ -21,6 +21,10 @@ export type CopilotSendErrorAction = 'retry' | 'connection' | 'fail';
 
 const USER_RESPONSE_TIMEOUT = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
 
+function isMainEvent(event: SessionEvent) {
+	return !event.agentId && !event.checkpoint;
+}
+
 export interface CopilotProviderContext extends ProviderContext {
 	clientManager: CopilotClientManager;
 	functionLoader: FunctionLoader;
@@ -166,9 +170,12 @@ export class CopilotCodeProvider extends BaseProvider {
 			timer = setTimeout(() => interrupt('Timeout waiting for Copilot session.idle'), remaining);
 		};
 		const unsubscribe = session.on((event: SessionEvent) => {
-			if (event.type === 'tool.execution_start' && request) request.toolStarted = true;
-			if (event.type === 'tool.execution_complete' && !event.data.success) messenger.onToolFailure?.();
-			if (steering && (event.agentId || event.checkpoint)) return;
+			// A live child tool can have side effects. Replayed events cannot.
+			if (!event.checkpoint) {
+				if (event.type === 'tool.execution_start' && request) request.toolStarted = true;
+				if (event.type === 'tool.execution_complete' && !event.data.success) messenger.onToolFailure?.();
+			}
+			if (!isMainEvent(event)) return;
 			// send_message may fail, defer, or be one of several tool calls.
 			// Only the Discord adapter knows which messages were delivered.
 			if (steering) steering.event(event);
@@ -403,6 +410,7 @@ export class CopilotCodeProvider extends BaseProvider {
 
 	private setupEventHandlers(session: CopilotSession): void {
 		session.on('tool.execution_start', (event) => {
+			if (!isMainEvent(event)) return;
 			const toolName = event?.data?.toolName || '';
 			const args = asJsonObject(event?.data?.arguments) ?? {};
 			const detail = this.context.messenger.activeRequest?.voice ? '' : this.formatToolDetail(toolName, args);
@@ -412,12 +420,14 @@ export class CopilotCodeProvider extends BaseProvider {
 			}
 		});
 
-		session.on('session.idle', () => {
+		session.on('session.idle', (event) => {
+			if (!isMainEvent(event)) return;
 			this.context.messenger.clearStatus();
 			this.context.messenger.stopTyping();
 		});
 
 		session.on('session.usage_info', (event) => {
+			if (!isMainEvent(event)) return;
 			const data = event?.data;
 			if (!data || typeof data.currentTokens !== 'number' || typeof data.tokenLimit !== 'number') return;
 			this.lastUsageInfo = {

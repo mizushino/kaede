@@ -103,6 +103,45 @@ function fixture(t: TestContext) {
     participant, steer, emit, invoke, dir };
 }
 
+for (const medium of ['chat', 'voice']) {
+  test('Copilot preserves the parent ' + medium + ' turn across child events and checkpoints', async t => {
+    const f = fixture(t);
+    const input = medium === 'voice' ? f.voice('10', '質問') :
+      { id: '10', channelId: '2', requesterId: '3', author: 'person', content: '質問' };
+    const turn = f.agent.processMessage(input, []);
+    await setImmediate();
+    const messenger = f.agent.messenger;
+    const request = messenger.activeRequest!;
+    const status = t.mock.method(messenger, 'setStatus');
+    const stopTyping = t.mock.method(messenger, 'stopTyping');
+    const failed = messenger.onToolFailure = t.mock.fn(() => {});
+    f.emit('session.usage_info', { currentTokens: 20, tokenLimit: 100 });
+
+    for (const meta of [{ checkpoint: true }, { agentId: 'child' }]) {
+      f.emit('tool.execution_start', { toolName: 'read' }, meta);
+      f.emit('tool.execution_complete', { success: false }, meta);
+      f.emit('session.usage_info', { currentTokens: 99, tokenLimit: 100 }, meta);
+      f.emit('session.error', { message: 'child failed' }, meta);
+      f.emit('session.idle', {}, meta);
+      await setImmediate();
+      assert.equal(messenger.activeRequest, request);
+      assert.equal(status.mock.callCount(), 0);
+      assert.equal(stopTyping.mock.callCount(), 0);
+      assert.equal((await f.agent.getContextUsage())?.totalTokens, 20);
+      assert.equal(!!request.toolStarted, !!meta.agentId);
+      assert.equal(failed.mock.callCount(), meta.agentId ? 1 : 0);
+    }
+
+    f.emit('tool.execution_start', { toolName: 'read' });
+    assert.equal(status.mock.callCount(), 1);
+    await f.reply('回答');
+    await f.idle();
+    await turn;
+    assert.equal(messenger.activeRequest, undefined);
+    assert.deepEqual(medium === 'voice' ? f.spoken : f.posted, [medium === 'voice' ? '10 回答' : '回答']);
+  });
+}
+
 for (const alreadySpoke of [false, true]) {
   test('Copilot consumes voice steering before idle ' + (alreadySpoke ? 'after speaking' : 'while thinking'), async t => {
     const f = fixture(t);
