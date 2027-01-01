@@ -6,8 +6,10 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import * as acp from '@agentclientprotocol/sdk';
+import { CopilotClient } from '@github/copilot-sdk';
 import type { ChatInputCommandInteraction } from 'discord.js';
 import { Bot } from '../src/core/bot.js';
+import { CopilotClientManager } from '../src/core/client.js';
 import type { Messenger } from '../src/core/messenger.js';
 import { run as clear } from '../src/discord/commands/clear.js';
 import type { Commands } from '../src/discord/commands/types.js';
@@ -99,6 +101,93 @@ function copilot(t: TestContext, client: object, voice = false) {
   } as unknown as CopilotProviderContext);
   return { provider, loadTools, messenger: context.messenger, workspaceDir: context.workspaceDir };
 }
+
+test('Copilot shares one startup attempt and retries after a transient failure', async t => {
+  setup(t);
+  const manager = new CopilotClientManager();
+  let calls = 0;
+  t.mock.method(CopilotClient.prototype, 'start', async () => {
+    if (++calls === 1) throw new Error('spawn copilot EAGAIN');
+  });
+  const stop = t.mock.method(CopilotClient.prototype, 'stop', async () => {});
+  await Promise.all([manager.getClient(), manager.getClient()].map(p => assert.rejects(p, /EAGAIN/)));
+  assert.equal(calls, 1);
+  assert.equal(stop.mock.callCount(), 1);
+  const client = await manager.getClient();
+  assert.equal(await manager.getClient(), client);
+  assert.equal(calls, 2);
+  manager.invalidate();
+});
+
+test('a late Copilot startup cannot replace or invalidate its successor', async t => {
+  setup(t);
+  const manager = new CopilotClientManager();
+  const pending = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  t.mock.method(CopilotClient.prototype, 'start', async () => {
+    if (manager.generation === 0) { started.resolve(); await pending.promise; }
+  });
+  const stop = t.mock.method(CopilotClient.prototype, 'stop', async () => {});
+  const first = manager.getClient();
+  await started.promise;
+  manager.invalidate();
+  const replacement = await manager.getClient();
+  pending.resolve();
+  await assert.rejects(first, /Connection is closed/);
+  assert.equal(await manager.getClient(), replacement);
+  assert.equal(stop.mock.callCount(), 1);
+  assert.notEqual(stop.mock.calls[0].this, replacement);
+  manager.invalidate();
+  assert.equal(stop.mock.calls[1].this, replacement);
+});
+
+test('Copilot resumes peers on the new client and isolates late failures from the stopped client', async t => {
+  const { provider: a } = copilot(t, {});
+  const manager = new CopilotClientManager();
+  a['context'].clientManager = manager;
+  const peer = (sessionKey: string) => new CopilotCodeProvider({ ...a['context'], sessionKey, messenger: {} as Messenger });
+  const b = peer('b'), c = peer('c');
+  const delayed = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let generation = 0;
+  t.mock.method(CopilotClient.prototype, 'start', async () => { generation++; });
+  const stop = t.mock.method(CopilotClient.prototype, 'stop', async () => {});
+  t.mock.method(CopilotClient.prototype, 'getSessionMetadata', async () => ({}));
+  t.mock.method(CopilotClient.prototype, 'resumeSession', async (id: string) => {
+    const born = generation;
+    let notify: (event: { type: string }) => void;
+    return {
+      on(listener: string | typeof notify) {
+        if (typeof listener === 'function') notify = listener;
+        return () => {};
+      },
+      async send({ prompt }: { prompt: string }) {
+        calls.push([born, id, prompt].join('/'));
+        if (prompt === 'delayed') { started.resolve(); await delayed.promise; }
+        if (prompt === 'fail' || born !== generation) throw new Error('Connection is closed');
+        notify({ type: 'session.idle' });
+      },
+      async disconnect() {},
+    };
+  });
+  const send = (provider: CopilotCodeProvider, prompt: string) => provider.sendPrompt(prompt)
+    .catch(error => provider.handleSendError(error));
+  await b.sendPrompt('first');
+  const inflight = send(c, 'delayed');
+  await started.promise;
+  assert.equal(await send(a, 'fail'), 'connection');
+  await a.sendPrompt('retry');
+  delayed.resolve();
+  assert.equal(await inflight, 'connection');
+  await b.sendPrompt('next');
+  await c.sendPrompt('retry');
+  assert.deepEqual(calls, ['1/session_b/first', '1/session_c/delayed', '1/session_test_2/fail',
+    '2/session_test_2/retry', '2/session_b/next', '2/session_c/retry']);
+  assert.equal(stop.mock.callCount(), 1);
+  await Promise.all([a.dispose(), b.dispose(), c.dispose()]);
+  manager.invalidate();
+});
 
 test('Copilot session config resolves the bot effort after an override is cleared', async t => {
   const { provider } = copilot(t, {});

@@ -19,6 +19,12 @@ import type { ContextUsageInfo, ProviderContext, ProviderOptions, ReasoningEffor
 export type ReasoningEffort = BaseReasoningEffort;
 export type CopilotSendErrorAction = 'retry' | 'connection' | 'fail';
 
+class CopilotConnectionError extends Error {
+	constructor(cause: Error, readonly generation: number) {
+		super(cause.message, { cause });
+	}
+}
+
 function isMainEvent(event: SessionEvent) {
 	return !event.agentId && !event.checkpoint;
 }
@@ -56,7 +62,7 @@ export class CopilotCodeProvider extends BaseProvider {
 	readonly name = 'copilot';
 	readonly sessionVoice = process.env.VOICE_ENABLED === '1';
 
-	private currentSession: { session: CopilotSession; instructions: string } | null = null;
+	private currentSession: { session: CopilotSession; instructions: string; generation: number } | null = null;
 	private warming?: { cancel: AbortController; done: Promise<void> };
 	private disposed = false;
 	private disconnecting?: Promise<void>;
@@ -128,14 +134,21 @@ export class CopilotCodeProvider extends BaseProvider {
 	async sendPrompt(prompt: string, options?: ProviderOptions): Promise<void> {
 		// A real message always takes priority over speculative work.
 		this.warming?.cancel.abort();
-		const session = await this.ensureSession();
-
-		const imageAttachments = (options?.attachments ?? []).map(filePath => ({ type: 'file' as const, path: filePath }));
-
-		await this.sendAndWaitForDiscordReply(session, {
-			prompt,
-			...(imageAttachments.length > 0 ? { attachments: imageAttachments } : {}),
-		});
+		const generation = this.context.clientManager.generation;
+		try {
+			const session = await this.ensureSession(generation);
+			this.checkConnection(generation);
+			const imageAttachments = (options?.attachments ?? []).map(filePath => ({ type: 'file' as const, path: filePath }));
+			await this.sendAndWaitForDiscordReply(session, {
+				prompt,
+				...(imageAttachments.length > 0 ? { attachments: imageAttachments } : {}),
+			});
+		} catch (error) {
+			if (error instanceof Error && /Connection is closed|ConnectionError|Session not found/.test(error.message)) {
+				throw new CopilotConnectionError(error, generation);
+			}
+			throw error;
+		}
 	}
 
 	private async sendAndWaitForDiscordReply(session: CopilotSession, options: MessageOptions, timeoutMs = copilotTurnTimeout()): Promise<void> {
@@ -152,7 +165,9 @@ export class CopilotCodeProvider extends BaseProvider {
 		let ended = false;
 		const steering = request?.kind === 'voice' && request.voice && this.context.buildVoicePrompt
 			? new CopilotVoiceSteering(request, session, this.context.buildVoicePrompt,
-				() => !waiting && messenger.activeRequest === request && this.currentSession?.instructions === this.systemInstructions(),
+				() => !waiting && messenger.activeRequest === request && this.currentSession?.session === session &&
+					this.currentSession.generation === this.context.clientManager.generation &&
+					this.currentSession.instructions === this.systemInstructions(),
 				resolve)
 			: undefined;
 		const interrupt = (reason: string) => {
@@ -224,9 +239,9 @@ export class CopilotCodeProvider extends BaseProvider {
 			return 'retry';
 		}
 
-		if (message.includes('Connection is closed') || message.includes('ConnectionError') || message.includes('Session not found')) {
-			this.context.clientManager.invalidate();
-			this.currentSession = null;
+		if (error instanceof CopilotConnectionError) {
+			this.context.clientManager.invalidate(error.generation);
+			if (this.currentSession?.generation === error.generation) this.currentSession = null;
 			return 'connection';
 		}
 
@@ -255,7 +270,9 @@ export class CopilotCodeProvider extends BaseProvider {
 
 	private disconnectCurrentSession() {
 		if (this.currentSession) {
-			this.disconnecting = this.currentSession.session.disconnect().catch(() => {});
+			if (this.currentSession.generation === this.context.clientManager.generation) {
+				this.disconnecting = this.currentSession.session.disconnect().catch(() => {});
+			}
 			this.currentSession = null;
 		}
 		return this.disconnecting;
@@ -377,12 +394,19 @@ export class CopilotCodeProvider extends BaseProvider {
 		return { config, fnTools };
 	}
 
-	private async ensureSession(): Promise<CopilotSession> {
+	private checkConnection(generation: number) {
+		if (generation !== this.context.clientManager.generation) throw new Error('Connection is closed');
+	}
+
+	private async ensureSession(generation = this.context.clientManager.generation): Promise<CopilotSession> {
 		const signal = this.context.messenger.activeRequest?.signal;
 		signal?.throwIfAborted();
 		// Compare the effective instructions, not file timestamps. A changed
 		// preference takes effect at the next turn boundary, keeping the same ID.
 		const instructions = this.systemInstructions();
+		// The old client was already stopped by a peer. Never detach through
+		// its dead transport or send to a session it owned.
+		if (this.currentSession?.generation !== generation) this.currentSession = null;
 		if (this.currentSession?.instructions === instructions) return this.currentSession.session;
 		// Cancellation clears currentSession immediately. The old detach still
 		// owns this session ID until its promise settles.
@@ -391,24 +415,30 @@ export class CopilotCodeProvider extends BaseProvider {
 		// The SDK binds tools on create/resume. Inspecting them spawns isolated workers.
 		const { config, fnTools } = await this.buildSessionConfig(instructions);
 		signal?.throwIfAborted();
+		this.checkConnection(generation);
 		const client = await this.context.clientManager.getClient();
 		signal?.throwIfAborted();
+		this.checkConnection(generation);
 		const sessionId = this.getSessionId();
 
 		const existing = await client.getSessionMetadata(sessionId);
 		signal?.throwIfAborted();
+		this.checkConnection(generation);
 		const session = existing === undefined
 			? await client.createSession({ sessionId, ...config })
 			: await client.resumeSession(sessionId, config);
+		this.checkConnection(generation);
 		this.setupEventHandlers(session);
-		this.currentSession = { session, instructions };
+		this.currentSession = { session, instructions, generation };
 		logger.log(`[${this.context.getModel()}] ${existing ? 'Resumed' : 'Created'} session ${sessionId} (${fnTools.length} function tool(s) loaded)`);
 		return session;
 	}
 
 	private setupEventHandlers(session: CopilotSession): void {
+		const active = () => this.currentSession?.session === session &&
+			this.currentSession.generation === this.context.clientManager.generation;
 		session.on('tool.execution_start', (event) => {
-			if (!isMainEvent(event)) return;
+			if (!active() || !isMainEvent(event)) return;
 			const toolName = event?.data?.toolName || '';
 			const args = asJsonObject(event?.data?.arguments) ?? {};
 			const detail = this.context.messenger.activeRequest?.voice ? '' : this.formatToolDetail(toolName, args);
@@ -419,13 +449,13 @@ export class CopilotCodeProvider extends BaseProvider {
 		});
 
 		session.on('session.idle', (event) => {
-			if (!isMainEvent(event)) return;
+			if (!active() || !isMainEvent(event)) return;
 			this.context.messenger.clearStatus();
 			this.context.messenger.stopTyping();
 		});
 
 		session.on('session.usage_info', (event) => {
-			if (!isMainEvent(event)) return;
+			if (!active() || !isMainEvent(event)) return;
 			const data = event?.data;
 			if (!data || typeof data.currentTokens !== 'number' || typeof data.tokenLimit !== 'number') return;
 			this.lastUsageInfo = {
