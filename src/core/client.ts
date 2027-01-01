@@ -36,20 +36,16 @@ export class CopilotClientManager {
   private async start(generation: number): Promise<CopilotClient> {
     const sdk = await loadOptionalSdk<CopilotSdkModule>('@github/copilot-sdk');
     const opts: Record<string, unknown> = { logLevel: 'warning' };
-    const env = this.env;
+    // The CLI needs COPILOT_MODEL at startup for BYOK. Keep this default
+    // local to the child so launching it never changes the bot's settings.
+    const env = !this.env.COPILOT_MODEL && this.env.AGENT_MODEL
+      ? { ...this.env, COPILOT_MODEL: this.env.AGENT_MODEL } : this.env;
     if (env !== process.env) opts.env = env;
     const isByok = !!env.COPILOT_PROVIDER_BASE_URL;
     if (env.GITHUB_TOKEN) {
       opts.gitHubToken = env.GITHUB_TOKEN;
     } else if (!isByok) {
       opts.useLoggedInUser = true;
-    }
-    // Copilot CLI 1.0.36+ requires COPILOT_MODEL at CLI startup when BYOK is
-    // active, even though we also pass `model` per session. Backfill from
-    // AGENT_MODEL unconditionally so the CLI and spawned sub-agents
-    // sees the model we configured.
-    if (!env.COPILOT_MODEL && env.AGENT_MODEL) {
-      env.COPILOT_MODEL = env.AGENT_MODEL;
     }
     const launch = providerLaunch('copilot', env.COPILOT_CLI_PATH, env, this.growthDir);
     if (launch) {

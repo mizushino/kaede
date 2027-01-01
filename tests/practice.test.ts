@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { CopilotClient } from '@github/copilot-sdk';
+import { CopilotClientManager } from '../src/core/client.js';
+import { growthAiOrigin } from '../src/growth/model.js';
 import { BudgetExceeded, withControl } from '../src/growth/control.js';
 import { growthCycle, progress } from '../src/growth/cycle.js';
 import { GrowthChannels } from '../src/growth/store.js';
 import { loadGrowthConfig } from '../src/growth/runner.js';
 import { exercises, practice, practiceReport, studyHint } from '../src/growth/practice.js';
 import { GrowthPaused, setPaused } from '../src/growth/stop.js';
-import { remember, roadmap, week, weeklyGoal } from '../src/growth/strategy.js';
+import { digest, remember, roadmap, week, weeklyGoal } from '../src/growth/strategy.js';
 
 function fixture(t: TestContext) {
   const CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kaede-training-'));
@@ -168,6 +171,45 @@ async function promoted(t: TestContext) {
   assert.ok(studyHint(env, '訂正', tomorrow));
   return { env, tomorrow, fresh, poor };
 }
+
+test('Copilot startup preserves CLI practice and never changes the parent model configuration', async t => {
+  const { env } = await promoted(t);
+  const manager = new CopilotClientManager(env);
+  t.mock.method(CopilotClient.prototype, 'start', async () => {});
+  t.mock.method(CopilotClient.prototype, 'stop', async () => {});
+  await manager.getClient();
+  manager.invalidate();
+  assert.equal(Object.hasOwn(env, 'COPILOT_MODEL'), false);
+  const bot = { ...env, COPILOT_MODEL: env.AGENT_MODEL };
+  assert.ok(studyHint(bot, '訂正', now));
+  assert.equal(studyHint({ ...bot, COPILOT_MODEL: 'different' }, '訂正', now), undefined);
+  assert.equal(studyHint({ ...bot, AGENT_PROVIDER: 'codex' }, '訂正', now), undefined);
+  await withControl(env, async run => {
+    assert.equal(practiceReport(bot, run), practiceReport(env, run));
+    assert.equal(await practice(bot, run, now, async () => assert.fail()), '');
+  });
+});
+
+test('old bot and CLI practice histories merge once, using only the latest active methods', async t => {
+  const { env, tomorrow, fresh } = await promoted(t);
+  await withControl(env, async run => {
+    const saved = JSON.parse(run.get('practice')!);
+    const previous = digest(JSON.stringify(['conversation-v2', growthAiOrigin(env), null, null, env.AGENT_MODEL, env.AGENT_MODEL]));
+    const { model, ...bot } = onlyModel(run.get('practice')!);
+    saved.models[previous] = bot;
+    delete saved.models[model];
+    run.set('practice', JSON.stringify(saved));
+    assert.ok(studyHint(env, '訂正', now));
+    const earlier = now - 86_400_000;
+    saved.models[model] = { active: {}, day: day(earlier), records: [{ ...bot.records[0], at: earlier }] };
+    run.set('practice', JSON.stringify(saved));
+    assert.ok(studyHint(env, '訂正', now));
+    await practice(env, run, tomorrow, async () => fresh);
+    const merged = onlyModel(run.get('practice')!);
+    assert.equal(merged.model, model);
+    assert.deepEqual(merged.records.map((r: { at: number }) => r.at), [earlier, now, tomorrow]);
+  });
+});
 
 test('legacy practice migrates on a model switch without resetting the daily slot, history or tactics', async t => {
   const { env, tomorrow, fresh } = await promoted(t);

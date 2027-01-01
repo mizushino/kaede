@@ -34,10 +34,6 @@ export function practiceEnabled(env: NodeJS.ProcessEnv) {
   return usesAiReflection(env) && curiosityEnabled(env) && (env.GROWTH_TRAINING_ENABLED || '1') === '1';
 }
 
-function identity(env: NodeJS.ProcessEnv) {
-  return digest(JSON.stringify(['conversation-v2', growthAiOrigin(env), env.GROWTH_CHAT_URL, env.GROWTH_MODEL, env.AGENT_MODEL, env.COPILOT_MODEL]));
-}
-
 function state(value?: string): State {
   if (!value) return { day: '', models: {} };
   const previous: State | (ModelState & { model: string }) = JSON.parse(value);
@@ -46,6 +42,30 @@ function state(value?: string): State {
   // even if the first run after upgrading uses a different provider.
   const { model, ...history } = previous;
   return { day: history.day, models: { [model]: history } };
+}
+
+function practiceState(env: NodeJS.ProcessEnv, value?: string) {
+  const saved = state(value);
+  const origin = growthAiOrigin(env);
+  const key = (cliModel?: string) => digest(JSON.stringify([
+    'conversation-v2', origin, env.GROWTH_CHAT_URL, env.GROWTH_MODEL, env.AGENT_MODEL, cliModel,
+  ]));
+  // Older bot launches filled in COPILOT_MODEL, while the CLI left it
+  // unset. Merge only these equivalent keys, retaining the latest tactics.
+  if (!env.AGENT_MODEL || (env.AGENT_PROVIDER?.trim().toLowerCase() || 'copilot') !== 'copilot' ||
+      (env.COPILOT_MODEL && env.COPILOT_MODEL !== env.AGENT_MODEL)) {
+    return { saved, model: key(env.COPILOT_MODEL) };
+  }
+  const model = key(), previous = key(env.AGENT_MODEL);
+  const bot = saved.models[previous], cli = saved.models[model];
+  if (bot) {
+    saved.models[model] = cli ? {
+      ...(cli.day > bot.day ? cli : bot),
+      records: [...cli.records, ...bot.records].sort((a, b) => a.at - b.at),
+    } : bot;
+    delete saved.models[previous];
+  }
+  return { saved, model };
 }
 
 // One stable control and two fresh transfer questions per subject. The
@@ -72,8 +92,8 @@ const result = z.record(z.string(), z.string().max(120));
 const total = (scores: number[]) => scores.reduce((a,b) => a+b, 0);
 
 export function practiceReport(env: NodeJS.ProcessEnv, run: Control) {
-  const saved = state(run.get('practice'));
-  const p = saved.models[identity(env)];
+  const { saved, model } = practiceState(env, run.get('practice'));
+  const p = saved.models[model];
   const other = saved.day === run.day() && saved.day !== p?.day
     ? '本日の自主練習は別のモデル設定で完了しました。' : '';
   const last = p?.records.at(-1);
@@ -140,9 +160,9 @@ function savePractice(run: Control, p: State, snapshot: string | undefined) {
 async function train(env: NodeJS.ProcessEnv, run: Control, now: number, solve: typeof askModel) {
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone }).format(now);
   let snapshot = run.get('practice');
-  const saved = state(snapshot);
+  const { saved, model } = practiceState(env, snapshot);
   if (saved.day >= day) return '';
-  const p = saved.models[identity(env)] ??= { day: '', active: {}, records: [] };
+  const p = saved.models[model] ??= { day: '', active: {}, records: [] };
   run.charge({ experiments: 1 });
   const previous = p.records.at(-1);
   const advanced = !!previous && total(previous.before) >= (previous.advanced ? 12 : 17);
@@ -201,7 +221,8 @@ export function studyHint(env: NodeJS.ProcessEnv, question: string, now = Date.n
     const db = new DatabaseSync(databasePath(env), { readOnly: true, timeout: 50 });
     try {
       const row = db.prepare("SELECT value FROM state WHERE key='practice'").get();
-      const p = state(row?.value as string | undefined).models[identity(env)];
+      const { saved, model } = practiceState(env, row?.value as string | undefined);
+      const p = saved.models[model];
       for (const key of matches) {
         const m = p?.active[key];
         if (m && (m.index === 2 || m.index === 3) && m.verified <= now && now - m.verified < week) {
