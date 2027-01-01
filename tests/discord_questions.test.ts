@@ -109,6 +109,25 @@ test('spoken input answers only the current question for that participant, never
   assert.deepEqual(clarification.mock.calls.map(c => c.arguments), [['地域は？', '東京']]);
 });
 
+test('resolving a chat approval withdraws its own pending voice notice', async t => {
+  const { client, prompt, react } = fixture(t, VoiceChannel.prototype);
+  const signal = new AbortController().signal;
+  const playback = Promise.withResolvers<boolean>();
+  const cancel = t.mock.fn(() => playback.resolve(false));
+  const speak = t.mock.fn(() => ({ status: 'queued' as const, finished: playback.promise, cancel }));
+  const waiting = prompt();
+  const approval = askDiscordQuestion(client, {
+    channelId: '100', requesterId: '101', voice: { signal, sourceId: '12', speak, failed() {} },
+  }, { question: 'private operation' }, { mode: 'confirm' });
+  await waiting;
+  assert.equal(speak.mock.callCount(), 1);
+  assert.equal(cancel.mock.callCount(), 0);
+  react('999', '✅');
+  assert.equal((await approval).answer, '✅');
+  assert.equal(cancel.mock.callCount(), 1);
+  assert.equal(signal.aborted, false);
+});
+
 test('only the spoken question carries Irodori tags, leaving choices and history in plain text', async t => {
   const { client } = fixture(t, VoiceChannel.prototype);
   const signal = new AbortController().signal;

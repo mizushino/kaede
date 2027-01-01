@@ -2,17 +2,32 @@ import type { ReasoningEffort } from '../providers/provider.js';
 
 export type FunctionResult = (fingerprint: string, failed: boolean) => void;
 
+/** Acceptance is synchronous. Only a queued item can complete or be cancelled. */
+export type VoicePlayback =
+  | { status: 'queued'; finished: Promise<boolean>; cancel?(): void }
+  | { status: 'empty' }
+  | { status: 'unavailable' }
+  | { status: 'duplicate' };
+
 /** Local callbacks, never included in the model prompt or MCP arguments. */
 export interface VoiceTurn {
   signal: AbortSignal;
   /** Only Irodori v5 understands inline performance tags. */
   irodori?: boolean;
   /** A new reply interrupts. Continuations and questions wait for previous speech. */
-  speak(text: string, kind?: 'reply' | 'continuation' | 'prompt', onStart?: () => void): Promise<boolean> | void;
+  speak(text: string, kind?: 'reply' | 'continuation' | 'prompt', onStart?: () => void): VoicePlayback | Promise<boolean> | void;
   stopSpeaking?(): boolean;
   silent?(): void;
   clarification?(question: string, answer: string): void;
   failed(): void;
+}
+
+/** Older adapters return only completion, or handle speech synchronously. */
+export function queueSpeech(voice: VoiceTurn, ...args: Parameters<VoiceTurn['speak']>): VoicePlayback {
+  const result = voice.speak(...args);
+  if (result && 'status' in result) return result;
+  if (!result) args[2]?.();
+  return { status: 'queued', finished: result ?? Promise.resolve(true) };
 }
 
 export interface IncomingMessage {

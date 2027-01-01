@@ -18,10 +18,9 @@ export type SendMessageResult = (MessageIdentity & {
 }) | {
   success: true;
   channelId: string;
-  voiceQueued: true;
   messagesSent: 0;
   messageIds: [];
-};
+} & ({ voiceQueued: true } | { voiceQueued: false; duplicate: true });
 
 export interface MessageInfo extends MessageIdentity {
   id: string;

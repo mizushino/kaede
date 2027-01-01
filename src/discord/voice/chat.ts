@@ -5,9 +5,11 @@ import { apiVoice, localVoiceName } from '../../core/config.js';
 import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
 import { logger } from '../../core/logger.js';
 import { consumeVoiceAnswer } from '../questions.js';
-import { afterSpokenOpening, irodoriChunks, irodoriTranscript } from './irodori.js';
 import { GuildOverrides } from '../guild_overrides.js';
-import { createSpeech, streamReply, type Recognition, type Speech } from './speech.js';
+import { PlaybackQueue } from './playback_queue.js';
+import { RecognitionQueue } from './recognition_queue.js';
+import { present, Speaker } from './speaker.js';
+import { createSpeech, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
 
 type VoiceMessage = IncomingMessage & { kind: 'voice'; requesterId: string; voice: VoiceTurn };
@@ -22,19 +24,6 @@ const inputStatus: Record<VoiceInput, string> = {
   padding: 'Discord の無音フレームだけが届いています。',
   quiet: '音声が小さいか短すぎました。もう少し長く話してみてください。',
 };
-type Speaker = { controller: AbortController; status: string };
-type Clip = { userId: string; pcm: Buffer; at: number; recognition?: Recognition };
-type Playback = {
-  userId: string;
-  speaker: Speaker;
-  kind: NonNullable<Parameters<VoiceTurn['speak']>[1]>;
-  chunks: string[];
-  replaceTail?: (rest: string[]) => void;
-  controller: AbortController;
-  onStart?: () => void;
-  resolve(played: boolean): void;
-};
-type VoiceResponse = { last?: { text: string; playback: Playback } };
 interface Room {
   channel: VoiceChannel;
   speakers: Map<string, Speaker>;
@@ -43,23 +32,14 @@ interface Room {
   transport?: VoiceTransport;
   connected: boolean;
   idle: NodeJS.Timeout;
-  queue: Clip[];
-  busy: boolean;
-  playing?: Playback;
-  waiting: Playback[];
+  recognition: RecognitionQueue;
+  playback: PlaybackQueue;
   pending: number;
   reported: Set<string>;
-  asr: { streamed: number; offline: number; waitMs: number; maxMs: number };
   problem?: string;
 }
 
-function present(channel: VoiceChannel, userId: string) {
-  const state = channel.guild.voiceStates.cache.get(userId);
-  return state?.channelId === channel.id && state.member?.user.bot === false;
-}
-
 const volumePercent = z.int().min(1).max(100);
-const interrupted = '返事の読み上げを中断しました。';
 
 function voiceLabel(name: string) {
   return `\`${name.replaceAll('`', '｀').replaceAll('@', '＠')}\``;
@@ -81,18 +61,6 @@ const listening = '**この通話では音声認識が有効です。** 途中�
   + '\n管理者は `/voice leave` でこのサーバーの通話から Bot を退出させられます。'
   + '\n読み上げ中も発話を文字にして AI に送り、通話のチャットと同じ履歴・ツールを使います。必要なときに返事をします。返事は音声のみです。操作の承認はチャットで行います。'
   + '\n停止後も履歴は残ります。GROWTH が有効なら発話と返事を保存して学習に使い、設定により学習用 AI にも送ります。自分の履歴は `/voice history` で確認できます。';
-
-function newSpeaker(): Speaker {
-  return { controller: new AbortController(), status: 'まだ音声が届いていません。' };
-}
-
-// Record only the first occurrence of each fixed diagnostic per call.
-function report(room: Room, speaker: Speaker, status: string) {
-  speaker.status = status;
-  if (room.reported.has(status)) return;
-  room.reported.add(status);
-  logger.log('[Voice] ' + status);
-}
 
 export class VoiceChat {
   private readonly rooms = new Map<string, Room>();
@@ -142,7 +110,7 @@ export class VoiceChat {
   private addPresent(room: Room) {
     for (const id of room.channel.guild.voiceStates.cache.keys()) {
       if (!room.optedOut.has(id) && !room.speakers.has(id) && present(room.channel, id)) {
-        room.speakers.set(id, newSpeaker());
+        room.speakers.set(id, new Speaker(id, room.channel, room.reported));
       }
     }
     room.transport!.resumeListening();
@@ -247,7 +215,8 @@ export class VoiceChat {
     const guildId = channel.guild.id;
     const settingsError = '音声認識の停止設定を確認・更新できません。管理者は voice-opt-outs.json と保存先の権限を確認してください。';
     const existing = this.rooms.get(guildId);
-    const speaker = newSpeaker();
+    const reported = existing?.reported ?? new Set<string>();
+    const speaker = new Speaker(userId, channel, reported);
     if (existing) {
       if (existing.channel.id !== channel.id) return 'このサーバーの別の通話に参加中です。';
       if (!existing.connected) return '接続中です。少し待ってからもう一度お試しください。';
@@ -256,7 +225,7 @@ export class VoiceChat {
       if (added) existing.speakers.set(userId, speaker);
       existing.transport!.resumeListening();
       existing.idle.refresh();
-      if (added) void this.prepareSession(channel, userId, speaker.controller.signal);
+      if (added) void this.prepareSession(channel, userId, speaker.signal);
       return joined;
     }
     if (!channel.joinable || !channel.speakable) return 'チャンネルの空きと、Bot の閲覧・接続・発言権限を確認してください。';
@@ -267,16 +236,21 @@ export class VoiceChat {
     // Reserve before the first await. A concurrent join must never move the bot.
     const room: Room = {
       channel, speakers: new Map([[userId, speaker]]), optedOut: new Set(optedOut), announcing: false,
-      connected: false, queue: [], busy: false, reported: new Set(),
-      asr: { streamed: 0, offline: 0, waitMs: 0, maxMs: 0 },
-      waiting: [], pending: 0,
+      connected: false, pending: 0, reported,
+      recognition: new RecognitionQueue(this.speech, (speaker, at, heard) => this.submit(room, speaker, at, heard)),
+      playback: new PlaybackQueue({
+        synthesis: () => this.speech.forVoice?.(this.currentVoice(guildId)) ?? this.speech,
+        play: (...args) => room.transport!.play(...args),
+        checkChannel: () => { if (!channel.speakable) this.end(room); },
+        played: () => { room.problem = undefined; },
+      }),
       idle: setTimeout(() => {
-        if (room.busy || room.pending || room.playing) room.idle.refresh();
+        if (room.recognition.busy || room.pending || room.playback.busy) room.idle.refresh();
         else this.end(room);
       }, 10 * 60_000).unref(),
     };
     this.rooms.set(guildId, room);
-    const { signal } = speaker.controller;
+    const { signal } = speaker;
     let prepared = false;
     try {
       await this.speech.ready(signal);
@@ -285,19 +259,19 @@ export class VoiceChat {
       if (!present(channel, userId)) throw new Error('Caller left');
       room.transport = this.connect(channel, {
         volume: () => this.currentVolume(guildId),
-        allowed: id => room.connected && room.speakers.has(id) && present(channel, id),
+        allowed: id => room.connected && !!room.speakers.get(id)?.active,
         participants: () => room.speakers.keys(),
-        input: (id, state) => {
-          const current = room.speakers.get(id);
-          if (current) report(room, current, inputStatus[state]);
-        },
+        input: (id, state) => room.speakers.get(id)?.report(inputStatus[state]),
         startRecognition: id => {
           const current = room.speakers.get(id);
-          if (room.connected && current && present(channel, id)) {
-            return this.speech.startRecognition?.(current.controller.signal);
-          }
+          if (room.connected && current?.active) return this.speech.startRecognition?.(current.signal);
         },
-        utterance: (id, pcm, recognition) => this.enqueue(room, id, pcm, recognition),
+        utterance: (id, pcm, recognition) => {
+          const current = room.speakers.get(id);
+          if (!room.connected || !current?.active) return recognition?.cancel();
+          room.idle.refresh();
+          room.recognition.enqueue(current, pcm, recognition);
+        },
         disconnected: () => this.end(room),
         error: () => this.problem(room, '音声の接続または変換'),
       });
@@ -341,13 +315,9 @@ export class VoiceChat {
     const speaker = room.speakers.get(userId);
     if (!speaker) return;
     room.speakers.delete(userId);
-    speaker.controller.abort();
-    room.queue = room.queue.filter(clip => {
-      if (clip.userId !== userId) return true;
-      clip.recognition?.cancel();
-      return false;
-    });
-    this.cancelSpeech(room, item => item.speaker === speaker);
+    speaker.leave();
+    room.recognition.remove(speaker);
+    room.playback.stop(speaker);
     room.transport?.stopUser(userId);
     if (!room.speakers.size && !room.announcing) this.end(room);
   }
@@ -361,17 +331,11 @@ export class VoiceChat {
     if (this.rooms.get(room.channel.guild.id) !== room) return;
     this.rooms.delete(room.channel.guild.id);
     if (room.connected) logger.log('[Voice] 通話を終了しました。');
-    const { streamed, offline, waitMs, maxMs } = room.asr;
-    if (streamed + offline) {
-      logger.log(`[Voice] ASR ストリーミング ${streamed} 件、一括 ${offline} 件。` +
-        `発話確定後の待ち時間は平均 ${Math.round(waitMs / (streamed + offline))} ms、最大 ${Math.round(maxMs)} ms。`);
-    }
     clearTimeout(room.idle);
     room.connected = false;
-    for (const clip of room.queue) clip.recognition?.cancel();
-    room.queue.length = 0;
-    for (const speaker of room.speakers.values()) speaker.controller.abort();
-    this.cancelSpeech(room);
+    room.recognition.close();
+    for (const speaker of room.speakers.values()) speaker.leave();
+    room.playback.stop();
     room.speakers.clear();
     room.transport?.destroy();
     if (!this.rooms.size) this.speech.close();
@@ -390,197 +354,33 @@ export class VoiceChat {
     logger.warn('[Voice] ' + room.problem);
   }
 
-  private enqueue(room: Room, userId: string, pcm: Buffer, recognition?: Recognition) {
-    if (!room.connected || !room.speakers.has(userId) || !present(room.channel, userId)) {
-      recognition?.cancel();
+  private submit(room: Room, speaker: Speaker, at: number, heard: string) {
+    const { userId, signal } = speaker;
+    // Keep ASR available while the agent waits for a spoken clarification.
+    if (consumeVoiceAnswer(room.channel.id, userId, signal, at, heard)) {
+      speaker.report('回答を受け付けました。');
       return;
     }
-    room.idle.refresh();
-    if (room.queue.length >= 3) room.queue.shift()?.recognition?.cancel();
-    room.queue.push({ userId, pcm, at: performance.now(), recognition });
-    if (!room.busy) void this.drain(room);
-  }
-
-  private cancelSpeech(room: Room, matches: (item: Playback) => boolean = () => true) {
-    let stopped = false;
-    const cancel = (item: Playback) => {
-      if (!matches(item) || item.controller.signal.aborted) return false;
-      item.controller.abort();
-      item.resolve(false);
-      if (!item.speaker.controller.signal.aborted) report(room, item.speaker, interrupted);
-      stopped = true;
-      return true;
-    };
-    // Keep ownership of the player until its asynchronous cleanup finishes.
-    if (room.playing) cancel(room.playing);
-    room.waiting = room.waiting.filter(item => !cancel(item));
-    return stopped;
-  }
-
-  private speak(room: Room, userId: string, speaker: Speaker, response: VoiceResponse, text: string,
-    kind?: Playback['kind'], onStart?: () => void) {
-    if (speaker.controller.signal.aborted || !present(room.channel, userId)) return Promise.resolve(false);
-    const chunks = irodoriChunks(text);
-    if (!chunks.length) {
-      report(room, speaker, '読み上げられる内容がありません。');
-      return Promise.resolve(false);
-    }
-    const last = response.last;
-    if (!kind && last && !last.playback.controller.signal.aborted) {
-      if (irodoriTranscript(last.text) === irodoriTranscript(text)) return Promise.resolve(false);
-      const playing = last.playback;
-      if (playing === room.playing && playing.replaceTail) {
-        const rest = afterSpokenOpening(text, playing.chunks[0]);
-        if (rest) {
-          const { promise, resolve } = Promise.withResolvers<boolean>();
-          playing.replaceTail(rest);
-          last.text = text;
-          // Transfer completion to the revised send. Only it should enter history.
-          playing.resolve(false);
-          playing.resolve = resolve;
-          this.cancelSpeech(room, item => item.kind === 'continuation');
-          logger.log('[Voice] 再生中の冒頭を維持し、続きだけを更新しました。');
-          return promise;
-        }
-      }
-    }
-    const { promise, resolve } = Promise.withResolvers<boolean>();
-    const reply = { userId, speaker, kind: kind ?? 'reply', chunks, controller: new AbortController(), onStart, resolve };
-    if (reply.kind === 'reply') {
-      response.last = { text, playback: reply };
-      // Replace the old answer in full, including any continuations. Pending
-      // questions and approval notices still need to be heard after this reply.
-      this.cancelSpeech(room, item => item === room.playing || item.kind !== 'prompt');
-      room.waiting.unshift(reply);
-    } else {
-      room.waiting.push(reply);
-    }
-    if (!room.playing) void this.playReplies(room);
-    return promise;
-  }
-
-  private async playReplies(room: Room) {
-    while (room.waiting.length) {
-      const reply = room.playing = room.waiting.shift()!;
-      const { userId, speaker, chunks, controller } = reply;
-      const signal = AbortSignal.any([speaker.controller.signal, controller.signal]);
-      let stage = '音声合成';
-      let played = false;
-      try {
-        if (signal.aborted || !present(room.channel, userId)) continue;
-        // A change during playback takes effect at the next reply boundary.
-        const tts = this.speech.forVoice?.(this.currentVoice(room.channel.guild.id)) ?? this.speech;
-        report(room, speaker, '返事の音声を合成中です。');
-        const checkChannel = () => {
-          if (!room.channel.speakable) this.end(room);
-          signal.throwIfAborted();
-          if (!present(room.channel, userId)) throw new Error('Caller left');
-        };
-        async function* audio() {
-          try {
-            for await (const pcm of streamReply(tts, chunks, signal, reply)) {
-              checkChannel();
-              yield pcm;
-            }
-          } catch (error) {
-            stage = '音声合成';
-            throw error;
-          }
-        }
-        checkChannel();
-        stage = '再生';
-        await room.transport!.play(audio(), signal, () => {
-          if (signal.aborted) return;
-          report(room, speaker, '返事を再生中です。');
-          reply.onStart?.();
-        });
-        if (signal.aborted || !present(room.channel, userId)) continue;
-        room.problem = undefined;
-        report(room, speaker, '返事を再生しました。');
-        played = true;
-      } catch {
-        if (!signal.aborted) report(room, speaker, stage + 'に失敗しました。');
-      } finally {
-        room.playing = undefined;
-        reply.resolve(played);
-        // A playback error can leave an in-flight request for the next phrase.
-        if (!played) controller.abort();
-      }
-    }
-  }
-
-  private submit(room: Room, userId: string, speaker: Speaker, heard: string) {
-    const { signal } = speaker.controller;
     const member = room.channel.guild.voiceStates.cache.get(userId)?.member;
     if (signal.aborted || !member || member.user.bot) return;
     const failed = () => {
-      if (!signal.aborted) report(room, speaker, 'AI の応答に失敗しました。');
+      if (!signal.aborted) speaker.report('AI の応答に失敗しました。');
     };
-    report(room, speaker, 'AI の返事を待っています。');
+    speaker.report('AI の返事を待っています。');
     room.pending++;
     // Growth expects a decimal source key. It is never a Discord reply target.
     const id = BigInt('0x' + randomBytes(16).toString('hex')).toString();
-    const response: VoiceResponse = {};
     void this.conversation({
       id, kind: 'voice', channelId: room.channel.id, requesterId: userId,
       author: member.user.username, content: heard,
       voice: {
         irodori: true,
-        signal, speak: (text, kind, onStart) => this.speak(room, userId, speaker, response, text, kind, onStart), failed,
-        stopSpeaking: () => {
-          if (signal.aborted || !present(room.channel, userId)) return false;
-          const stopped = this.cancelSpeech(room);
-          report(room, speaker, stopped ? interrupted : '現在、読み上げ中の返事はありません。');
-          return stopped;
-        },
+        signal, speak: room.playback.forTurn(speaker), failed,
+        stopSpeaking: () => room.playback.stopSpeaking(speaker),
         silent: () => {
-          if (!signal.aborted) report(room, speaker, '今回は返事を見送りました。聞き取りを続けています。');
+          if (!signal.aborted) speaker.report('今回は返事を見送りました。聞き取りを続けています。');
         },
       },
     }, room.channel.guild.id).catch(failed).finally(() => { room.pending--; });
-  }
-
-  private async drain(room: Room) {
-    room.busy = true;
-    try {
-      while (room.queue.length) {
-        const { userId, pcm, at, recognition } = room.queue.shift()!;
-        const speaker = room.speakers.get(userId);
-        if (!speaker || performance.now() - at > 30_000 || !present(room.channel, userId)) {
-          recognition?.cancel();
-          continue;
-        }
-        const { signal } = speaker.controller;
-        const active = () => !signal.aborted && present(room.channel, userId);
-        if (!active()) continue;
-        try {
-          report(room, speaker, '音声を認識中です。');
-          const streamed = await recognition?.finish();
-          if (!active()) continue;
-          const heard = (streamed ?? await this.speech.transcribe(pcm, signal)).trim();
-          if (!active()) continue;
-          // Include queueing after segmentation. Keep only call-wide totals.
-          const waitMs = performance.now() - at;
-          if (streamed === undefined) room.asr.offline++;
-          else room.asr.streamed++;
-          room.asr.waitMs += waitMs;
-          room.asr.maxMs = Math.max(room.asr.maxMs, waitMs);
-          if (!heard) {
-            report(room, speaker, '音声は届きましたが、言葉を聞き取れませんでした。');
-            continue;
-          }
-          // Keep ASR available while the agent waits for a spoken clarification.
-          if (consumeVoiceAnswer(room.channel.id, userId, signal, at, heard)) {
-            report(room, speaker, '回答を受け付けました。');
-            continue;
-          }
-          this.submit(room, userId, speaker, heard);
-        } catch {
-          if (!signal.aborted) report(room, speaker, '音声認識に失敗しました。');
-        }
-      }
-    } finally {
-      room.busy = false;
-    }
   }
 }

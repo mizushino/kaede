@@ -4,6 +4,7 @@ import { AttachmentBuilder, type Client, type User } from 'discord.js';
 import { isChatChannel } from './channel.js';
 import { irodoriTranscript } from './voice/irodori.js';
 import { logger } from '../core/logger.js';
+import { queueSpeech } from '../core/messages.js';
 import type { SendMessageResult } from '../core/messenger.js';
 import { beginDelivery, type ActiveRequest, type Reply } from '../core/queue_state.js';
 import { attachmentBytes } from '../security/attachments.js';
@@ -43,14 +44,19 @@ export async function sendDiscordMessage(client: Client, reply: Reply, request?:
       if (imagePath || !content?.trim()) throw new Error('Voice replies require spoken content only. Omit imagePath.');
       if (reply.interrupt !== undefined && typeof reply.interrupt !== 'boolean') throw new Error('interrupt must be a boolean');
       const playback = reply.interrupt === undefined
-        ? voice.speak(content)
-        : voice.speak(content, reply.interrupt ? 'reply' : 'continuation');
-      request.voiceQueued = true;
+        ? queueSpeech(voice, content)
+        : queueSpeech(voice, content, reply.interrupt ? 'reply' : 'continuation');
+      if (playback.status === 'empty') throw new Error('Voice reply contains no speakable text.');
+      if (playback.status === 'unavailable') throw new Error('No active voice participant');
       request.sendFailed = false;
+      if (playback.status === 'duplicate') {
+        return { success: true, channelId, voiceQueued: false, duplicate: true, messagesSent: 0, messageIds: [] };
+      }
+      request.voiceQueued = true;
       // Let the next turn start while speech plays. History uses a local key
       // only after playback, independent of the provider attempt's lifetime.
-      void Promise.resolve(playback).then(played => {
-        if (played !== false && !voice.signal.aborted && requesterId) {
+      void playback.finished.then(played => {
+        if (played && !voice.signal.aborted && requesterId) {
           observers.get(client)?.(channelId, requesterId, voice.sourceId, 'voice:' + randomUUID(),
             voice.irodori ? irodoriTranscript(content) : content);
         }

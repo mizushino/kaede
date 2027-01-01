@@ -11,6 +11,8 @@ import {
 } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
 import { logger } from '../src/core/logger.js';
+import { queueSpeech, type VoiceTurn } from '../src/core/messages.js';
+import { hasDiscordOutcome, type ActiveRequest } from '../src/core/queue_state.js';
 import { observeReplies, sendDiscordMessage } from '../src/discord/delivery.js';
 import { complete, definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
@@ -23,6 +25,12 @@ import { askDiscordQuestion } from '../src/discord/questions.js';
 type Warmup = NonNullable<ConstructorParameters<typeof VoiceChat>[4]>;
 
 const joined = '🎙️ **通話に参加しました**';
+
+function playback(voice: VoiceTurn, ...args: Parameters<VoiceTurn['speak']>) {
+  const receipt = queueSpeech(voice, ...args);
+  assert.equal(receipt.status, 'queued');
+  return receipt.finished;
+}
 
 function fixture(t: TestContext, warmup?: Warmup) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-chat-'));
@@ -466,7 +474,7 @@ test('local Irodori sends tagged speech without remote notices or changes to sto
   await setImmediate();
   assert.doesNotMatch(f.send.mock.calls[0].arguments[0].content, /外部の音声合成 API/);
   const line = '[shy] <soft>おかえり。</soft>';
-  f.conversation.mock.mockImplementationOnce(async ({ voice }) => { await voice.speak(line); });
+  f.conversation.mock.mockImplementationOnce(async ({ voice }) => { await playback(voice, line); });
   f.talk('ただいま');
   await setImmediate();
   assert.equal(f.conversation.mock.calls[0].arguments[0].voice.irodori, true);
@@ -695,7 +703,7 @@ function useRemoteSpeech(t: TestContext, f: ReturnType<typeof fixture>, root?: s
   const remote = createSpeech({ VOICE_API_BASE_URL: 'https://voice.invalid/v1', VOICE_API_VOICE: 'voice3' }, root);
   Object.assign(f.speech, remote, { transcribe: f.speech.transcribe });
   f.restart();
-  f.conversation.mock.mockImplementation(async message => { await message.voice.speak(message.content); });
+  f.conversation.mock.mockImplementation(async message => { await playback(message.voice, message.content); });
   return bodies;
 }
 
@@ -706,7 +714,7 @@ test('Irodori sends each tagged sentence separately and plays the whole reply on
   const first = '[shy] 今日は<emphasis>本当に</emphasis>ありがとう。';
   const second = '[pause] <whisper>ここだけの話だけど、すごく嬉しかったんだ。</whisper>';
   const line = first + second;
-  f.conversation.mock.mockImplementationOnce(async message => { await message.voice.speak(line); });
+  f.conversation.mock.mockImplementationOnce(async message => { await playback(message.voice, line); });
   f.talk('どうだった？');
   await setImmediate();
   await f.setVoice('voice2');
@@ -849,7 +857,7 @@ test('short utterances reach the AI, which may stay silent and then answer the n
   assert.deepEqual(f.played, []);
   assert.equal(synthesis.mock.callCount(), 0);
   assert.match(await f.command('status'), /返事を見送りました/);
-  f.conversation.mock.mockImplementationOnce(async message => { await message.voice.speak('晴れだよ。'); });
+  f.conversation.mock.mockImplementationOnce(async message => { await playback(message.voice, '晴れだよ。'); });
   f.talk('天気は？');
   await setImmediate();
   assert.deepEqual(f.conversation.mock.calls.map(call => call.arguments[0].content), ['うん', '天気は？']);
@@ -1048,7 +1056,7 @@ test('voice skips empty input, recovers after inference failure and bounds pendi
   assert.match(await f.command('status'), /AI の応答に失敗/);
   // Queue the replies so a later ASR result doesn't interrupt the one playing.
   f.conversation.mock.mockImplementation(async ({ voice, content }) => {
-    await voice.speak('返事' + content + '。', 'continuation');
+    await playback(voice, '返事' + content + '。', 'continuation');
   });
   for (const word of ['一', '二', '三', '四', '五']) f.talk(word);
   await setImmediate();
@@ -1103,7 +1111,8 @@ test('voice reports playback success only after every sentence plays, with no ch
   await f.command('join');
   const outcomes: (boolean | void)[] = [];
   f.conversation.mock.mockImplementation(async message => {
-    outcomes.push(await message.voice.speak(message.content));
+    const receipt = queueSpeech(message.voice, message.content);
+    outcomes.push(receipt.status === 'queued' && await receipt.finished);
   });
   f.talk('https://example.org');
   await setImmediate();
@@ -1202,6 +1211,45 @@ async function playbackFixture(t: TestContext) {
   return { f, message, voice: message.voice };
 }
 
+test('voice delivery distinguishes rejected text, immediate acceptance and duplicates before playback ends', async t => {
+  const { f, message, voice } = await playbackFixture(t);
+  const client = f.client as unknown as Client;
+  const { channelId, requesterId } = message;
+  const request: ActiveRequest = {
+    kind: 'voice', channelId, requesterId, voice: { ...voice, sourceId: message.id },
+    model: 'test', queue: [], meter: { sent: 0, sentMessages() {} },
+  };
+  const history: string[] = [];
+  observeReplies(client, (_channel, _user, _source, _id, text) => history.push(text));
+  const send = (content: string) => sendDiscordMessage(client, { channelId, content }, request);
+  await assert.rejects(send('https://example.org'), /no speakable text/);
+  assert.equal(request.voiceQueued, undefined);
+  assert.equal(request.sendFailed, true);
+  assert.equal(hasDiscordOutcome(request), false);
+  assert.equal(f.transport.play.mock.callCount(), 0);
+  assert.match(await f.command('status'), /読み上げられる内容がありません/);
+
+  const release = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(() => release.promise);
+  assert.deepEqual(await send('返事です。'), {
+    success: true, channelId, voiceQueued: true, messagesSent: 0, messageIds: [],
+  });
+  assert.equal(request.sendFailed, false);
+  assert.equal(hasDiscordOutcome(request), true);
+  await assert.rejects(send('https://example.org'), /no speakable text/);
+  assert.equal(request.sendFailed, true);
+  assert.deepEqual(await send('[happy] 返事です。'), {
+    success: true, channelId, voiceQueued: false, duplicate: true, messagesSent: 0, messageIds: [],
+  });
+  assert.equal(request.sendFailed, false);
+  assert.equal(request.voiceQueued, true);
+  assert.equal(f.transport.play.mock.callCount(), 1);
+  assert.deepEqual(history, []);
+  release.resolve();
+  await setImmediate();
+  assert.deepEqual(history, ['返事です。']);
+});
+
 test('voice plays the first PCM while synthesis is open and reports a late error without replaying', async t => {
   const { f, voice } = await playbackFixture(t);
   const finish = Promise.withResolvers<void>();
@@ -1213,7 +1261,7 @@ test('voice plays the first PCM while synthesis is open and reports a late error
     await finish.promise;
     throw new Error('private TTS diagnostic');
   });
-  const result = voice.speak(fullForecast, 'reply', start);
+  const result = playback(voice, fullForecast, 'reply', start);
   await setImmediate();
   assert.equal(start.mock.callCount(), 1);
   assert.deepEqual(f.played, [frame.toString()]);
@@ -1224,7 +1272,7 @@ test('voice plays the first PCM while synthesis is open and reports a late error
   assert.match(status, /音声合成に失敗/);
   assert.doesNotMatch(status, /private/);
   assert.equal(stream.mock.callCount(), 1);
-  assert.equal(await voice.speak('新しい返事。'), true);
+  assert.equal(await playback(voice, '新しい返事。'), true);
   assert.deepEqual(f.played, [frame.toString(), '新しい返事。']);
 });
 
@@ -1276,15 +1324,15 @@ test('repeated voice deliveries are scoped to one utterance and allow explicit i
   const { f, voice } = await playbackFixture(t);
   const text = '聞こえています。';
   f.transport.play.mock.mockImplementationOnce(async () => { throw new Error('playback failed'); });
-  assert.equal(await voice.speak(text), false);
-  assert.equal(await voice.speak(text), true);
-  assert.equal(await voice.speak('[happy] ' + text), false);
-  assert.equal(await voice.speak(text, 'reply'), true);
-  assert.equal(await voice.speak(text, 'continuation'), true);
+  assert.equal(await playback(voice, text), false);
+  assert.equal(await playback(voice, text), true);
+  assert.deepEqual(voice.speak('[happy] ' + text), { status: 'duplicate' });
+  assert.equal(await playback(voice, text, 'reply'), true);
+  assert.equal(await playback(voice, text, 'continuation'), true);
   f.talk('もう一度');
   await setImmediate();
   const next = f.conversation.mock.calls[1].arguments[0].voice;
-  assert.equal(await next.speak(text), true);
+  assert.equal(await playback(next, text), true);
   assert.deepEqual(f.played, Array(4).fill(text));
 });
 
@@ -1298,11 +1346,11 @@ test('changing the opening or interrupting explicitly still stops a revised voic
       signal.throwIfAborted();
     }
   });
-  const first = voice.speak('聞こえています。');
+  const first = playback(voice, '聞こえています。');
   await setImmediate();
-  const second = voice.speak('聞こえています。続けてください。');
+  const second = playback(voice, '聞こえています。続けてください。');
   assert.equal(await first, false);
-  const final = voice.speak('聞こえていますか？');
+  const final = playback(voice, '聞こえていますか？');
   assert.equal(f.transport.play.mock.calls[0].arguments[1].aborted, true);
   release.resolve();
   assert.deepEqual(await Promise.all([second, final]), [false, true]);
@@ -1318,11 +1366,11 @@ test('only one phrase is prefetched and interrupt cancels pending synthesis as w
     signal.throwIfAborted();
     emit(Buffer.from('古い続き。'));
   }, 1);
-  const first = voice.speak(fullForecast.repeat(3));
+  const first = playback(voice, fullForecast.repeat(3));
   await setImmediate();
   assert.deepEqual(f.played, [forecast[0]]);
   assert.equal(stream.mock.callCount(), 2);
-  const replacement = voice.speak('変更。');
+  const replacement = playback(voice, '変更。');
   assert.equal(stream.mock.calls[1].arguments[1].aborted, true);
   tail.resolve();
   assert.deepEqual(await Promise.all([first, replacement]), [false, true]);
@@ -1341,7 +1389,7 @@ test('a failed player cancels synthesis ahead of playback and never reads furthe
       throw new Error('disconnected');
     }
   });
-  const result = voice.speak(fullForecast.repeat(3));
+  const result = playback(voice, fullForecast.repeat(3));
   await setImmediate();
   assert.equal(stream.mock.callCount(), 2);
   assert.deepEqual(f.played, [forecast[0]]);
@@ -1361,10 +1409,10 @@ test('voice continuations wait for all sentences and play in order', async t => 
       await playing.promise;
     }
   });
-  const first = voice.speak(fullForecast);
+  const first = playback(voice, fullForecast);
   await setImmediate();
-  const second = voice.speak('続き。', 'continuation');
-  const third = voice.speak('最後。', 'continuation');
+  const second = playback(voice, '続き。', 'continuation');
+  const third = playback(voice, '最後。', 'continuation');
   await setImmediate();
   assert.deepEqual(f.played, [forecast[0]]);
   assert.equal(f.transport.play.mock.calls[0].arguments[1].aborted, false);
@@ -1378,12 +1426,12 @@ test('a replacement drops queued continuations but keeps a waiting question', as
   const { f, voice } = await playbackFixture(t);
   const playing = Promise.withResolvers<void>();
   f.transport.play.mock.mockImplementationOnce(() => playing.promise);
-  const first = voice.speak('古い返答。');
+  const first = playback(voice, '古い返答。');
   await setImmediate();
-  const continuation = voice.speak('古い続き。', 'continuation');
+  const continuation = playback(voice, '古い続き。', 'continuation');
   const started = t.mock.fn();
-  const prompt = voice.speak('確認です。', 'prompt', started);
-  const replacement = voice.speak('訂正します。');
+  const prompt = playback(voice, '確認です。', 'prompt', started);
+  const replacement = playback(voice, '訂正します。');
   assert.ok(f.transport.play.mock.calls[0].arguments[1].aborted);
   assert.equal(started.mock.callCount(), 0);
   playing.resolve();
@@ -1392,13 +1440,62 @@ test('a replacement drops queued continuations but keeps a waiting question', as
   assert.equal(started.mock.callCount(), 1);
 });
 
+test('withdrawn and expired questions leave the current reply and waiting continuation intact', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { f, voice, message } = await playbackFixture(t);
+  const release = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(() => release.promise);
+  const first = playback(voice, '先の返事。');
+  const ask = (question: string, signal?: AbortSignal) => askDiscordQuestion(f.client as unknown as Client, {
+    channelId: message.channelId, requesterId: message.requesterId, signal,
+    voice: { ...voice, sourceId: message.id },
+  }, { question }, { timeoutMs: 100 });
+  const turn = new AbortController();
+  const cancelled = ask('取り消した質問ですか？', turn.signal);
+  turn.abort();
+  assert.equal((await cancelled).cancelled, true);
+  const expired = ask('時間切れの質問ですか？');
+  const continuation = playback(voice, '続き。', 'continuation');
+  t.mock.timers.tick(100);
+  assert.equal((await expired).timedOut, true);
+  assert.equal(f.transport.play.mock.calls[0].arguments[1].aborted, false);
+  assert.equal(voice.signal.aborted, false);
+  release.resolve();
+  assert.deepEqual(await Promise.all([first, continuation]), [true, true]);
+  assert.deepEqual(f.played, ['続き。']);
+  assert.equal(f.transport.play.mock.callCount(), 2);
+});
+
+test('an expiring spoken question stops its active playback and keeps another speaker’s queued audio', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { f, voice, message } = await playbackFixture(t);
+  f.talk('別の人', '2');
+  await setImmediate();
+  const other = f.conversation.mock.calls[1].arguments[0].voice;
+  f.transport.play.mock.mockImplementationOnce(async (_audio, signal, onStart) => {
+    onStart!();
+    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  const question = askDiscordQuestion(f.client as unknown as Client, {
+    channelId: message.channelId, requesterId: message.requesterId,
+    voice: { ...voice, sourceId: message.id },
+  }, { question: 'どの地域ですか？' }, { timeoutMs: 100 });
+  const next = playback(other, '次の返事。', 'continuation');
+  t.mock.timers.tick(100);
+  assert.equal((await question).timedOut, true);
+  assert.ok(f.transport.play.mock.calls[0].arguments[1].aborted);
+  assert.equal(await next, true);
+  assert.deepEqual(f.played, ['次の返事。']);
+  assert.equal(f.hooks.allowed('1'), true);
+});
+
 test('stopping speech clears the call queue, releases a pending question and keeps listening', async t => {
   const { f, voice, message } = await playbackFixture(t);
   const playing = Promise.withResolvers<void>();
   f.transport.play.mock.mockImplementationOnce(() => playing.promise);
-  const first = voice.speak('先の返事。');
+  const first = playback(voice, '先の返事。');
   await setImmediate();
-  const continuation = voice.speak('続き。', 'continuation');
+  const continuation = playback(voice, '続き。', 'continuation');
   const question = askDiscordQuestion(f.client as unknown as Client, {
     channelId: message.channelId, requesterId: message.requesterId,
     voice: { ...voice, sourceId: message.id },
@@ -1413,7 +1510,7 @@ test('stopping speech clears the call queue, releases a pending question and kee
   assert.match(await f.command('status', '2'), /読み上げ中の返事はありません/);
   assert.ok(f.transport.play.mock.calls[0].arguments[1].aborted);
   assert.equal(voice.signal.aborted, false);
-  const next = voice.speak('新しい返事。');
+  const next = playback(voice, '新しい返事。');
   await setImmediate();
   assert.equal(f.transport.play.mock.callCount(), 1);
   playing.resolve();
@@ -1436,8 +1533,8 @@ test('a departed participant cannot stop another speaker or revive queued speech
   const pending = Promise.withResolvers<Buffer>();
   const synth = t.mock.method(f.speech, 'synthesize');
   synth.mock.mockImplementationOnce(() => pending.promise);
-  const current = other.speak('別の人への返事。');
-  const queued = voice.speak('古い続き。', 'continuation');
+  const current = playback(other, '別の人への返事。');
+  const queued = playback(voice, '古い続き。', 'continuation');
   f.move('1', null);
   f.move('1');
   await setImmediate();
@@ -1457,12 +1554,12 @@ test('interrupt during synthesis cancels stale audio and only the latest replace
   const pending = Promise.withResolvers<Buffer>();
   const synthesis = t.mock.method(f.speech, 'synthesize');
   synthesis.mock.mockImplementationOnce(() => pending.promise);
-  const first = voice.speak('古い。');
+  const first = playback(voice, '古い。');
   const signal = synthesis.mock.calls[0].arguments[1];
-  assert.equal(await voice.speak('https://example.org'), false);
+  assert.deepEqual(voice.speak('https://example.org'), { status: 'empty' });
   assert.equal(signal.aborted, false);
-  const second = voice.speak('入れ替え。');
-  const last = voice.speak('最新。');
+  const second = playback(voice, '入れ替え。');
+  const last = playback(voice, '最新。');
   assert.equal(signal.aborted, true);
   pending.resolve(Buffer.from('もう無効な音声'));
   assert.deepEqual(await Promise.all([first, second, last]), [false, false, true]);

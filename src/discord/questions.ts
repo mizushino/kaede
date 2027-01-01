@@ -2,6 +2,7 @@ import { type Client, type Message, MessageType } from 'discord.js';
 import { isChatChannel } from './channel.js';
 import { irodoriTranscript } from './voice/irodori.js';
 import { isAdmin } from '../security/admin.js';
+import { queueSpeech } from '../core/messages.js';
 import type { ActiveRequest } from '../core/queue_state.js';
 
 const numbers = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
@@ -94,6 +95,7 @@ function askSpokenQuestion(target: Target, voice: NonNullable<Target['voice']>, 
   target.questionAsked = true;
   return new Promise<Answer>(resolve => {
     const resume = controls.pause?.();
+    let cancelPrompt: (() => void) | undefined;
     const cancel = () => finish({ answer: '', answers: [], wasFreeform: true, cancelled: true });
     const timer = setTimeout(() => finish({ answer: '', answers: [], wasFreeform: true, timedOut: true }), timeoutMs(controls));
     const current = {
@@ -110,6 +112,7 @@ function askSpokenQuestion(target: Target, voice: NonNullable<Target['voice']>, 
       spoken.delete(voice.signal);
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
+      cancelPrompt?.();
       resume?.();
       if (!result.cancelled && !result.timedOut) {
         voice.clarification?.(voice.irodori ? irodoriTranscript(question.question) : question.question, result.answer);
@@ -123,9 +126,10 @@ function askSpokenQuestion(target: Target, voice: NonNullable<Target['voice']>, 
     const prompt = [question.question, ...(question.options ?? []).map(o => o.label)].join(' ');
     const started = () => { if (current.since === Infinity) current.since = performance.now(); };
     try {
-      const playback = voice.speak(prompt, 'prompt', started);
-      if (!playback) started();
-      else void playback.then(played => {
+      const playback = queueSpeech(voice, prompt, 'prompt', started);
+      if (playback.status !== 'queued') return cancel();
+      cancelPrompt = playback.cancel;
+      void playback.finished.then(played => {
         if (played) started();
         else cancel();
       }, cancel);
@@ -174,6 +178,7 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       max: 1,
     }) : undefined;
     const resume = controls.pause?.();
+    let cancelNotice: (() => void) | undefined;
     const cancel = () => finish({ answer: '', answers: [], wasFreeform: true, cancelled: true });
     const timer = setTimeout(() => finish({ answer: '', answers: [], wasFreeform: true, timedOut: true }), timeoutMs(controls));
 
@@ -181,6 +186,7 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       if (!pending.delete(message.id)) return;
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
+      cancelNotice?.();
       resume?.();
       collector?.stop();
       if (collector) void message.reactions.removeAll().catch(() => {});
@@ -202,7 +208,10 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
     });
     if (signal?.aborted) { cancel(); return; }
     signal?.addEventListener('abort', cancel, { once: true });
-    if (approval) target.voice?.speak('承認が必要です。通話のチャットを確認してください。', 'prompt');
+    if (approval && target.voice) {
+      const notice = queueSpeech(target.voice, '承認が必要です。通話のチャットを確認してください。', 'prompt');
+      if (notice.status === 'queued') cancelNotice = notice.cancel;
+    }
     collector?.on('collect', reaction => {
       const index = indexOf(reaction.emoji.name);
       const answer = confirm ? reactions[index] : options[index].label;

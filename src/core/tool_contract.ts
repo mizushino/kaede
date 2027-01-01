@@ -15,7 +15,7 @@ export type ToolContract = {
 };
 
 const sendMessageDescription =
-  'For voice, use channelId and content. New replies interrupt by default. voiceQueued means the call accepted the reply with no chat post. For text, send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
+  'For voice, use channelId and content. New replies interrupt by default. voiceQueued means the call accepted the reply with no chat post. If duplicate is true, this reply was already accepted. Do not resend it. For text, send text, an image or both. The input messageId is the reply target. Returns your username, userId and new messageId. Long replies split automatically. For edits use the returned messageId or the relevant ID in messageIds (all parts in order). Never repost after an edit fails.';
 const interruptDescription =
   'Voice only. Set false to play after all earlier speech. Omit or set true to replace current speech and queued continuations.';
 const stopSpeakingDescription =
