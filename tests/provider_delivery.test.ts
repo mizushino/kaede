@@ -76,7 +76,7 @@ test('Claude and Codex apply the policy and session override at the SDK boundary
   const codex = new CodexCodeProvider(context);
   t.after(() => { claude.dispose(); codex.dispose(); });
   const efforts: (string | undefined)[] = [];
-  claude['runTurn'] = async (_prompt, _options, _model, effort) => { efforts.push(effort); };
+  claude['runTurn'] = async (_prompt, _model, effort) => { efforts.push(effort); };
   process.env.AGENT_REASONING_EFFORT = ' HIGH ';
   for (const reasoningEffort of [undefined, 'low', ''] as const) {
     const options = { reasoningEffort };
@@ -98,7 +98,7 @@ test('Claude retries a rejected model only before any tool, delivery or correcti
     const request: ActiveRequest = { channelId: '2', model: 'selected', queue: [], meter: { sent: 0, sentMessages() {} } };
     messenger.activeRequest = request;
     // Keep the real fallback in sendPrompt, replacing only the SDK turn.
-    provider['runTurn'] = async (_prompt, _options, model) => {
+    provider['runTurn'] = async (_prompt, model) => {
       models.push(model);
       if (model) {
         Object.assign(request, fields);

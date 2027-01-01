@@ -55,12 +55,11 @@ export function claudeLaunchOptions(env: NodeJS.ProcessEnv, override?: string, g
 
 const USER_RESPONSE_TIMEOUT = Number(process.env.USER_RESPONSE_TIMEOUT_MS) || 300_000;
 
-interface PendingTurn {
-  resolve: () => void;
-  reject: (err: Error) => void;
-  authError: string | null;
-  resultError: string | null;
-  sawResult: boolean;
+interface ClaudeStream {
+  signature: string;
+  queue: PromptQueue<SDKUserMessage>;
+  query?: Query;
+  turn?: PromiseWithResolvers<void> & { authError?: string };
 }
 
 function buildUserMessage(prompt: string): SDKUserMessage {
@@ -107,12 +106,7 @@ export class ClaudeCodeProvider extends BaseProvider {
     }
   }
 
-  private activeStream?: Query;
-  private streamQueue?: PromptQueue<SDKUserMessage>;
-  private streamReader?: Promise<void>;
-  private streamSignature?: string;
-  private streamDead = false;
-  private currentTurn?: PendingTurn;
+  private activeStream?: ClaudeStream;
   private currentSessionId?: string;
 
   protected getIcon(): string {
@@ -125,9 +119,10 @@ export class ClaudeCodeProvider extends BaseProvider {
 
   override async getContextUsage(): Promise<ContextUsageInfo | null> {
     const stream = this.activeStream;
-    if (!stream || this.streamDead) return null;
+    if (!stream?.query) return null;
     try {
-      const usage = await stream.getContextUsage();
+      const usage = await stream.query.getContextUsage();
+      if (this.activeStream !== stream) return null;
       return {
         totalTokens: usage.totalTokens,
         maxTokens: usage.maxTokens,
@@ -239,7 +234,7 @@ export class ClaudeCodeProvider extends BaseProvider {
 
   sendToTerminal(text: string): void {
     if (text.includes('\u0003') || text.includes('\x03')) {
-      void this.activeStream?.interrupt().catch(err => {
+      void this.activeStream?.query?.interrupt().catch(err => {
         logger.error(`[${this.name}] Failed to interrupt query:`, err);
       });
       return;
@@ -279,7 +274,7 @@ export class ClaudeCodeProvider extends BaseProvider {
 
     try {
       try {
-        await this.runTurn(prompt, options, requestedModel, requestedEffort);
+        await this.runTurn(prompt, requestedModel, requestedEffort);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (!requestedModel || !this.isModelSelectionErrorMessage(message) || (request && replayStatus(request) !== 'safe')) {
@@ -288,7 +283,7 @@ export class ClaudeCodeProvider extends BaseProvider {
 
         logger.log(`[${this.name}] Model ${requestedModel} was rejected by Claude at runtime; retrying with the default model`);
         this.tearDownStream(new Error('claude model rejected; restarting stream'));
-        await this.runTurn(prompt, options, undefined, requestedEffort);
+        await this.runTurn(prompt, undefined, requestedEffort);
       }
     } finally {
       this.context.messenger.clearStatus();
@@ -296,115 +291,69 @@ export class ClaudeCodeProvider extends BaseProvider {
     }
   }
 
-  private async runTurn(
-    prompt: string,
-    options: ProviderOptions | undefined,
-    modelOverride: string | undefined,
-    effort: ReasoningEffort | undefined,
-  ): Promise<void> {
-    const signature = this.computeStreamSignature(modelOverride, effort);
-    if (this.streamSignature && this.streamSignature !== signature) {
-      logger.log(`[${this.name}] Stream signature changed (${this.streamSignature} -> ${signature}); restarting stream`);
-      this.tearDownStream(new Error('claude stream signature changed'));
-    }
-
-    await this.ensureStream(options, modelOverride, effort, signature);
-
-    const stream = this.activeStream;
-    const queue = this.streamQueue;
-    if (!stream || !queue) {
-      throw new Error('claude stream is not available');
-    }
-
-    if (this.currentTurn) {
-      throw new Error('claude provider is already processing a turn');
-    }
-
-    const turnPromise = new Promise<void>((resolve, reject) => {
-      this.currentTurn = {
-        resolve,
-        reject,
-        authError: null,
-        resultError: null,
-        sawResult: false,
-      };
-    });
-
-    logger.log(`[${this.name}] Sending turn prompt (signature ${signature})`);
-    queue.push(buildUserMessage(prompt));
-
-    await turnPromise;
-  }
-
-  private computeStreamSignature(model: string | undefined, effort: string | undefined): string {
-    return `m=${model ?? ''}|e=${effort ?? ''}`;
-  }
-
-  private async ensureStream(
-    options: ProviderOptions | undefined,
-    modelOverride: string | undefined,
-    effort: ReasoningEffort | undefined,
-    signature: string,
-  ): Promise<void> {
-    if (this.activeStream && !this.streamDead && this.streamSignature === signature) {
-      return;
-    }
-
-    if (this.activeStream || this.streamQueue || this.streamReader) {
+  private async runTurn(prompt: string, model: string | undefined, effort: ReasoningEffort | undefined) {
+    const signature = `m=${model ?? ''}|e=${effort ?? ''}`;
+    let stream = this.activeStream;
+    if (!stream?.query || stream.signature !== signature) {
       this.tearDownStream(new Error('claude stream restart requested'));
+      stream = await this.openStream(signature, model, effort);
     }
+    if (stream !== this.activeStream) throw new Error('claude stream is not available');
+    if (stream.turn) throw new Error('claude provider is already processing a turn');
 
-    const queryOptions = await this.buildQueryOptions(options, modelOverride, effort);
-    this.context.messenger.activeRequest?.signal?.throwIfAborted();
-    const queue = new PromptQueue<SDKUserMessage>();
-    const stream = query({ prompt: queue, options: queryOptions });
+    const turn = stream.turn = Promise.withResolvers<void>();
+    logger.log(`[${this.name}] Sending turn prompt (signature ${signature})`);
+    stream.queue.push(buildUserMessage(prompt));
+    await turn.promise;
+  }
 
+  private async openStream(signature: string, model: string | undefined, effort: ReasoningEffort | undefined) {
+    const stream: ClaudeStream = { signature, queue: new PromptQueue<SDKUserMessage>() };
     this.activeStream = stream;
-    this.streamQueue = queue;
-    this.streamSignature = signature;
-    this.streamDead = false;
-
-    this.streamReader = this.runReader(stream).finally(() => {
-      if (this.activeStream === stream) {
-        this.streamDead = true;
-      }
-    });
-  }
-
-  private tearDownStream(err: Error): void {
-    this.failPendingTurn(err);
-    if (this.streamQueue) {
-      this.streamQueue.close();
-      this.streamQueue = undefined;
-    }
-    if (this.activeStream) {
-      try {
-        this.activeStream.close();
-      } catch {
-        /* ignore */
-      }
-      this.activeStream = undefined;
-    }
-    this.streamReader = undefined;
-    this.streamSignature = undefined;
-    this.streamDead = false;
-  }
-
-  private async runReader(stream: Query): Promise<void> {
+    const signal = this.context.messenger.activeRequest?.signal;
     try {
-      for await (const message of stream) {
-        this.handleMessage(message);
-      }
-
-      // Stream ended cleanly. If a turn is still pending, treat as failure.
-      this.failPendingTurn(new Error('claude query stream ended without a result'));
-    } catch (err) {
-      logger.error(`[${this.name}] Stream reader error:`, err);
-      this.failPendingTurn(err instanceof Error ? err : new Error(String(err)));
+      const options = await this.buildQueryOptions(stream, model, effort);
+      signal?.throwIfAborted();
+      if (this.activeStream !== stream) throw new Error('claude stream is not available');
+      this.currentSessionId = options.resume ?? options.sessionId;
+      stream.query = query({ prompt: stream.queue, options });
+      void this.runReader(stream, stream.query);
+      return stream;
+    } catch (error) {
+      if (this.activeStream === stream) this.tearDownStream(new Error('claude stream failed to open'));
+      throw error;
     }
   }
 
-  private handleMessage(message: SDKMessage): void {
+  private tearDownStream(error: Error): void {
+    const stream = this.activeStream;
+    if (!stream) return;
+    // Closing the SDK can still deliver a buffered event, EOF or an error.
+    // Revoke this reader's ownership before closing either end of the stream.
+    this.activeStream = undefined;
+    stream.turn?.reject(error);
+    stream.turn = undefined;
+    stream.queue.close();
+    try { stream.query?.close(); } catch { /* best effort */ }
+  }
+
+  private async runReader(stream: ClaudeStream, source: Query): Promise<void> {
+    try {
+      for await (const message of source) {
+        if (this.activeStream !== stream) return;
+        this.handleMessage(stream, message);
+      }
+      if (this.activeStream === stream) {
+        this.tearDownStream(new Error('claude query stream ended without a result'));
+      }
+    } catch (err) {
+      if (this.activeStream !== stream) return;
+      logger.error(`[${this.name}] Stream reader error:`, err);
+      this.tearDownStream(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private handleMessage(stream: ClaudeStream, message: SDKMessage): void {
     if ('session_id' in message && typeof message.session_id === 'string') {
       this.currentSessionId = message.session_id;
     }
@@ -412,17 +361,17 @@ export class ClaudeCodeProvider extends BaseProvider {
     switch (message.type) {
       case 'auth_status':
         this.context.messenger.setStatus(`${this.getIcon()} Claude 認証待機中...`);
-        if (message.error && this.currentTurn) {
-          this.currentTurn.authError = message.error;
+        if (message.error && stream.turn) {
+          stream.turn.authError = message.error;
         }
         return;
 
       case 'assistant':
-        if (message.error && this.currentTurn) {
-          this.currentTurn.authError = this.describeAssistantError(message.error);
+        if (message.error && stream.turn) {
+          stream.turn.authError = this.describeAssistantError(message.error);
           return;
         }
-        if (this.currentTurn) {
+        if (stream.turn) {
           this.handleAssistantToolUses(message);
         }
         return;
@@ -447,7 +396,7 @@ export class ClaudeCodeProvider extends BaseProvider {
         return;
 
       case 'result':
-        this.handleResultMessage(message);
+        this.handleResultMessage(stream, message);
         return;
     }
   }
@@ -468,39 +417,20 @@ export class ClaudeCodeProvider extends BaseProvider {
     }
   }
 
-  private handleResultMessage(message: Extract<SDKMessage, { type: 'result' }>): void {
-    const turn = this.currentTurn;
+  private handleResultMessage(stream: ClaudeStream, message: Extract<SDKMessage, { type: 'result' }>): void {
+    const turn = stream.turn;
     if (!turn) {
       logger.log(`[${this.name}] Received result with no pending turn`);
       return;
     }
-
-    turn.sawResult = true;
-
-    if (message.subtype !== 'success') {
-      turn.resultError = this.formatResultError(message.errors);
-    }
-
-    this.currentTurn = undefined;
-
-    if (turn.authError) {
-      turn.reject(new Error(turn.authError));
-    } else if (turn.resultError) {
-      turn.reject(new Error(turn.resultError));
-    } else {
-      turn.resolve();
-    }
-  }
-
-  private failPendingTurn(err: Error): void {
-    if (!this.currentTurn) return;
-    const turn = this.currentTurn;
-    this.currentTurn = undefined;
-    turn.reject(err);
+    const error = turn.authError ?? (message.subtype !== 'success' ? this.formatResultError(message.errors) : undefined);
+    stream.turn = undefined;
+    if (error) turn.reject(new Error(error));
+    else turn.resolve();
   }
 
   private async buildQueryOptions(
-    options: ProviderOptions | undefined,
+    stream: ClaudeStream,
     modelOverride: string | undefined,
     effort: ReasoningEffort | undefined,
   ): Promise<Options> {
@@ -521,11 +451,14 @@ export class ClaudeCodeProvider extends BaseProvider {
       disallowedTools: this.getDisallowedTools(),
       mcpServers: this.getMcpServers(),
       canUseTool: async (toolName, input, toolOptions): Promise<PermissionResult> => {
+        if (this.activeStream !== stream) {
+          return { behavior: 'deny', message: 'Claude stream closed', toolUseID: toolOptions.toolUseID };
+        }
         this.markToolStarted();
         const normalizedToolName = this.normalizeToolName(toolName);
         const detail = this.formatToolDetail(normalizedToolName, input);
 
-        if (normalizedToolName === 'send_message' && this.currentTurn) {
+        if (normalizedToolName === 'send_message' && stream.turn) {
           this.context.messenger.stopTyping();
         }
 
@@ -552,7 +485,7 @@ export class ClaudeCodeProvider extends BaseProvider {
           USER_RESPONSE_TIMEOUT,
         );
 
-        if (approved) {
+        if (approved && this.activeStream === stream) {
           return {
             behavior: 'allow',
             toolUseID: toolOptions.toolUseID,
@@ -566,17 +499,20 @@ export class ClaudeCodeProvider extends BaseProvider {
         };
       },
       onElicitation: async (request) => {
+        if (this.activeStream !== stream) return { action: 'cancel' };
         if (request.mode === 'url' && request.url) {
           const approved = await this.context.messenger.requestApproval(
             `${request.title || 'Claude が認証を要求しています。'}\n\n${request.message}\n${request.url}`,
             USER_RESPONSE_TIMEOUT,
           );
 
+          if (this.activeStream !== stream) return { action: 'cancel' };
           return approved ? { action: 'accept' } : { action: 'decline' };
         }
 
         const schema = this.toJsonSchemaShape(request.requestedSchema);
         const outcome = await this.runElicitation(request.message, schema, USER_RESPONSE_TIMEOUT);
+        if (this.activeStream !== stream) return { action: 'cancel' };
         if (outcome.action === 'accept') {
           return { action: 'accept', content: outcome.content };
         }
@@ -592,13 +528,7 @@ export class ClaudeCodeProvider extends BaseProvider {
   private async resolveSessionOptions(workspaceDir: string): Promise<Pick<Options, 'resume' | 'sessionId'>> {
     const sessionId = this.getStableSessionId();
     const existing = await getSessionInfo(sessionId, { dir: workspaceDir });
-    if (existing) {
-      this.currentSessionId = existing.sessionId;
-      return { resume: existing.sessionId };
-    }
-
-    this.currentSessionId = sessionId;
-    return { sessionId };
+    return existing ? { resume: existing.sessionId } : { sessionId };
   }
 
   private getStableSessionId(): string {
