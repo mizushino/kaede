@@ -11,6 +11,7 @@ import { chatInstructions, readConversation } from '../src/core/customization.js
 import { Cancelled, OperatorError, terminal, type ConsoleIO } from '../src/cli/dialog.js';
 import { locations, read, tree, transaction } from '../src/cli/files.js';
 import { doctor } from '../src/cli/inspect.js';
+import { cliLogin } from '../src/cli/login.js';
 import { backup, restore, saveWizard } from '../src/cli/manage.js';
 import { git } from '../src/growth/workspace.js';
 import { workspaceSummary } from '../src/growth/health.js';
@@ -119,6 +120,41 @@ test('first setup skips the menu, creates a bot without echoing secrets and work
   }
   fs.writeFileSync(path.join(p.work, 'config.json'), '{"unknown":"SAMPLE-token"}');
   assert.match(cli(['doctor', p.id], [], 1), /⚠️ 会話設定/);
+});
+
+test('Claude setup preserves existing tokens by default and clears them on an explicit login change', async t => {
+  const { root, p } = fixture(t);
+  await saveWizard(choose({ 'AI プロバイダー': 'claude', 'Discord Bot': token }, ['details', 'git', 'n']), root, p.id);
+  const file = path.join(p.state, '.env');
+  const original = read(file);
+  const env = () => resolveBotEnv(p.id, {}, root);
+  const setup = async (mode = '') => {
+    const io = choose({ '変更する項目': 'ai', '認証方式': mode, ANTHROPIC_API_KEY: apiKey });
+    const lines: string[] = [];
+    await saveWizard({ ...io, print: s => lines.push(s) }, root, p.id);
+    assert.doesNotMatch(lines.join('\n'), /SAMPLE-token|private-test-key|other-token/);
+    return lines.join('\n');
+  };
+  for (const key of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN']) {
+    const saved = original + key + '=other-token\n';
+    fs.writeFileSync(file, saved);
+    await setup();
+    assert.equal(read(file), saved);
+    assert.equal(cliLogin(env()), undefined);
+    assert.match(await setup('cli'), /npm run login -- sakura/);
+    assert.equal(env()[key], undefined);
+    assert.equal(cliLogin(env())?.command, 'claude');
+  }
+  fs.writeFileSync(file, original + 'CLAUDE_CODE_OAUTH_TOKEN=other-token\nANTHROPIC_AUTH_TOKEN=other-token\n');
+  await setup('key');
+  assert.equal(env().ANTHROPIC_API_KEY, apiKey);
+  assert.equal(env().CLAUDE_CODE_OAUTH_TOKEN, undefined);
+  assert.equal(env().ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(cliLogin(env()), undefined);
+  await setup('cli');
+  assert.equal(env().ANTHROPIC_API_KEY, undefined);
+  assert.equal(cliLogin(env())?.command, 'claude');
+  assert.equal(env().DISCORD_BOT_TOKEN, token);
 });
 
 test('login gives the provider exclusive stdin and the selected bot home, never inherited credentials', t => {

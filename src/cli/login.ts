@@ -5,12 +5,19 @@ import { listBots, resolveBotEnv, systemEnvironment } from '../core/config.js';
 import { OperatorError } from './dialog.js';
 import { mkdir, safePath } from './files.js';
 
+export const claudeTokenKeys = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN'] as const;
+
+export function claudeAuthMode(env: NodeJS.ProcessEnv) {
+  if (claudeTokenKeys.some(key => env[key])) return 'token';
+  return env.ANTHROPIC_API_KEY ? 'key' : 'cli';
+}
+
 // Only fixed login commands run with the operator's privileges. Bot-supplied
 // executables and argument overrides belong to the restricted runtime.
 export function cliLogin(env: NodeJS.ProcessEnv) {
   switch (env.AGENT_PROVIDER || 'copilot') {
     case 'claude':
-      if (env.ANTHROPIC_API_KEY || env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_AUTH_TOKEN) return;
+      if (claudeAuthMode(env) !== 'cli') return;
       return { command: 'claude', args: ['auth', 'login'], marker: '.claude/.credentials.json' };
     case 'codex':
       if (env.CODEX_API_KEY) return;

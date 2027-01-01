@@ -1,6 +1,7 @@
 import { providers } from '../../core/config.js';
 import type { Choice } from '../dialog.js';
 import type { Values } from '../files.js';
+import { claudeAuthMode, claudeTokenKeys } from '../login.js';
 import { nonempty, validUrl, type Questions } from './fields.js';
 
 export async function configureAI(q: Questions, start: 'provider' | 'auth' = 'provider') {
@@ -15,10 +16,16 @@ export async function configureAI(q: Questions, start: 'provider' | 'auth' = 'pr
     const copilot = provider === 'copilot';
     const choices: Choice[] = [['cli', 'CLI でログイン'], ['key', copilot ? 'GitHub トークン' : 'API キー']];
     if (copilot) choices.push(['byok', '独自の接続先（BYOK）']);
-    const auth = await ask('認証方式', { choices,
-      initial: copilot && policy.COPILOT_PROVIDER_BASE_URL ? 'byok' : secrets[key] ? 'key' : 'cli' });
+    const initial = provider === 'claude' ? claudeAuthMode(secrets)
+      : copilot && policy.COPILOT_PROVIDER_BASE_URL ? 'byok' : secrets[key] ? 'key' : 'cli';
+    if (initial === 'token') choices.push(['token', '保存済みのトークン設定を維持']);
+    const auth = await ask('認証方式', { choices, initial });
     if (auth === 'key') await secret(key, key);
-    else delete secrets[key];
+    else if (auth !== 'token') delete secrets[key];
+    if (provider === 'claude' && auth !== 'token') {
+      if (initial === 'token') q.print('保存時に以前の Claude 認証トークンを解除します。');
+      for (const token of claudeTokenKeys) delete secrets[token];
+    }
     if (auth === 'byok') {
       const url = await field('COPILOT_PROVIDER_BASE_URL', '接続先 URL', '', validUrl);
       const type = await ask('API 形式', {

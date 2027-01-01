@@ -498,6 +498,8 @@ AGENT_MODEL=llama3
 
 `AGENT_PROVIDER=claude` では `ANTHROPIC_API_KEY` を設定するか、`npm run login -- kaede` で Claude Code にログインします。
 
+`.env` に `CLAUDE_CODE_OAUTH_TOKEN` または `ANTHROPIC_AUTH_TOKEN` がある場合、セットアップでは既存の認証設定を維持する選択肢が既定になります。「CLI でログイン」または「API キー」を選んで保存すると、この2種類のトークンを解除します。「CLI でログイン」では API キーも解除します。
+
 | 設定 | 用途 |
 | --- | --- |
 | `AGENT_MODEL` | モデル名。例として `sonnet`、`opus` |
