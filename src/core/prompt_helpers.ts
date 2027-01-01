@@ -80,7 +80,7 @@ export function voiceSessionInstructions(root: string): string {
 }
 
 function personalHints({ growth }: QueuedMessage['message']) {
-  const hints = growth?.hints;
+  const hints = growth?.prepareHints?.() ?? growth?.hints;
   return hints?.length ? { personalHints: hints } : {};
 }
 

@@ -121,7 +121,7 @@ test('learned calculation runs on new input and two distinct bad ratings roll ba
   assert.match(await store.reflect('3'), /習得 2/);
   const before = store.session('3');
   for (const id of ['4', '5']) {
-    assert.deepEqual(store.record('3', id, '合計 5 8')!.hints[0].results, ['合計=13']);
+    assert.deepEqual(store.record('3', id, '合計 5 8')!.prepareHints()[0].results, ['合計=13']);
     store.reply('3', id, id + '0', '13');
     store.feedback('4', id + '0', 'down');
     store.feedback('3', id + '0', 'down');
@@ -280,7 +280,7 @@ test('curiosity proposes a reusable procedure across varied inputs, measures aft
   store.reply('3', '2', '20', '5');
   assert.match(await store.reflect('3'), /好奇心からの提案/);
   assert.doesNotMatch(store.status('3'), /採用前後/);
-  store.record('3', '3', '合計 3 4');
+  assert.equal(store.record('3', '3', '合計 3 4')!.prepareHints().length, 1);
   store.reply('3', '3', '30', '7');
   store.feedback('3', '30', 'up');
   assert.match(store.status('3'), /応答成功率 100% \(2\/2\) → 100% \(1\/1\).*好評率 未評価 → 100%/);
@@ -483,7 +483,7 @@ test('expired procedures replay automatically while disputed procedures remain s
   assert.equal(store.record('3','2','天気')?.hints.length, 0);
   await store.nightly();
   assert.match(store.status('3'), /自動再検証/);
-  assert.equal(store.record('3','3','天気')?.hints.length, 1);
+  assert.equal(store.record('3','3','天気')?.prepareHints().length, 1);
   store.reply('3','3','4','回答');
   store.record('3','5','訂正、箇条書きじゃなく表形式にして','4');
   assert.equal(store.record('3','6','天気')?.hints.length, 0);
@@ -518,7 +518,7 @@ test('a rating on several procedures never blames the newest one without indepen
     await store.reflect('3');
   }
   for (const id of ['10','11']) {
-    assert.equal(store.record('3',id,'天気とニュース')?.hints.length, 2);
+    assert.equal(store.record('3',id,'天気とニュース')?.prepareHints().length, 2);
     store.reply('3',id,id+'0','reply');
     store.feedback('3',id+'0','down');
   }
@@ -594,7 +594,7 @@ test('restoring a procedure starts a fresh assessment without moving older uses 
   now++;
   await store.reflect('3');
   now++;
-  assert.equal(store.record('3', '2', '明日の天気')!.hints.length, 1);
+  assert.equal(store.record('3', '2', '明日の天気')!.prepareHints().length, 1);
   store.reply('3', '2', '20', '晴れ');
   store.feedback('3', '20', 'down');
   assert.match(store.status('3'), /好評率 未評価 → 0%/);
@@ -603,7 +603,7 @@ test('restoring a procedure starts a fresh assessment without moving older uses 
   assert.match(store.memory('3', 'restore', '1'), /更新/);
   const restarted = open();
   assert.match(restarted.status('3'), /採用後の結果を収集中/);
-  assert.equal(restarted.record('3', '3', '今日の天気')!.hints.length, 1);
+  assert.equal(restarted.record('3', '3', '今日の天気')!.prepareHints().length, 1);
   restarted.reply('3', '3', '30', '晴れ');
   restarted.feedback('3', '30', 'up');
   assert.match(restarted.status('3'), /応答成功率 100% \(1\/1\) → 100% \(1\/1\).*好評率 未評価 → 100% \(1\/1\)/);
@@ -634,7 +634,7 @@ test('optional within-topic comparison excludes unrelated questions and can be s
   fs.writeFileSync(file,JSON.stringify(profile));
   store.compare('3',true);
   for(let i=2;i<28;i++){
-    store.record('3',String(i),'天気');
+    store.record('3',String(i),'天気')!.prepareHints();
     store.reply('3',String(i),String(i+50),'回答');
   }
   assert.match(store.status('3'),/不使用 → 単独使用/);

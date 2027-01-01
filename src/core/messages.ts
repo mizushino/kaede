@@ -30,6 +30,8 @@ export function queueSpeech(voice: VoiceTurn, ...args: Parameters<VoiceTurn['spe
   return { status: 'queued', finished: result ?? Promise.resolve(true) };
 }
 
+type PersonalHint = { lesson: string; steps: string[]; results: string[] };
+
 export interface IncomingMessage {
   /** Trusted requester for routing and authorization. Drafts inherit it but have no Discord author. */
   requesterId?: string;
@@ -43,7 +45,8 @@ export interface IncomingMessage {
   author: string;
   content: string;
   growth?: {
-    hints: { lesson: string; steps: string[]; results: string[] }[];
+    hints: PersonalHint[];
+    prepareHints?(): PersonalHint[];
     functionResult?: FunctionResult;
     failure: (kind: 'tool' | 'provider') => void;
   };

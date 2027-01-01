@@ -18,6 +18,21 @@ function hasReply(event: Experience, id: string) {
   return event.replyId === id || event.additionalReplyIds?.includes(id) || event.voiceContext?.some(part => part.replyId === id);
 }
 
+// A queued candidate isn't evidence of use. Each rebuilt prompt replaces
+// the previous attempt's attribution, including when no hint survives.
+function recordUsage(event: Experience, skills: Skill[], withheld?: string) {
+  const used = skills.map(s => s.source);
+  const previous = event.used ?? [];
+  const forecast = skills.length === 1 ? skills[0].confidence : undefined;
+  if (event.withheld === withheld && event.forecast === forecast &&
+      previous.length === used.length && used.every((id, i) => previous[i] === id)) return false;
+  event.used = used;
+  event.withheld = withheld;
+  event.forecast = forecast;
+  for (const skill of skills) skill.lastUsed = Date.now();
+  return true;
+}
+
 // Keep the latest answer in the usual fields for ratings and local learning.
 // A later reply or clarification moves it into the conversation in order.
 function keepPreviousAnswer(event: Experience) {
@@ -111,12 +126,8 @@ export class GrowthStore {
     const matched = this.matching(p, user, question);
     const withheld = p.compare && matched.length === 1 && createHash('sha256').update(p.session + '/' + id).digest()[0] < 51
       ? matched[0].source : undefined;
-    const skills = withheld ? [] : matched;
-    const now = Date.now();
-    for (const s of skills) s.lastUsed = now;
     const event: Experience = {
-      id, at: now, kind, question, withheld, forecast: skills.length === 1 ? skills[0].confidence : undefined,
-      revision: this.revision?.(), used: skills.map(s => s.source),
+      id, at: Date.now(), kind, question, revision: this.revision?.(), used: [],
     };
     p.events.push(event);
     const instruction = this.sharing && explicitPlan(event, () => loadVocabulary(process.env));
@@ -127,18 +138,25 @@ export class GrowthStore {
     this.profiles.save(user, p);
     // Keep only the original selection's identities while queued. A teacher
     // can withdraw a shared procedure without changing the recipient's session.
-    const session = p.session;
-    const selected = skills.map(({ source, created }) => ({ source, created }));
-    const currentHints = () => {
+    const session = p.session, recordedAt = event.at;
+    const selected = matched.map(({ source, created }) => ({ source, created }));
+    const currentHints = (record: boolean) => {
       if (!selected.length) return [];
       try {
         const latest = this.profiles.read(user);
-        if (latest?.session !== session || !latest.events.some(e => e.id === id)) return [];
-        const available = this.matching(latest, user, question);
-        return selected.flatMap(({ source, created }) => {
+        const target = latest?.events.find(e => e.id === id);
+        if (!latest || !target || target.at !== recordedAt) return [];
+        const available = latest.session === session ? this.matching(latest, user, question) : [];
+        const valid = selected.flatMap(({ source, created }) => {
           const skill = available.find(s => s.source === source && s.created === created);
-          return skill ? [execute(skill, question)] : [];
+          return skill ? [skill] : [];
         });
+        const used = withheld ? [] : valid;
+        const hints = used.map(skill => execute(skill, question));
+        if (record && recordUsage(target, used, valid.length ? withheld : undefined)) {
+          this.profiles.save(user, latest, { mirror: false });
+        }
+        return hints;
       } catch {
         logger.warn('[Growth] Could not revalidate queued procedures');
         return [];
@@ -148,8 +166,9 @@ export class GrowthStore {
       withheld: !!withheld,
       canStudy: !withheld && selected.length < 3,
       studyHint: undefined as ReturnType<typeof execute> | undefined,
-      get hints() {
-        const hints = currentHints();
+      get hints() { return this.prepareHints(false); },
+      prepareHints(record = true) {
+        const hints = currentHints(record);
         if (this.studyHint) hints.push(this.studyHint);
         return hints;
       },

@@ -10,6 +10,7 @@ import { buildIncomingMessagePrompt } from '../src/core/prompt_helpers.js';
 import { setupGrowth } from '../src/discord/growth.js';
 import { processConversation } from '../src/discord/messages.js';
 import { localPlan } from '../src/growth/local_plan.js';
+import { WorkspaceImpact } from '../src/growth/outcomes.js';
 import { GrowthChannels, GrowthStore } from '../src/growth/store.js';
 import { setPaused } from '../src/growth/stop.js';
 import type { Planner } from '../src/growth/skills.js';
@@ -54,6 +55,44 @@ test('queued prompts recheck the original procedures even when only the teacher 
   assert.equal(queued.hints.length, 1);
   b.forget('4');
   assert.deepEqual(queued.hints, []);
+});
+
+test('usage and confidence reflect only procedures passed to the provider, including retries', t => {
+  const { dir, a, b } = fixture(t);
+  a.record('3', '1', '今後は天気を箇条書きで');
+  a.record('5', '2', '今後はニュースに出典を付けて');
+  const content = '今日の天気とニュース';
+  const growth = b.record('4', '3', content)!;
+  const event = () => JSON.parse(fs.readFileSync(path.join(dir, 'memory/1/20/4.json'), 'utf8')).events[0];
+  const prompt = () => buildIncomingMessagePrompt([{
+    message: { id: '3', author: 'u', channelId: '20', content, growth }, attachments: [], files: [],
+  }], {});
+  assert.equal(growth.hints.length, 2);
+  assert.deepEqual(event().used, []);
+  a.forget('3');
+  assert.match(prompt(), /出典/);
+  assert.equal(event().used.length, 1);
+  assert.equal(event().forecast, 0.5);
+  a.forget('5');
+  assert.doesNotMatch(prompt(), /出典/);
+  assert.deepEqual(event().used, []);
+  assert.equal(event().forecast, undefined);
+  b.reply('4', '3', '4', '晴れです。');
+  b.feedback('4', '4', 'up');
+  const impact = new WorkspaceImpact();
+  impact.observe([event()]);
+  const [counts] = impact.conversations.values();
+  assert.equal(counts.used, 0);
+  assert.equal(counts.rated, 0);
+  assert.equal(counts.up, 1);
+  const local = b.record('4', '5', '今後は天気を短く')!;
+  assert.deepEqual(local.prepareHints(), []);
+  const request = b.record('4', '6', '天気')!;
+  assert.equal(request.prepareHints().length, 1);
+  b.memory('4', 'archive', '5');
+  assert.deepEqual(request.prepareHints(), []);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'memory/1/20/4.json'), 'utf8'));
+  assert.deepEqual(saved.events.at(-1).used, []);
 });
 
 test('manual reflection shares verified procedures across users of one bot without importing the source profile', async t => {
@@ -193,13 +232,13 @@ test('a newer matching topic replaces the old version and a correction only supp
   b.record('2', '1', '今後は天気を短く');
   now++;
   a.record('2', '2', '今後は天気を箇条書きで');
-  assert.deepEqual(b.record('2', '3', '天気')!.hints.map(h => h.lesson), ['天気を箇条書きで']);
+  assert.deepEqual(b.record('2', '3', '天気')!.prepareHints().map(h => h.lesson), ['天気を箇条書きで']);
   b.reply('2', '3', '4', '予報');
   b.record('2', '5', '違う、形式を変えて', '4');
   assert.deepEqual(b.record('2', '6', '天気')!.hints, []);
   const c = channels.forChannel('30');
   for (const id of ['7', '8']) {
-    assert.equal(c.record('2', id, '天気')!.hints.length, 1);
+    assert.equal(c.record('2', id, '天気')!.prepareHints().length, 1);
     c.reply('2', id, id + '0', '予報');
     c.feedback('2', id + '0', 'down');
   }
