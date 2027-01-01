@@ -1,6 +1,6 @@
 import { excerpt, type Skill, type Experience, type Proposal } from './skills.js';
 import { defaultVocabulary } from './materials.js';
-import { maxTriggers, normalize, triggerPositions } from './triggers.js';
+import { maxTriggers, questionKey, triggerPositions } from './triggers.js';
 
 type Step = Proposal['steps'][number];
 
@@ -62,7 +62,7 @@ export function explicitPlan(
 function questionCounts(events: Experience[]) {
   const counts = new Map<string, number>();
   for (const event of events) {
-    const question = normalize(event.question);
+    const question = questionKey(event.question);
     counts.set(question, (counts.get(question) ?? 0) + 1);
   }
   return counts;
@@ -72,12 +72,12 @@ function questionCounts(events: Experience[]) {
 // and matching operation names, never the text of reviewed conversations.
 export function reviewedPatterns(reviewed: Experience[], curious: boolean, vocabulary: typeof defaultVocabulary) {
   const counts = questionCounts(reviewed);
-  const prior = curious ? [...new Set(reviewed.filter(positive).map(e => normalize(e.question)))] : [];
+  const prior = curious ? [...new Set(reviewed.filter(positive).map(e => questionKey(e.question)))] : [];
   const related = Object.entries(vocabulary.keywords).map(([step, words]) => ({
     step, words, examples: prior.filter(question => match(question, words)),
   }));
   return (event: Experience) => {
-    const question = normalize(event.question);
+    const question = questionKey(event.question);
     const steps = positive(event) ? related
       .filter(({ words, examples }) => examples.some(other => other !== question) && match(question, words))
       .map(({ step }) => step) : [];
@@ -91,7 +91,7 @@ export function localPlan(events: Experience[], skills: Skill[] = [], curious = 
   const counts = questionCounts(events);
   const ranked = events.filter(e => !e.reviewed).sort((a, b) => priority(b) - priority(a) || b.at - a.at);
   for (const e of ranked) {
-    if (!priority(e) && counts.get(normalize(e.question))! < 2) continue;
+    if (!priority(e) && counts.get(questionKey(e.question))! < 2) continue;
     const text = [e.question, e.correction].join(' ');
     const triggers = patterns.flatMap(([, words]) => match(e.question, words) ?? []);
     const topic = e.question.replace(/今後は|これからは|覚えて|ください/g, '').split(/は|を|の|について|[、。!?！？\s]/).find(t => t.length >= 2);
@@ -116,7 +116,7 @@ export function localPlan(events: Experience[], skills: Skill[] = [], curious = 
     if (skills.some(s => s.steps.includes(step))) continue;
     const matches = events.filter(e => match(e.question, words) && positive(e));
     const fresh = matches.findLast(e => !e.reviewed);
-    if (!fresh || new Set(matches.map(e => normalize(e.question))).size < 2) continue;
+    if (!fresh || new Set(matches.map(e => questionKey(e.question))).size < 2) continue;
     const triggers = [...new Set(matches.map(e => match(e.question, words)!))];
     const trigger = match(fresh.question, words)!;
     const usable = [trigger, ...triggers.filter(t => t !== trigger)].filter(t => t.length >= 2 || t === '傘');

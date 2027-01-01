@@ -11,6 +11,8 @@ import { loadGrowthConfig } from '../src/growth/runner.js';
 import { advanceProject, research } from '../src/growth/project.js';
 import { handleGrowthCommand } from '../src/discord/growth.js';
 import { chatCounts, WorkspaceImpact } from '../src/growth/outcomes.js';
+import { localPlan, reviewedPatterns } from '../src/growth/local_plan.js';
+import { defaultVocabulary } from '../src/growth/materials.js';
 import { propose } from '../src/growth/proposal.js';
 import { withControl, databasePath } from '../src/growth/control.js';
 
@@ -22,6 +24,40 @@ function setup(t: TestContext) {
   const store=channels.forChannel('2');
   return { env,channels,store };
 }
+
+test('different argument boundaries do not create repeated demand in reflection, monthly reports or tool selection', async t => {
+  const { env, channels, store } = setup(t);
+  const at = Date.now();
+  const events = ['sum 1 23456', 'sum 12 3456', 'sum 123 456', 'sum 1234 56', 'sum 12345 6']
+    .map((question, i) => ({ id: String(i + 1), at, question, replyId: String(i + 11) }));
+  const impact = new WorkspaceImpact();
+  impact.observe(events);
+  assert.deepEqual(impact.questions.ranked(), []);
+  assert.equal(localPlan(events, [], false), null);
+  const patterns = reviewedPatterns(events.slice(0, -1), true, defaultVocabulary);
+  assert.deepEqual(patterns(events.at(-1)!), { previousMatches: undefined, relatedSteps: ['sum'] });
+  for (const event of events) {
+    store.record('3', event.id, event.question);
+    store.reply('3', event.id, event.replyId, '計算しました');
+  }
+  await growthCycle(env, loadGrowthConfig(env), channels);
+  assert.match(monthly(env), /同じ依頼の繰り返し 0件/);
+  assert.doesNotMatch(progress(env), /未解決の課題/);
+});
+
+test('width, case and repeated whitespace produce one question in both planners and the activity counters', () => {
+  const at = Date.now();
+  const first = { id: '1', at, question: '　ＳＵＭ  １\t２３\n', reviewed: true };
+  const next = { id: '2', at, question: 'sum 1 23' };
+  const distinct = { id: '3', at, question: 'sum 12 3' };
+  const patterns = reviewedPatterns([first], true, defaultVocabulary);
+  assert.deepEqual(patterns(next), { previousMatches: 1, relatedSteps: undefined });
+  assert.match(localPlan([first, next], [], false)!.goal, /繰り返しの依頼/);
+  const impact = new WorkspaceImpact();
+  impact.observe([first, next, distinct, { id: '4', at, question: 'now here' }, { id: '5', at, question: 'nowhere' }]);
+  assert.equal([...impact.conversations.values()][0].repeated, 1);
+  assert.deepEqual(impact.questions.ranked().map(q => [q.topic, q.count, q.allowTool]), [['tool', 1, false]]);
+});
 
 test('monthly reports and dashboards contain only aggregates, replace late feedback and exclude forgotten users', async t=>{
   const {env,channels,store}=setup(t);

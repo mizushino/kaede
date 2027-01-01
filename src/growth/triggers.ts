@@ -1,6 +1,12 @@
 export const maxTriggers = 4;
 export const normalize = (text: string) => text.normalize('NFKC').toLowerCase();
 
+// Repetition ignores formatting differences, but boundaries between words
+// and arguments matter: "sum 1 23" and "sum 12 3" are different requests.
+export function questionKey(question: string) {
+  return normalize(question).replace(/\s+/g, ' ').trim();
+}
+
 export function canonicalTriggers(triggers: string[]) {
   return [...new Set(triggers.map(normalize))].sort();
 }

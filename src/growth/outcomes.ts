@@ -2,6 +2,7 @@ import { defaultGrowthTimezone } from '../core/growth_settings.js';
 import { OpenQuestions } from './questions.js';
 import type { Evidence } from './model.js';
 import { recall, type Experience, type Skill } from './skills.js';
+import { questionKey } from './triggers.js';
 
 // Counting a signal is independent from reviewing a lesson. A rating, failure
 // or correction can arrive long after the original request was counted.
@@ -122,7 +123,7 @@ export class WorkspaceImpact {
       const row = this.conversations.get(date) ?? chatCounts();
       this.conversations.set(date, row);
       row.requests++;
-      const key = event.question.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+      const key = questionKey(event.question);
       const repeated = topics.has(key);
       if (repeated) row.repeated++;
       topics.add(key);
