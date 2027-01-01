@@ -21,14 +21,39 @@ export interface WorkerPipe {
 
 // Each model has its own queue. Serialize calls across guilds on the same
 // pipe, but never block recognition on synthesis or lose ASR state on interrupt.
-export class SpeechWorker {
+export abstract class SpeechWorker<Status extends boolean | string> {
   private tail = Promise.resolve();
   private session = new AbortController();
-  protected worker?: WorkerPipe & { close(): void };
+  private readonly waiting = new Set<() => void>();
+  protected worker?: WorkerPipe & { status?: Status; close(): void };
 
   constructor(private readonly launch: () => ReturnType<typeof launchWorker>) {}
 
   protected switchToFallback() { return false; }
+
+  protected abstract initialize(pipe: WorkerPipe): Promise<Status>;
+
+  async ready(signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.worker?.status !== undefined) return;
+    // A joining guild owns its wait, while every guild shares the startup.
+    const wait = Promise.withResolvers<void>();
+    const probe = new AbortController();
+    const cancel = () => wait.reject(signal.reason);
+    this.waiting.add(wait.resolve);
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const startup = this.run(AbortSignal.any([signal, probe.signal]), 45_000, async () => {}, 'startup');
+      await Promise.race([startup, wait.promise]);
+      signal.throwIfAborted();
+    } finally {
+      // A request ahead of this probe may already have started the worker.
+      // Skip the queued probe even if that worker later exits.
+      probe.abort();
+      this.waiting.delete(wait.resolve);
+      signal.removeEventListener('abort', cancel);
+    }
+  }
 
   private open() {
     const child = this.launch();
@@ -59,7 +84,7 @@ export class SpeechWorker {
   }
 
   protected run<T>(signal: AbortSignal, timeoutMs: number,
-    exchange: (pipe: WorkerPipe, fresh: boolean, markOutput: () => void) => Promise<T>,
+    exchange: (pipe: WorkerPipe, markOutput: () => void) => Promise<T>,
     shared?: 'startup' | { valid(): boolean }) {
     const session = this.session.signal;
     let emitted = false;
@@ -68,15 +93,24 @@ export class SpeechWorker {
       signal.throwIfAborted();
       // A restarted worker cannot recognize just the tail of a previous stream.
       if (shared && shared !== 'startup' && !shared.valid()) throw new Error('Recognition stream closed');
-      const fresh = !this.worker;
-      const worker = this.worker ??= this.open();
+      this.worker ??= this.open();
+      const worker = this.worker;
       const timeout = AbortSignal.timeout(timeoutMs);
       // Drain shared probes and stream operations after a caller leaves. Only
       // shutdown or a stalled exchange should interrupt the shared pipe.
       const deadline = AbortSignal.any(shared ? [session, timeout] : [session, signal, timeout]);
       deadline.addEventListener('abort', worker.close, { once: true });
       try {
-        const result = await exchange(worker, fresh, () => {
+        if (worker.status === undefined) {
+          const status = await this.initialize(worker);
+          deadline.throwIfAborted();
+          if (this.worker !== worker) throw new Error('Speech worker stopped');
+          worker.status = status;
+        }
+        // A queued probe can finish normally unless inference got there
+        // first. Release those joins before waiting for the audio.
+        if (shared !== 'startup') for (const ready of this.waiting) ready();
+        const result = await exchange(worker, () => {
           // A closed worker may still have replies buffered by readline.
           deadline.throwIfAborted();
           emitted = true;

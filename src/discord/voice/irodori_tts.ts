@@ -36,11 +36,10 @@ const reply = z.discriminatedUnion('type', [
   z.object({ type: z.literal('end'), id: z.string(), samples: z.int(), stop: z.literal('complete') }),
 ]);
 
-export class IrodoriTTS extends SpeechWorker {
+export class IrodoriTTS extends SpeechWorker<'GPU' | 'CPU'> {
   private nextId = 0;
   private caption?: string;
   private fallback = false;
-  private active?: 'GPU' | 'CPU';
 
   private readonly gpu?: () => ReturnType<typeof launchWorker>;
   private readonly voices: Map<string, string>;
@@ -64,7 +63,7 @@ export class IrodoriTTS extends SpeechWorker {
   }
 
   get device() {
-    return this.worker ? this.active : undefined;
+    return this.worker?.status;
   }
 
   protected override switchToFallback() {
@@ -76,7 +75,6 @@ export class IrodoriTTS extends SpeechWorker {
 
   override close() {
     super.close();
-    this.active = undefined;
     this.caption = undefined;
     this.fallback = false;
   }
@@ -88,20 +86,13 @@ export class IrodoriTTS extends SpeechWorker {
     return this.caption = caption;
   }
 
-  private async initialize(pipe: WorkerPipe) {
-    this.active = undefined;
+  protected async initialize(pipe: WorkerPipe): Promise<'GPU' | 'CPU'> {
     // A damaged custom caption must not block a registered reference.
     if (!this.voices.size) this.description();
     const gpu = this.gpu && !this.fallback;
     const ready = gpu ? gpuReady : cpuReady;
     if (!ready.safeParse(await pipe.receive()).success) throw new Error('Irodori-TTS v5 unavailable');
-    this.active = gpu ? 'GPU' : 'CPU';
-  }
-
-  ready(signal: AbortSignal) {
-    return this.run(signal, 45_000, async (pipe, fresh) => {
-      if (fresh) await this.initialize(pipe);
-    });
+    return gpu ? 'GPU' : 'CPU';
   }
 
   // Bind the voice to each request, so concurrent guilds share one worker and queue.
@@ -129,8 +120,7 @@ export class IrodoriTTS extends SpeechWorker {
   private async generate(text: string, signal: AbortSignal, voice: string, emit?: (pcm: Buffer) => void) {
     if (!validText(text, MAX_INPUT)) throw new Error('Invalid speech text');
     const preset = voice === 'custom' ? { voice: 'none', voice_caption: this.description() } : { voice };
-    return this.run(signal, 180_000, async (pipe, fresh, markOutput) => {
-      if (fresh) await this.initialize(pipe);
+    return this.run(signal, 180_000, async (pipe, markOutput) => {
       const id = String(++this.nextId);
       pipe.send({ type: 'synthesize', id, text, ...preset, language: 'ja', seed: 42 });
       // Keep buffered output local to this attempt so a retry starts cleanly.

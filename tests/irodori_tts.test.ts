@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -266,6 +269,44 @@ test('interrupting Vulkan or shutting down does not trigger a CPU retry', async 
     await assert.rejects(pending, { name: 'AbortError' });
     assert.equal(launch.mock.callCount(), 0);
   }
+});
+
+test('Irodori joins and cancellations do not wait for another guild’s synthesis', async t => {
+  const stdin = new PassThrough(), stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    stdin, stdout, killed: false,
+    kill() { child.killed = true; stdout.end(); child.emit('close'); },
+  });
+  const launch = t.mock.fn(() => child as unknown as ReturnType<typeof launchStandIn>);
+  const tts = new IrodoriTTS(process.cwd(), {}, launch);
+  t.after(() => tts.close());
+  const signal = AbortSignal.timeout(5000);
+  const started = Promise.withResolvers<string>();
+  stdin.on('data', line => started.resolve(JSON.parse(line).id));
+  const speaking = tts.synthesize('合成中', signal);
+  await setImmediate();
+  const caller = new AbortController();
+  const cancelled = assert.rejects(tts.ready(caller.signal), { name: 'AbortError' });
+  let joined = false;
+  const joining = tts.ready(signal).then(() => { joined = true; });
+  caller.abort();
+  await cancelled;
+  assert.equal(child.killed, false);
+  assert.equal(tts.device, undefined);
+  stdout.write(JSON.stringify(ready) + '\n');
+  const id = await started.promise;
+  let warm = false;
+  const later = tts.ready(signal).then(() => { warm = true; });
+  await assert.rejects(tts.ready(AbortSignal.abort()), { name: 'AbortError' });
+  await setImmediate();
+  const beforeEnd = { joined, warm, device: tts.device };
+  stdout.write(JSON.stringify({ type: 'chunk', id, seq: 0, pcm: 'YwA=' }) + '\n');
+  stdout.write(JSON.stringify({ type: 'end', id, samples: 1, stop: 'complete' }) + '\n');
+  await Promise.all([joining, later]);
+  assert.equal((await speaking).length, 4);
+  assert.deepEqual(beforeEnd, { joined: true, warm: true, device: 'CPU' });
+  assert.equal(launch.mock.callCount(), 1);
+  assert.equal(child.killed, false);
 });
 
 test('Irodori loads once, serializes concurrent callers, and restarts after close', async t => {
