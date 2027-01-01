@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import { type ActionRowBuilder, type ButtonBuilder, type Client, type Message, MessageType, TextChannel, VoiceChannel } from 'discord.js';
 import type { CopilotSession } from '@github/copilot-sdk';
 import { CopilotCodeProvider, type CopilotProviderContext } from '../src/providers/copilot.js';
+import { elicit, type ElicitationSchemaProperty } from '../src/providers/elicitation.js';
 import { bindMcpQueue } from '../src/core/queue_state.js';
 import { type MessageContext, receive } from '../src/discord/messages.js';
 import { DiscordMessenger } from '../src/discord/messenger.js';
@@ -466,6 +467,49 @@ test('deleting any kind of Discord question releases the wait without consuming 
   }
   assert.equal(resume.mock.callCount(), 3);
   assert.deepEqual(edits, []);
+});
+
+test('required form booleans distinguish rejection, approval and timeout', async t => {
+  const { messenger, prompt, react } = fixture(t);
+  const ask = (timeout: number) => elicit(messenger, '設定', {
+    properties: { enabled: { type: 'boolean', default: true } }, required: ['enabled'],
+  }, timeout);
+  assert.deepEqual(await ask(10), { action: 'cancel' });
+  for (const emoji of ['❌', '✅']) {
+    const ready = prompt();
+    const result = ask(1000);
+    await ready;
+    react('999', emoji);
+    assert.deepEqual(await result, { action: 'accept', content: { enabled: emoji === '✅' } });
+  }
+});
+
+test('Claude and Copilot forms validate responses and map visible options to their declared values', async t => {
+  const { messenger } = fixture(t);
+  let answer = '';
+  t.mock.method(messenger, 'requestUserInput', async (_prompt: string, choices?: string[], free?: boolean) => {
+    if (choices) assert.equal(free, false);
+    return { answer, wasFreeform: !choices };
+  });
+  const ask = (field: ElicitationSchemaProperty, text: string, required = true) => {
+    answer = text;
+    return elicit(messenger, '入力', { properties: { x: field }, required: required ? ['x'] : [] }, 1000);
+  };
+  for (const text of ['未定', '2.5', '1e400', '0x10', '9007199254740992', '  ']) {
+    assert.deepEqual(await ask({ type: 'integer' }, text), { action: 'cancel' });
+  }
+  assert.deepEqual(await ask({ type: 'number', minimum: 1 }, '0.5'), { action: 'cancel' });
+  assert.deepEqual(await ask({ type: 'number' }, '-3.5'), { action: 'accept', content: { x: -3.5 } });
+  assert.deepEqual(await ask({ type: 'integer' }, '0'), { action: 'accept', content: { x: 0 } });
+  const choice = { type: 'string', enum: ['春', '夏'] };
+  assert.deepEqual(await ask(choice, '秋'), { action: 'cancel' });
+  assert.deepEqual(await ask(choice, '夏'), { action: 'accept', content: { x: '夏' } });
+  const titled = { oneOf: [{ title: '春', const: 'spring' }, { title: '夏', const: 'summer' }] };
+  assert.deepEqual(await ask(titled, '秋'), { action: 'cancel' });
+  assert.deepEqual(await ask(titled, '夏'), { action: 'accept', content: { x: 'summer' } });
+  assert.deepEqual(await ask({ ...choice, default: '秋' }, '', false), { action: 'cancel' });
+  assert.deepEqual(await ask({ ...choice, default: '春' }, '', false), { action: 'accept', content: { x: '春' } });
+  assert.deepEqual(await ask({ type: 'integer' }, '', false), { action: 'accept', content: {} });
 });
 
 test('questions are removed on timeout', async t => {

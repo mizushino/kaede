@@ -1,3 +1,4 @@
+import { elicit, type ElicitationOutcome, type ElicitationSchema } from './elicitation.js';
 import type { Messenger } from '../core/messenger.js';
 import type { ReasoningEffort } from '../core/reasoning.js';
 import { STATUS_ICON } from '../core/status.js';
@@ -74,24 +75,7 @@ export interface ProviderContext {
   sessionKey: string;
 }
 
-export type ElicitationSchemaProperty = {
-  title?: string;
-  description?: string;
-  type?: string;
-  enum?: string[];
-  oneOf?: Array<{ const?: string; title?: string }>;
-  default?: unknown;
-};
-
-export type ElicitationSchema = {
-  properties?: Record<string, ElicitationSchemaProperty>;
-  required?: string[];
-};
-
-export type ElicitationOutcome =
-  | { action: 'accept'; content: Record<string, string | number | boolean> }
-  | { action: 'cancel' }
-  | { action: 'decline' };
+export type { ElicitationOutcome, ElicitationSchema, ElicitationSchemaProperty } from './elicitation.js';
 
 export interface ContextUsageCategory {
   name: string;
@@ -194,62 +178,7 @@ export abstract class BaseProvider {
     schema: ElicitationSchema,
     timeoutMs: number,
   ): Promise<ElicitationOutcome> {
-    const signal = this.context.messenger.activeRequest?.signal;
-    const fields = schema.properties ?? {};
-    const required = new Set(schema.required ?? []);
-    const fieldNames = Object.keys(fields);
-
-    if (fieldNames.length === 0) {
-      const approved = await this.context.messenger.requestApproval(message, timeoutMs);
-      return approved ? { action: 'accept', content: {} } : { action: 'decline' };
-    }
-
-    const stringDefault = (value: unknown): string => (typeof value === 'string' ? value : '');
-    const content: Record<string, string | number | boolean> = {};
-
-    for (const fieldName of fieldNames) {
-      if (signal?.aborted) return { action: 'cancel' };
-      const field = fields[fieldName];
-      const title = field.title ?? fieldName;
-      const description = field.description ? `\n${field.description}` : '';
-      const isRequired = required.has(fieldName);
-      const suffix = isRequired ? ' (必須)' : ' (任意)';
-      const prompt = `${message}\n\n**${title}**${suffix}${description}`;
-
-      if (field.type === 'boolean') {
-        content[fieldName] = await this.context.messenger.requestApproval(prompt, timeoutMs);
-        continue;
-      }
-
-      if (Array.isArray(field.enum) && field.enum.length > 0) {
-        const { answer } = await this.context.messenger.requestUserInput(prompt, field.enum, true);
-        if (!answer && isRequired) return { action: 'cancel' };
-        content[fieldName] = answer || stringDefault(field.default);
-        continue;
-      }
-
-      if (Array.isArray(field.oneOf) && field.oneOf.length > 0) {
-        const choices = field.oneOf
-          .map(option => option.title ?? option.const ?? '')
-          .filter((value): value is string => Boolean(value));
-        const { answer } = await this.context.messenger.requestUserInput(prompt, choices, true);
-        if (!answer && isRequired) return { action: 'cancel' };
-        const selected = field.oneOf.find(option => (option.title ?? option.const ?? '') === answer);
-        content[fieldName] = selected?.const ?? answer ?? stringDefault(field.default);
-        continue;
-      }
-
-      const { answer } = await this.context.messenger.requestUserInput(prompt);
-      if (!answer && isRequired) return { action: 'cancel' };
-
-      if (field.type === 'number' || field.type === 'integer') {
-        content[fieldName] = Number(answer || field.default || 0);
-      } else {
-        content[fieldName] = answer || stringDefault(field.default);
-      }
-    }
-
-    return signal?.aborted ? { action: 'cancel' } : { action: 'accept', content };
+    return elicit(this.context.messenger, message, schema, timeoutMs);
   }
 
   abstract sendPrompt(prompt: string, options?: ProviderOptions): Promise<void>;

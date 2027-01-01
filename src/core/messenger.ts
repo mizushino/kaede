@@ -78,12 +78,12 @@ export abstract class Messenger {
   abstract validateScheduleTarget(channelId: string, guildId?: string): Promise<void>;
   abstract sendError(message: string): Promise<void>;
 
-  /**
-   * Request user approval via platform-specific mechanism (e.g. Discord reactions).
-   * Returns true if approved, false if denied.
-   * Throws on timeout.
-   */
-  abstract requestApproval(prompt: string, timeoutMs: number): Promise<boolean>;
+  // A form needs to distinguish an explicit "no" from no answer.
+  abstract requestConfirmation(prompt: string, timeoutMs: number): Promise<boolean | undefined>;
+
+  async requestApproval(prompt: string, timeoutMs: number): Promise<boolean> {
+    return await this.requestConfirmation(prompt, timeoutMs) === true;
+  }
 
   /**
    * Request user input via platform-specific mechanism (e.g. Discord reactions/messages).

@@ -105,10 +105,12 @@ export class DiscordMessenger extends Messenger {
     return this.activeRequest ?? { channelId: this.channelId, requesterId: this.requesterId };
   }
 
-  async requestApproval(prompt: string, timeoutMs: number): Promise<boolean> {
+  async requestConfirmation(prompt: string, timeoutMs: number) {
     const result = await askDiscordQuestion(this.client, this.questionTarget(), { question: prompt },
       { mode: 'confirm', timeoutMs, pause: this.pauseForInput });
-    return result.answer === '✅';
+    if (result.answer === '✅') return true;
+    if (result.answer === '❌') return false;
+    return undefined;
   }
 
   async requestUserInput(question: string, choices?: string[], allowFreeform?: boolean, mode?: 'approval') {
