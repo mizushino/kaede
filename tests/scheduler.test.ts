@@ -77,6 +77,36 @@ test('templates are reloaded at firing, while the destination and raw prompts st
   assert.equal(calls.length, 3);
 });
 
+test('inline prompts and templates share the 64 KiB byte limit across bot and MCP', async t => {
+  const { runtime, standalone, template, calls } = fixture(t);
+  const limit = 'あ'.repeat(21_845) + 'a';
+  const over = limit + 'b';
+  fs.writeFileSync(template, over);
+  for (const scheduler of [runtime, standalone]) {
+    assert.throws(() => scheduler.add({ ...sample, prompt: over }), /64 KiB/);
+    assert.throws(() => scheduler.add({ ...sample, prompt: '@template:daily' }), /template/);
+  }
+  assert.deepEqual(standalone.list(), []);
+  fs.writeFileSync(template, limit);
+  standalone.add({ ...sample, prompt: limit });
+  runtime.add({ ...sample, prompt: '@template:daily' });
+  for (const task of getTasks().values()) await task.execute();
+  assert.deepEqual(calls.map(c => c.prompt), [limit, limit]);
+});
+
+test('oversized legacy entries cannot run or block other tasks and can still be removed', async t => {
+  const { runtime, standalone, file, calls } = fixture(t);
+  const old = standalone.add(sample);
+  const good = standalone.add(sample);
+  fs.writeFileSync(file, JSON.stringify([{ ...old, prompt: 'x'.repeat(65_537) }, good]));
+  t.mock.method(logger, 'error', () => {});
+  runtime.restore();
+  for (const task of getTasks().values()) await task.execute();
+  assert.deepEqual(calls, [good]);
+  assert.ok(runtime.remove(old.id));
+  assert.deepEqual(standalone.list(), [good]);
+});
+
 test('cron and template checks are identical across callers, including unsafe files', t => {
   const { runtime, standalone, template, file } = fixture(t);
   fs.symlinkSync(template, path.join(path.dirname(template), 'linked.md'));

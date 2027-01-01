@@ -7,14 +7,20 @@ import { storageRoot } from './workspace_paths.js';
 
 export type { ScheduleEntry } from './schedule_store.js';
 type ScheduleFireCallback = (entry: ScheduleEntry) => Promise<void>;
+const maxPromptBytes = 64 * 1024;
 
 function resolvePrompt(workspace: string, prompt: string) {
   if (typeof prompt !== 'string') throw new Error('Invalid schedule prompt');
-  if (!prompt.startsWith('@template:')) return prompt;
+  // Validate one entry at registration and at firing. Older oversized entries
+  // must still be removable without suspending every task in the file.
+  if (!prompt.startsWith('@template:')) {
+    if (Buffer.byteLength(prompt, 'utf8') > maxPromptBytes) throw new Error('Schedule prompt exceeds 64 KiB');
+    return prompt;
+  }
   const name = /^@template:([\p{L}\p{N}_-]{1,64})$/u.exec(prompt)?.[1];
   if (!name) throw new Error('Expected @template:<name>');
   try {
-    const text = readText(storageRoot(workspace), 'prompts/schedules/' + name + '.md', 64 * 1024);
+    const text = readText(storageRoot(workspace), 'prompts/schedules/' + name + '.md', maxPromptBytes);
     if (!text) throw new Error();
     return text;
   } catch {
