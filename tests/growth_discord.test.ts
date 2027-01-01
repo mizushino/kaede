@@ -10,6 +10,8 @@ import { Control } from '../src/growth/control.js';
 import type { ActiveRequest } from '../src/core/queue_state.js';
 import { DiscordBot } from '../src/discord/bot.js';
 import { scheduleTarget } from './fixtures/schedule_target.js';
+import { Scheduler } from '../src/core/scheduler.js';
+import { getTasks } from 'node-cron';
 import { sendDiscordMessage } from '../src/discord/delivery.js';
 import { handleGrowthCommand, setupGrowth } from '../src/discord/growth.js';
 
@@ -275,6 +277,42 @@ test('Discord delivers ratings and withdrawals for uncached replies after restar
   } finally { await bot.shutdown(); }
 });
 
+test('removing a job during target validation or agent startup prevents the scheduled turn', async t => {
+  const { open } = scopeFixture(t);
+  const bot = open();
+  const editor = Scheduler.forManagement(path.join(process.env.CONFIG_DIR!, 'schedules.json'));
+  try {
+    await bot['prepareScheduler']();
+    const scheduler = bot['commands']().scheduler!;
+    Object.assign(bot.discord, { user: { id: '1' } });
+    const processMessage = t.mock.fn(async () => {});
+    const openAgent = t.mock.method(bot, 'openAgent', async () => ({ processMessage }));
+    const fetch = t.mock.method(bot.discord.channels, 'fetch', async () => scheduleTarget());
+    const job = { channelId: '33', guildId: '3', cron: '0 0 * * *', prompt: 'scheduled request' };
+    const first = scheduler.add(job);
+    fetch.mock.mockImplementationOnce(async () => {
+      assert.ok(editor.remove(first.id));
+      return scheduleTarget();
+    });
+    await [...getTasks().values()][0].execute();
+    assert.equal(openAgent.mock.callCount(), 0);
+    const second = scheduler.add(job);
+    openAgent.mock.mockImplementationOnce(async () => {
+      assert.ok(editor.remove(second.id));
+      return { processMessage };
+    });
+    await [...getTasks().values()][0].execute();
+    assert.equal(openAgent.mock.callCount(), 1);
+    assert.equal(processMessage.mock.callCount(), 0);
+    scheduler.add(job);
+    await [...getTasks().values()][0].execute();
+    assert.equal(processMessage.mock.callCount(), 1);
+  } finally {
+    editor.dispose();
+    await bot.shutdown();
+  }
+});
+
 test('text and voice share the effective guild scope while GROWTH stays personal', async t => {
   const { open, channels, file } = scopeFixture(t);
   const bot = open();
@@ -378,10 +416,10 @@ test('only guilds selecting global on the same bot share text, voice and clear',
   Object.assign(restarted.discord, { user: { id: '1' } });
   const fetch = t.mock.method(restarted.discord.channels, 'fetch', async () => null);
   const openAgent = t.mock.method(restarted, 'openAgent');
-  await restarted['onScheduleFire'](job);
+  await restarted['onScheduleFire'](job, () => true);
   assert.equal(openAgent.mock.callCount(), 0);
   fetch.mock.mockImplementation(async () => scheduleTarget());
-  await restarted['onScheduleFire'](job);
+  await restarted['onScheduleFire'](job, () => true);
   assert.equal(openAgent.mock.callCount(), 1);
   assert.equal(processSharedMessage.mock.callCount(), 0);
   commands.setSessionScope('2', 'server');

@@ -301,6 +301,34 @@ test('Copilot and MCP validate the same schedule edits and both report missing I
   assert.equal(JSON.parse(other.content[0].text).error, missing.textResultForLlm);
 });
 
+test('a cancelled Copilot or MCP schedule addition cannot commit after channel lookup', async t => {
+  const { root } = fixture(t);
+  const scheduler = Scheduler.forManagement(path.join(root, 'schedules.json'));
+  const entry = { cron: '0 8 * * *', channelId: '123', prompt: 'daily' };
+  for (const adapter of ['copilot', 'mcp']) {
+    const controller = new AbortController();
+    const request = { channelId: '123', signal: controller.signal } as ActiveRequest;
+    const client = { user: { id: '1' }, channels: { fetch: async () => {
+      controller.abort();
+      return scheduleTarget();
+    } } } as unknown as DiscordClient;
+    if (adapter === 'copilot') {
+      const tools = copilotTools({ model: '', request: () => request, messenger: new DiscordMessenger(client, '123'), scheduler });
+      const add = tools.find(tool => tool.name === 'add_schedule')!;
+      const result = await add.handler!(entry as never, {} as never) as { resultType: string };
+      assert.equal(result.resultType, 'failure');
+    } else {
+      const unbind = bindMcpQueue('cancel', request);
+      try {
+        await assert.rejects(createTools(client, scheduler, new FunctionService(root))('add_schedule', entry, 'cancel'),
+          { name: 'AbortError' });
+      } finally { unbind(); }
+    }
+    assert.ok(controller.signal.aborted);
+    assert.deepEqual(scheduler.list(), []);
+  }
+});
+
 test('Copilot rejects invalid send arguments before a pending draft can be queued', async () => {
   const request: ActiveRequest = {
     queue: [{ model: 'test', message: pending, attachments: [], files: [] }],

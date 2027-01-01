@@ -51,6 +51,11 @@ test('standalone MCP and running bot share the latest schedule snapshot without 
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   runtime.dispose();
   assert.equal(getTasks().size, 0);
+  assert.throws(() => runtime.add(sample), /unavailable/);
+  assert.throws(() => runtime.remove(third.id), /unavailable/);
+  runtime.restore();
+  assert.equal(getTasks().size, 0);
+  assert.deepEqual(standalone.list(), [third]);
 });
 
 test('templates are reloaded at firing, while the destination and raw prompts stay private', async t => {

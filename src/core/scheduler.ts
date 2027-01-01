@@ -1,12 +1,13 @@
 import * as cron from 'node-cron';
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { readText } from './customization.js';
 import { logger } from './logger.js';
 import { ScheduleStore, type ScheduleEntry } from './schedule_store.js';
 import { storageRoot } from './workspace_paths.js';
 
 export type { ScheduleEntry } from './schedule_store.js';
-type ScheduleFireCallback = (entry: ScheduleEntry) => Promise<void>;
+type ScheduleFireCallback = (entry: ScheduleEntry, isCurrent: () => boolean) => Promise<void>;
 const maxPromptBytes = 64 * 1024;
 
 function resolvePrompt(workspace: string, prompt: string) {
@@ -32,6 +33,7 @@ export class Scheduler {
   private readonly store: ScheduleStore;
   private readonly tasks = new Map<string, { expression: string; task: cron.ScheduledTask }>();
   private watching = false;
+  private disposed = false;
 
   constructor(
     filePath: string,
@@ -48,7 +50,7 @@ export class Scheduler {
   }
 
   restore() {
-    if (!this.callback) return;
+    if (!this.callback || this.disposed) return;
     if (!this.watching) {
       fs.watchFile(this.store.file, { interval: 1000 }, this.reload);
       this.watching = true;
@@ -57,6 +59,7 @@ export class Scheduler {
   }
 
   add(entry: Parameters<ScheduleStore['add']>[0]): ScheduleEntry {
+    if (this.disposed) throw new Error('Schedule management unavailable');
     resolvePrompt(this.workspace, entry.prompt);
     const saved = this.store.add(entry);
     this.reload();
@@ -64,6 +67,7 @@ export class Scheduler {
   }
 
   remove(id: string): boolean {
+    if (this.disposed) throw new Error('Schedule management unavailable');
     const removed = this.store.remove(id);
     this.reload();
     return removed;
@@ -75,7 +79,7 @@ export class Scheduler {
 
   private readonly reload = () => {
     const callback = this.callback;
-    if (!callback) return;
+    if (!callback || this.disposed) return;
     let active: Map<string, ScheduleEntry>;
     try {
       active = new Map(this.store.read().filter(e => e.enabled).map(e => [e.id, e]));
@@ -99,7 +103,12 @@ export class Scheduler {
             const current = this.store.read().find(item => item.id === id);
             if (!current?.enabled || current.cron !== expression) return;
             const prompt = resolvePrompt(this.workspace, current.prompt);
-            await callback({ ...current, prompt });
+            // Channel lookup and session startup can outlast a cancellation
+            // or a standalone edit. Never run the old prompt at a new target.
+            await callback({ ...current, prompt }, () =>
+              this.tasks.get(id)?.task === task &&
+              isDeepStrictEqual(current, this.store.read().find(item => item.id === id)) &&
+              resolvePrompt(this.workspace, current.prompt) === prompt);
           } catch {
             logger.error('[Scheduler] Scheduled task failed. Check the entry and template.');
           }
@@ -117,6 +126,7 @@ export class Scheduler {
   }
 
   dispose() {
+    this.disposed = true;
     if (this.watching) {
       fs.unwatchFile(this.store.file, this.reload);
       this.watching = false;

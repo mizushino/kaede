@@ -24,12 +24,14 @@ export class ScheduleNotFound extends Error {
 }
 
 export async function manageSchedule(name: typeof SCHEDULE_MANAGEMENT_TOOL_NAMES[number], args: unknown,
-  scheduler: Scheduler | undefined, validate: Messenger['validateScheduleTarget']) {
+  scheduler: Scheduler | undefined, validate: Messenger['validateScheduleTarget'], signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (!scheduler) throw new Error('Schedule management unavailable');
   switch (name) {
     case 'add_schedule': {
       const entry = toolInputs.add_schedule.parse(args);
       await validate(entry.channelId, entry.guildId);
+      signal?.throwIfAborted();
       return { success: true, schedule: scheduler.add(entry) };
     }
     case 'list_schedules':

@@ -29,7 +29,7 @@ export function createTools(discord: Client, scheduler: Scheduler | undefined, f
       case 'remove_schedule':
         try {
           return text(await manageSchedule(name, args, scheduler,
-            (channel, guild) => validateScheduleTarget(discord, channel, guild)));
+            (channel, guild) => validateScheduleTarget(discord, channel, guild), request?.signal));
         } catch (error) {
           if (error instanceof ScheduleNotFound) return { ...text({ error: error.message }), isError: true };
           throw error;

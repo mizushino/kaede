@@ -275,11 +275,11 @@ export abstract class Bot {
     }
     const { Scheduler } = await import('./scheduler.js');
     if (this.shuttingDown) return;
-    this.scheduler = new Scheduler(file, entry => this.onScheduleFire(entry));
+    this.scheduler = new Scheduler(file, (entry, isCurrent) => this.onScheduleFire(entry, isCurrent));
   }
 
   /** Called by Scheduler when a cron job fires. */
-  private async onScheduleFire(entry: import('./scheduler.js').ScheduleEntry): Promise<void> {
+  private async onScheduleFire(entry: import('./scheduler.js').ScheduleEntry, isCurrent: () => boolean): Promise<void> {
     if (this.shuttingDown) return;
     try {
       await this.createMessenger(entry.channelId).validateScheduleTarget(entry.channelId, entry.guildId);
@@ -287,11 +287,12 @@ export abstract class Bot {
       logger.warn(`[BOT] Schedule skipped: check target channel and permissions for "${entry.id}"`);
       return;
     }
-    if (this.shuttingDown) return;
-    logger.log(`[BOT] Schedule fired: "${entry.id}" → ch:${entry.channelId}`);
+    if (this.shuttingDown || !isCurrent()) return;
     // A scheduled task has no Discord requester. Its stored guild ID must
     // never grant access to the server's shared conversation.
     const agent = await this.openAgent(entry.channelId, () => `${this.agentName}_schedule_${entry.channelId}`);
+    if (this.shuttingDown || !isCurrent()) return;
+    logger.log(`[BOT] Schedule fired: "${entry.id}" → ch:${entry.channelId}`);
     const incoming = {
       kind: 'schedule' as const,
       id: `schedule_${entry.id}_${Date.now()}`,
