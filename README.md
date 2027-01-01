@@ -1042,6 +1042,8 @@ pm2 logs kaede
 
 ボット全体の管理 DB は、定期処理の終了時に 1 日 1 回、検査したスナップショットを `CONFIG_DIR/growth-control/local.sqlite.backup` に保存します。`npm run growth -- backup` でも更新できます。同一ディスクの破損や紛失には別途備えてください。
 
+バックアップが残っていて管理 DB が消失または 0 バイトになった場合、集計・診断・定期処理では DB を新規作成しません。次の手順で復旧してください。
+
 1. DB が破損したら `npm run growth -- pause` を実行し、ボットと他の CLI を終了します。
 2. `npm run growth -- recover-db` を実行します。正常な DB は上書きせず、破損ファイルは別名で残します。
 3. `npm run growth -- doctor` で状態を確認し、`npm run growth -- resume` を実行してボットを起動します。復旧当日は実験・コミット枠の二重使用を防ぐため、新たな実験やコミットを停止します。

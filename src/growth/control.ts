@@ -2,7 +2,7 @@ import { growthLimit, growthTimezone } from '../core/growth_settings.js';
 import { botPaths } from '../core/config.js';
 import { GrowthPaused, StopGuard } from './stop.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,6 +10,11 @@ import { storageRoot } from '../core/workspace_paths.js';
 
 export class BudgetExceeded extends Error {}
 export class PermanentFailure extends Error {}
+export class RecoveryRequired extends Error {
+  constructor() {
+    super('管理DBが空または見つかりません。growth pause の後に growth recover-db で復旧してください。');
+  }
+}
 
 function decimal(text: string | undefined) {
   if (!text?.trim()) return;
@@ -50,9 +55,14 @@ export class Control {
       experiments: growthLimit(env, 'GROWTH_MAX_EXPERIMENTS'),
       commits: growthLimit(env, 'GROWTH_MAX_COMMITS_PER_DAY'),
     };
-    const dir = path.dirname(databasePath(env));
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(path.join(dir, 'local.sqlite'), { timeout: 2000 });
+    const file = databasePath(env);
+    // Opening an empty database would turn a recoverable loss into a fresh
+    // installation, whose daily backup would replace the last good snapshot.
+    if (!statSync(file, { throwIfNoEntry: false })?.size && existsSync(file + '.backup')) {
+      throw new RecoveryRequired();
+    }
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(file, { timeout: 2000 });
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS usage(day TEXT, kind TEXT, n INTEGER, PRIMARY KEY(day,kind));
       CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT);

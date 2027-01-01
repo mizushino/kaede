@@ -6,7 +6,7 @@ import { checkInSandbox } from './verification.js';
 import { mkdir, statfs, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { validate } from 'node-cron';
-import { Control, control, pricing } from './control.js';
+import { Control, control, pricing, RecoveryRequired } from './control.js';
 import { isPaused } from './stop.js';
 import { loadGrowthConfig } from './runner.js';
 import { archiveDir } from './maintenance.js';
@@ -41,9 +41,9 @@ export async function diagnosis(env: NodeJS.ProcessEnv) {
     try {
       const detail = await fn();
       rows.push('✅ ' + name + (detail ? '　' + detail : ''));
-    } catch {
+    } catch (error) {
       // No raw exceptions, host paths, remotes, credentials or source content.
-      rows.push('⚠️ ' + name + 'を確認してください');
+      rows.push('⚠️ ' + (error instanceof RecoveryRequired ? error.message : name + 'を確認してください'));
     }
   }
   await inspect('スケジュール', async () => {

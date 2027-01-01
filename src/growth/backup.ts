@@ -7,7 +7,10 @@ import { isPaused } from './stop.js';
 import { storageRoot } from '../core/workspace_paths.js';
 
 function valid(file: string) {
-  const db = new DatabaseSync(storageRoot(file, true), { readOnly: true });
+  const checked = storageRoot(file, true);
+  // SQLite considers a zero-byte file a valid, uninitialized database.
+  if (fs.statSync(checked).size === 0) return false;
+  const db = new DatabaseSync(checked, { readOnly: true });
   try {
     if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') return false;
     for (const table of ['state', 'usage', 'changes', 'attempts']) db.prepare('SELECT * FROM '+table+' LIMIT 1').get();

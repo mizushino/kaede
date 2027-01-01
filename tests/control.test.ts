@@ -211,6 +211,31 @@ test('legacy totals preserve recorded fees without guessing how many calls were 
   assert.doesNotMatch(mixed, /トークン未計測/);
 });
 
+for (const damage of ['empty', 'missing']) {
+  test('a snapshot prevents control database reinitialization when the file is ' + damage, async t => {
+    const env = fixture(t);
+    const file = databasePath(env);
+    await withControl(env, async run => {
+      run.set('goal', 'original');
+      backupControl(env, run);
+    });
+    const snapshot = fs.readFileSync(file + '.backup');
+    if (damage === 'empty') fs.truncateSync(file);
+    else fs.unlinkSync(file);
+    await assert.rejects(withControl(env, async run => backupControl(env, run)), /recover-db/);
+    setPaused(env, true);
+    assert.throws(() => monthly(env), /recover-db/);
+    assert.match(await diagnosis(env), /recover-db/);
+    assert.equal(fs.statSync(file, { throwIfNoEntry: false })?.size, damage === 'empty' ? 0 : undefined);
+    assert.deepEqual(fs.readFileSync(file + '.backup'), snapshot);
+    recoverControl(env);
+    const damaged = fs.readdirSync(path.dirname(file)).filter(f => f.startsWith('local.sqlite.damaged-'));
+    assert.equal(damaged.length, damage === 'empty' ? 1 : 0);
+    setPaused(env, false);
+    await withControl(env, async run => assert.equal(run.get('goal'), 'original'));
+  });
+}
+
 test('recovery while stopped freezes only experiments and commits for the rest of the day', async t => {
   const env = fixture(t);
   t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: 'null' } }] }));
