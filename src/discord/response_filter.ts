@@ -83,8 +83,9 @@ export class ResponseFilter {
   }
 
   setOverride(channelId: string, mode: ResponseMode, keywords?: string[]) {
-    const words = keywords === undefined ? this.overrides?.[channelId]?.keywords : cleanKeywords(keywords);
-    this.commit(channelId, mode === 'keyword' && words?.length ? { mode, keywords: words } : { mode });
+    const requested = mode === 'keyword' && keywords ? cleanKeywords(keywords) : undefined;
+    const words = requested?.length ? requested : this.overrides?.[channelId]?.keywords;
+    this.commit(channelId, words?.length ? { mode, keywords: words } : { mode });
   }
 
   clearOverride(channelId: string) {

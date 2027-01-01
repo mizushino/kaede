@@ -435,6 +435,28 @@ test('both watch entry points retain omitted keywords and reset to the bot defau
   assert.match(await slash('keyword'), /default/);
 });
 
+test('watch mode changes retain channel keywords across restarts until an explicit reset', async t => {
+  const dir = fixture(t);
+  process.env.RESPONSE_KEYWORDS = 'default';
+  await watchCommands(new ResponseFilter(dir)).slash('keyword', 'Local, Custom');
+  for (const mode of ['off', 'mention', 'all']) {
+    const before = watchCommands(new ResponseFilter(dir));
+    assert.equal(await before.text(mode + ' ignored'), '✅');
+    const reloaded = new ResponseFilter(dir);
+    assert.equal(reloaded.getEffectiveMode('1'), mode);
+    assert.deepEqual(reloaded.getEffectiveKeywords('2'), ['default']);
+    assert.match(await watchCommands(reloaded).slash('keyword'), /local, custom/);
+    await watchCommands(reloaded).slash(mode);
+    assert.equal(await watchCommands(new ResponseFilter(dir)).text('keyword'), '✅');
+    assert.deepEqual(new ResponseFilter(dir).getEffectiveKeywords('1'), ['local', 'custom']);
+  }
+  const { slash, text } = watchCommands(new ResponseFilter(dir));
+  assert.match(await slash('keyword', ' , '), /local, custom/);
+  await text('off');
+  await slash('reset');
+  assert.match(await watchCommands(new ResponseFilter(dir)).slash('keyword'), /default/);
+});
+
 test('long watch lists fit a private reply and a rejected attachment only retries the count', async t => {
   const dir = fixture(t);
   const filter = new ResponseFilter(dir);

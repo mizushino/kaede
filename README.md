@@ -364,7 +364,7 @@ RESPONSE_KEYWORDS=かえで,Kaede
 SESSION_SCOPE=server
 ```
 
-キーワードはカンマ区切りで、大文字と小文字を区別せず部分一致で判定します。`/watch keyword` と `!watch keyword` でキーワードを省略すると、現在のチャンネルのキーワードを維持します。指定がなければ `RESPONSE_KEYWORDS` を使います。既定のキーワードに戻すには `/watch reset` の後に `/watch keyword` を実行してください。
+キーワードはカンマ区切りで、大文字と小文字を区別せず部分一致で判定します。`off`、`mention`、`all` に切り替えても、チャンネルのキーワードは保持されます。`/watch keyword` と `!watch keyword` でキーワードを省略すると、保存済みのキーワードを使います。未設定の場合は `RESPONSE_KEYWORDS` を使います。既定のキーワードに戻すには `/watch reset` の後に `/watch keyword` を実行してください。
 
 `/watch keyword` の確認文が 2,000 文字を超える場合は、本人だけに件数を表示し、一覧を `keywords.txt` に添付します。添付できなかった場合は件数だけを再送します。
 
