@@ -10,6 +10,7 @@ import type { BaseAgent } from '../src/providers/base_agent.js';
 import { McpAgent } from '../src/providers/mcp_agent.js';
 import { ClaudeAgent } from '../src/providers/claude_agent.js';
 import { ClaudeCodeProvider } from '../src/providers/claude.js';
+import { CodexCodeProvider } from '../src/providers/codex.js';
 import { CodexAgent } from '../src/providers/codex_agent.js';
 import { CopilotAgent } from '../src/providers/copilot_agent.js';
 import { AntigravityAgent } from '../src/providers/antigravity_agent.js';
@@ -63,6 +64,29 @@ test('Copilot asks for one missing chat delivery without repeating actions or br
   assert.equal((await stop())?.decision, 'block');
   next.deferred = true;
   assert.equal((await tool('send_message'))?.permissionDecision, 'deny');
+});
+
+test('Claude and Codex apply the policy and session override at the SDK boundary', async t => {
+  const original = process.env;
+  process.env = {};
+  t.after(() => { process.env = original; });
+  const messenger = { clearStatus() {}, stopTyping() {} } as Messenger;
+  const context = { messenger, channelId: '2', workspaceDir: os.tmpdir(), sessionKey: 'chat' };
+  const claude = new ClaudeCodeProvider(context);
+  const codex = new CodexCodeProvider(context);
+  t.after(() => { claude.dispose(); codex.dispose(); });
+  const efforts: (string | undefined)[] = [];
+  claude['runTurn'] = async (_prompt, _options, _model, effort) => { efforts.push(effort); };
+  process.env.AGENT_REASONING_EFFORT = ' HIGH ';
+  for (const reasoningEffort of [undefined, 'low', ''] as const) {
+    const options = { reasoningEffort };
+    await claude.sendPrompt('test', options);
+    assert.equal(codex['buildThreadOptions'](options).modelReasoningEffort, reasoningEffort || 'high');
+  }
+  process.env.AGENT_REASONING_EFFORT = 'minimal';
+  await claude.sendPrompt('test');
+  assert.deepEqual(efforts, ['high', 'low', 'high', undefined]);
+  assert.equal(codex['buildThreadOptions'](undefined).modelReasoningEffort, 'minimal');
 });
 
 test('Claude retries a rejected model only before any tool, delivery or correction', async () => {

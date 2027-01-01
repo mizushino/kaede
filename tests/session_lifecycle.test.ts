@@ -584,7 +584,7 @@ createInterface({input:process.stdin}).on('line', line => {
 `, { mode: 0o700 });
   const records = () => fs.readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l));
   const failures = t.mock.fn();
-  const onTool = t.mock.fn();
+  const onTool = t.mock.fn((): void => {});
   context.messenger = { clearStatus() {}, stopTyping() {}, setStatus: onTool, onToolFailure: failures } as unknown as Messenger;
   const file = sessionFile('codex-threads', context.sessionKey);
   const options = { model: 'test', reasoningEffort: 'low' as const };
