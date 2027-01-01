@@ -1,20 +1,15 @@
-import { excerpt, normalize, type Skill, type Experience, type Proposal } from './skills.js';
+import { excerpt, type Skill, type Experience, type Proposal } from './skills.js';
 import { defaultVocabulary } from './materials.js';
+import { maxTriggers, normalize, triggerPositions } from './triggers.js';
 
 type Step = Proposal['steps'][number];
 
-// Treat workspace keywords as literal text. Keep English operations such
-// as "sum" from matching an unrelated word like "summary".
 function match(question: string, words: string[]) {
-  const text = normalize(question);
-  const tokens = Array.from(text.matchAll(/\b[a-z]+\b/g));
+  const locate = triggerPositions(question);
   let first = Infinity;
   let matched: string | undefined;
   for (const word of words) {
-    const needle = normalize(word);
-    const position = /^[a-z]+$/.test(needle)
-      ? tokens.find(token => token[0] === needle)?.index ?? -1
-      : text.indexOf(needle);
+    const position = locate(word);
     if (position !== -1 && position < first) {
       first = position;
       matched = word;
@@ -111,7 +106,7 @@ export function localPlan(events: Experience[], skills: Skill[] = [], curious = 
       || (e.feedback === 'up' && e.answer ? '過去の好評例（事実は再確認） ' + e.answer : reason + 'を踏まえ、' + operations[steps[0]]);
     return {
       source: e.id, goal: triggers[0] + 'の回答を改善（' + reason + '）',
-      triggers: triggers.slice(0, 4), steps: steps.slice(0, 5), lesson: lesson.slice(0, 160),
+      triggers: triggers.slice(0, maxTriggers), steps: steps.slice(0, 5), lesson: lesson.slice(0, 160),
     };
   }
   if (!curious) return null;
@@ -128,7 +123,7 @@ export function localPlan(events: Experience[], skills: Skill[] = [], curious = 
     if (!usable.includes(trigger)) continue;
     return {
       source: fresh.id, goal: '好奇心からの提案　' + trigger + 'の依頼に共通する手順を試す',
-      lesson: operations[step], triggers: usable.slice(0, 4), steps: [step],
+      lesson: operations[step], triggers: usable.slice(0, maxTriggers), steps: [step],
     };
   }
   return null;

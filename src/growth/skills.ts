@@ -1,9 +1,10 @@
 import { sensitive, unsafeLesson } from './review.js';
 import { operations, operationKey, description } from './materials.js';
+import { canonicalTriggers, maxTriggers, normalize, onlyPartialWordMatch, triggerPositions } from './triggers.js';
 import type { Evidence } from './model.js';
 import { z } from 'zod';
 
-export { sensitive, operations };
+export { normalize, sensitive, operations };
 
 // The learner can compose these operations. It never supplies code, paths,
 // regular expressions, permissions or the expected answers to the replay tests.
@@ -12,7 +13,7 @@ export const proposalSchema = z.strictObject({
   source: z.string().regex(/^\d+$/),
   goal: shortText,
   lesson: shortText,
-  triggers: z.array(z.string().trim().min(1).max(40).refine(t => t.length >= 2 || t === '傘')).min(1).max(4),
+  triggers: z.array(z.string().trim().min(1).max(40).refine(t => t.length >= 2 || t === '傘')).min(1).max(maxTriggers),
   steps: z.array(operationKey).max(5),
 });
 // A proposal from an AI must first pass proposalSchema. Only the local
@@ -74,17 +75,16 @@ export function excerpt(text: string): string {
   return text.replace(/<[@#][!&]?\d+>/g, '').replace(/\s+/g, ' ').trim();
 }
 
-export const normalize = (s: string) => s.normalize('NFKC').toLowerCase();
-
 const day = 86_400_000;
 
 function topic(skill: Skill) {
-  return JSON.stringify([...new Set(skill.triggers.map(normalize))].sort());
+  return JSON.stringify(canonicalTriggers(skill.triggers));
 }
 
 function validity(skill: Skill, now: number) {
   const text = [skill.goal, skill.lesson, ...skill.triggers, ...(skill.descriptions ?? [])].join(' ');
   if (unsafeLesson(text) || sensitive(text) || falseEquality(text)) return '安全上の理由で停止';
+  if (onlyPartialWordMatch(skill.example, skill.triggers)) return '例題の英単語と検索語が一致しないため停止';
   if (skill.disputed) return '訂正または低評価で停止';
   const duration = /最新|今日|現在|時点|ニュース|天気|価格|料金|バージョン|current|latest/i.test(text) ? 7 : 90;
   const verified = skill.confirmed ?? skill.adopted ?? skill.created;
@@ -115,10 +115,10 @@ export function recall(skills: Skill[], question: string): Skill[] {
 }
 
 function match(skills: Skill[], question: string) {
-  const text = normalize(question);
+  const locate = triggerPositions(question);
   return skills.map(skill => ({
     skill,
-    match: Math.max(0, ...skill.triggers.map(t => text.includes(normalize(t)) ? t.length : 0)),
+    match: Math.max(0, ...skill.triggers.map(t => locate(t) >= 0 ? t.length : 0)),
   })).filter(row => row.match)
     .sort((a, b) => b.match - a.match || b.skill.confidence - a.skill.confidence || b.skill.lastUsed - a.skill.lastUsed)
     .slice(0, 3).map(row => row.skill);

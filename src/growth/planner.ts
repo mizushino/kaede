@@ -5,6 +5,7 @@ import { isVoiceExperience, operations, proposalSchema, sensitive, voiceContext,
 import { loadVocabulary } from './materials.js';
 import { checkDiscordSkills } from './discord_skills.js';
 import { goalInstructions, selectedInterest } from './strategy.js';
+import { maxTriggers } from './triggers.js';
 
 export function createPlanner(env: NodeJS.ProcessEnv): Planner {
   const curious = curiosityEnabled(env);
@@ -57,7 +58,7 @@ export function createPlanner(env: NodeJS.ProcessEnv): Planner {
       'Return only JSON null if no improvement is justified, otherwise a single JSON object.',
       'Use exactly these five fields: {"source":"0","goal":"...","lesson":"...","triggers":["..."],"steps":["verify"]}.',
       'Copy source exactly from one events[].id as a quoted string. goal and lesson are short Japanese strings, up to 160 characters.',
-      'triggers is an array of 1-4 literal topics (2-40 characters), one must match the original question.',
+      'triggers is an array of 1-' + maxTriggers + ' distinct literal topics (2-40 characters). At least one must match the original question. Match English words only as whole words.',
       'steps is an ordered array of up to five keys from vocabulary.procedures.',
     ].filter(Boolean).join('\n'), {
       events: observations, vocabulary: {

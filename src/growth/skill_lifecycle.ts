@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { normalize, previewSchema, replay, sensitive, skillStates, type Experience, type Proposal, type Skill } from './skills.js';
+import { previewSchema, replay, sensitive, skillStates, type Experience, type Proposal, type Skill } from './skills.js';
+import { canonicalTriggers, maxTriggers, normalize } from './triggers.js';
 import type { Evaluation, Profile, ProfileReport, SkillMirror } from './profile_store.js';
 
 export function report(profile: Profile, status: ProfileReport['status'], goal: string, score?: Evaluation) {
@@ -61,7 +62,7 @@ export function applyReview(p: Profile, batch: Experience[], proposal: Proposal 
   const now = Date.now();
   const skill = { ...proposal, example: current.question, created: now, adopted: now, lastUsed: 0, confidence: 0.5 };
   const key = fingerprint(skill);
-  const duplicate = p.rejected?.includes(key) || [...p.skills, ...(p.archive ?? [])].some(s =>
+  const duplicate = wasRejected(p, skill) || [...p.skills, ...(p.archive ?? [])].some(s =>
     s.source === skill.source || fingerprint(s) === key);
   const score = replay(p.skills, skill);
   current.reviewed = true;
@@ -74,8 +75,32 @@ export function applyReview(p: Profile, batch: Experience[], proposal: Proposal 
   return 'adopted';
 }
 
+function skillKey(s: Skill, triggers: string[]) {
+  const data = [triggers, normalize(s.lesson), s.steps, ...(s.descriptions ?? [])];
+  return createHash('sha256').update(JSON.stringify(data)).digest('hex');
+}
+
 export function fingerprint(s: Skill) {
-  return createHash('sha256').update(JSON.stringify([s.triggers.map(normalize).sort(), normalize(s.lesson), s.steps, ...(s.descriptions ?? [])])).digest('hex');
+  return skillKey(s, canonicalTriggers(s.triggers));
+}
+
+// Previous profiles kept only the digest of a sorted list, including repeats.
+// With up to four terms there are at most six lists for a given set.
+function* storedLists(terms: string[], slots = maxTriggers): Generator<string[]> {
+  if (!terms.length) { yield []; return; }
+  const [first, ...rest] = terms;
+  for (let n = 1; n <= slots - rest.length; n++) {
+    const prefix = Array<string>(n).fill(first);
+    for (const suffix of storedLists(rest, slots - n)) yield [...prefix, ...suffix];
+  }
+}
+
+export function wasRejected(p: Profile, skill: Skill) {
+  if (!p.rejected?.length) return false;
+  for (const terms of storedLists(canonicalTriggers(skill.triggers))) {
+    if (p.rejected.includes(skillKey(skill, terms))) return true;
+  }
+  return false;
 }
 
 // Age alone triggers automatic replay. Corrections and poor ratings still

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { explicitPlan } from './local_plan.js';
 import type { Profile } from './profile_store.js';
-import { fingerprint, poorlyRated } from './skill_lifecycle.js';
-import { normalize, previewSchema, recall, usable, type Experience, type Skill } from './skills.js';
+import { poorlyRated, wasRejected } from './skill_lifecycle.js';
+import { previewSchema, recall, usable, type Experience, type Skill } from './skills.js';
+import { normalize, triggerPositions } from './triggers.js';
 
 const privateOnly = /ここ(?:で|の話)?(?:だけ|限定|のみ)|この(?:チャンネル|スレッド|通話|部屋|サーバー)|(?:私|僕|俺|自分)(?:に|の時|のとき|向け)?(?:だけ|限定|のみ|専用)|内緒|口外|他(?:の|では|の人に).{0,12}(?:言わない|使わない|共有しない)|this (?:channel|thread|server) only|only (?:for|to) me|just for me/i;
 const identifying = /<[@#]|@(?:everyone|here)|\d{9,}|\d{2,4}[-ー ]\d{2,4}[-ー ]\d{4}|電話番号|自宅住所|メールアドレス|本名|暗証番号|合言葉/;
@@ -54,11 +55,11 @@ export class SkillSharing {
   matching(p: Profile, user: string, question: string) {
     const shared: Skill[] = [];
     const owner = this.channelId + '/' + user;
-    const text = normalize(question);
+    const locate = triggerPositions(question);
     for (const [key, skills] of this.shared) {
       if (key === owner) continue;
       for (const skill of skills) {
-        if (skill.triggers.some(trigger => text.includes(normalize(trigger)))) shared.push({ ...skill });
+        if (skill.triggers.some(trigger => locate(trigger) >= 0)) shared.push({ ...skill });
       }
     }
     if (!shared.length) return recall(p.skills, question);
@@ -67,7 +68,7 @@ export class SkillSharing {
     for (const skill of shared) {
       if (rated.some(e => e.correction && e.at >= (skill.confirmed ?? 0) && e.used?.includes(skill.source)) ||
           poorlyRated(skill, rated, skill.confidence) ||
-          p.rejected?.includes(fingerprint(skill))) skill.disputed = true;
+          wasRejected(p, skill)) skill.disputed = true;
     }
     // Reuse recall's replacement, safety, expiry, ranking and three-hint cap.
     // On equal timestamps the requester's own procedure wins.
