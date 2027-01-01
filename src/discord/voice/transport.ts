@@ -28,7 +28,7 @@ interface Hooks {
   volume?(): number;
   input?(userId: string, state: VoiceInput): void;
   startRecognition?(userId: string): Recognition | undefined;
-  utterance(userId: string, pcm: Buffer, recognition?: Recognition): void;
+  utterance(userId: string, pcm: Buffer, recognition: Recognition | undefined, startedAt: number): void;
   disconnected(): void;
   error(): void;
 }
@@ -73,6 +73,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
   const decoder = new OpusCodec(16_000, 2);
   const frames: Buffer[] = [];
   let bytes = 0, voiced = 0, quiet = 0, peakRms = 0;
+  let startedAt = 0;
   let segmented = false, switched = false;
   let recognition: Recognition | undefined;
   let sent = 0, sentBytes = 0, previewed = false;
@@ -104,7 +105,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     if (hooks.allowed(userId)) {
       if (voiced >= MIN_VOICE_BYTES) {
         send();
-        hooks.utterance(userId, Buffer.concat(frames, bytes), recognition);
+        hooks.utterance(userId, Buffer.concat(frames, bytes), recognition, startedAt);
         recognition = undefined; // The queue owns this stream now.
       } else {
         hooks.input?.(userId, 'quiet');
@@ -162,6 +163,9 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     // Keep the gate low on quiet microphones, but let ordinary background
     // noise count as silence after a louder voice. Preserve soft consonants.
     if (rms > Math.max(MIN_RMS, Math.min(100, peakRms * 0.05))) {
+      // A question can start during the silence wait. Timestamp the first
+      // voiced frame, excluding pre-roll and retaining it across short pauses.
+      if (!voiced) startedAt = performance.now();
       // A few quiet packets can precede a gap. They keep the subscription
       // alive but must not restart the silence wait for this utterance.
       if (utteranceEnd) utteranceEnd.refresh();

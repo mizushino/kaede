@@ -35,9 +35,9 @@ const spoken = new Map<AbortSignal, PendingQuestion & { since: number }>();
 
 // Only the original participant in the same call may answer a spoken question.
 // Approval prompts never install a voice handler.
-export function consumeVoiceAnswer(channelId: string, userId: string, signal: AbortSignal, at: number, text: string) {
+export function consumeVoiceAnswer(channelId: string, userId: string, signal: AbortSignal, startedAt: number, text: string) {
   const match = spoken.get(signal);
-  if (signal.aborted || !match || match.channelId !== channelId || match.requesterId !== userId || at < match.since) return false;
+  if (signal.aborted || !match || match.channelId !== channelId || match.requesterId !== userId || startedAt < match.since) return false;
   return match.accept(text.replace(/[。！？]+$/u, '').trim() || text);
 }
 

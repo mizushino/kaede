@@ -43,7 +43,7 @@ test('Opus keeps simultaneous speakers and playback independent across 120 ms pa
 
 // Use the actual library for the receiver, Opus streams, and player, but no Discord gateway or UDP.
 function fixture(t: TestContext, volume?: () => number, startRecognition?: (id: string) => Recognition) {
-  const outgoing: Buffer[] = [], incoming: [string, Buffer, Recognition?][] = [];
+  const outgoing: Buffer[] = [], incoming: [string, Buffer, Recognition | undefined, number][] = [];
   const sendPacket = t.mock.fn(), input = t.mock.fn();
   const blocked = new Set(['bot']);
   const disconnected = t.mock.fn(), error = t.mock.fn();
@@ -53,7 +53,7 @@ function fixture(t: TestContext, volume?: () => number, startRecognition?: (id: 
   const voice = connectVoice(channel, {
     participants: () => ['speaker', 'other', 'bot'],
     input, volume, startRecognition, disconnected, error,
-    allowed: id => !blocked.has(id), utterance: (id, samples, stream) => incoming.push([id, samples, stream]),
+    allowed: id => !blocked.has(id), utterance: (...args) => incoming.push(args),
   });
   t.after(() => voice.destroy());
   const connection = getVoiceConnection('guild')!;
@@ -424,6 +424,32 @@ test('VOICE_SILENCE_MS applies to decoded silence, packet gaps and idle cleanup'
   t.mock.timers.tick(20);
   assert.equal(gap.destroyed, true);
   assert.equal(incoming.length, 2);
+});
+
+test('utterances carry the first voiced frame time across pre-roll, pauses and segmentation', async t => {
+  mockRefreshableTimers(t);
+  mockDecodedFrames(t);
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const { online, start, incoming } = fixture(t);
+  online();
+  const user = start('speaker')!;
+  await setImmediate();
+  for (let i = 0; i < 5; i++) user.push(silence);
+  now = 200;
+  user.push(tone);
+  now = 220;
+  for (let i = 0; i < 5; i++) user.push(tone);
+  for (let i = 0; i < 5; i++) user.push(silence);
+  now = 420;
+  user.push(tone);
+  for (let i = 0; i < 15; i++) user.push(silence);
+  assert.equal(incoming[0][3], 200);
+  now = 740;
+  for (let i = 0; i < 6; i++) user.push(tone);
+  now = 1140;
+  t.mock.timers.tick(300);
+  assert.equal(incoming[1][3], 740);
 });
 
 test('trailing silence counts towards the default 300 ms deadline even when packets stop', async t => {

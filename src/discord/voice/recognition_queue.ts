@@ -2,7 +2,7 @@ import { logger } from '../../core/logger.js';
 import type { Speaker } from './speaker.js';
 import type { Recognition, Speech } from './speech.js';
 
-type Clip = { speaker: Speaker; pcm: Buffer; at: number; recognition?: Recognition };
+type Clip = { speaker: Speaker; pcm: Buffer; startedAt: number; queuedAt: number; recognition?: Recognition };
 
 // Serialize ASR within a call, independently of pending AI turns and playback.
 export class RecognitionQueue {
@@ -12,14 +12,14 @@ export class RecognitionQueue {
 
   constructor(
     private readonly speech: Pick<Speech, 'transcribe'>,
-    private readonly transcript: (speaker: Speaker, at: number, text: string) => void,
+    private readonly transcript: (speaker: Speaker, startedAt: number, text: string) => void,
   ) {}
 
   get busy() { return this.running; }
 
-  enqueue(speaker: Speaker, pcm: Buffer, recognition?: Recognition) {
+  enqueue(speaker: Speaker, pcm: Buffer, recognition: Recognition | undefined, startedAt: number) {
     if (this.waiting.length >= 3) this.waiting.shift()?.recognition?.cancel();
-    this.waiting.push({ speaker, pcm, at: performance.now(), recognition });
+    this.waiting.push({ speaker, pcm, startedAt, queuedAt: performance.now(), recognition });
     if (!this.running) void this.drain();
   }
 
@@ -45,8 +45,8 @@ export class RecognitionQueue {
     this.running = true;
     try {
       while (this.waiting.length) {
-        const { speaker, pcm, at, recognition } = this.waiting.shift()!;
-        if (!speaker.active || performance.now() - at > 30_000) {
+        const { speaker, pcm, startedAt, queuedAt, recognition } = this.waiting.shift()!;
+        if (!speaker.active || performance.now() - queuedAt > 30_000) {
           recognition?.cancel();
           continue;
         }
@@ -57,13 +57,13 @@ export class RecognitionQueue {
           const heard = (streamed ?? await this.speech.transcribe(pcm, speaker.signal)).trim();
           if (!speaker.active) continue;
           // Include queueing after segmentation. Keep only call-wide totals.
-          const waitMs = performance.now() - at;
+          const waitMs = performance.now() - queuedAt;
           if (streamed === undefined) this.stats.offline++;
           else this.stats.streamed++;
           this.stats.waitMs += waitMs;
           this.stats.maxMs = Math.max(this.stats.maxMs, waitMs);
           if (!heard) speaker.report('音声は届きましたが、言葉を聞き取れませんでした。');
-          else this.transcript(speaker, at, heard);
+          else this.transcript(speaker, startedAt, heard);
         } catch {
           if (!speaker.signal.aborted) speaker.report('音声認識に失敗しました。');
         }

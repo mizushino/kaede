@@ -127,7 +127,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
   }
   const setVoice = (value: string, id = '3', server = guild) => command('set', id, server, undefined, value);
   const setVolume = (value: number, id = '3', server = guild) => command('volume', id, server, undefined, value);
-  const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text));
+  const talk = (text: string, id = '1') => hooks.utterance(id, Buffer.from(text), undefined, performance.now());
   return { ctx, client, guild, channel, send, move, restart, command, choices, setVoice, setVolume, workspace, speech, connect, transport,
     get voice() { return voice; }, get hooks() { return hooks; }, conversation, played, talk };
 }
@@ -972,7 +972,7 @@ test('only participants start ASR, queued streams finish once and only unavailab
   assert.equal(f.hooks.startRecognition!('99'), undefined);
   assert.equal(start.mock.callCount(), 0);
   for (const text of ['未確定', '無音', '音声全体']) {
-    f.hooks.utterance('1', Buffer.from(text), f.hooks.startRecognition!('1'));
+    f.hooks.utterance('1', Buffer.from(text), f.hooks.startRecognition!('1'), performance.now());
   }
   assert.equal(f.conversation.mock.callCount(), 0);
   assert.deepEqual(streams.map(s => s.finish.mock.callCount()), [1, 0, 0]);
@@ -993,7 +993,7 @@ test('queue overflow cancels the discarded stream and rejoining cannot revive an
   const start = t.mock.fn((_signal: AbortSignal) => recognition(t, pending.promise));
   f.speech.startRecognition = start;
   await f.command('join');
-  for (let i = 0; i < 5; i++) f.hooks.utterance('1', Buffer.from('古い音声'), f.hooks.startRecognition!('1'));
+  for (let i = 0; i < 5; i++) f.hooks.utterance('1', Buffer.from('古い音声'), f.hooks.startRecognition!('1'), performance.now());
   const dropped = start.mock.calls[1].result!;
   assert.equal(dropped.cancel.mock.callCount(), 1);
   assert.equal(dropped.finish.mock.callCount(), 0);
@@ -1020,7 +1020,7 @@ test('admin leave cancels active synthesis and drops other speakers’ queued au
   f.speech.transcribe = () => transcribing.promise;
   f.talk('認識中', '2');
   const queued = recognition(t, '破棄');
-  f.hooks.utterance('3', Buffer.from('破棄'), queued);
+  f.hooks.utterance('3', Buffer.from('破棄'), queued, performance.now());
   await f.command('leave', '3');
   assert.ok(signal.aborted);
   assert.equal(queued.cancel.mock.callCount(), 1);
@@ -1585,6 +1585,33 @@ test('interrupt during synthesis cancels stale audio and only the latest replace
   pending.resolve(Buffer.from('もう無効な音声'));
   assert.deepEqual(await Promise.all([first, second, last]), [false, false, true]);
   assert.deepEqual(f.played, ['最新。']);
+});
+
+test('an utterance awaiting silence when a question starts remains a separate turn', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const log = t.mock.method(logger, 'log', () => {});
+  const { f, message, voice } = await playbackFixture(t);
+  const startedAt = now;
+  now = 1200;
+  const question = askDiscordQuestion(f.client as unknown as Client, {
+    channelId: message.channelId, requesterId: message.requesterId,
+    voice: { ...voice, sourceId: message.id },
+  }, { question: 'どの地域ですか？' }, { timeoutMs: 1000 });
+  await setImmediate();
+  assert.deepEqual(f.played, ['どの地域ですか？']);
+  now = 1400;
+  f.hooks.utterance('1', Buffer.from('大阪。'), recognition(t, '大阪。'), startedAt);
+  await setImmediate();
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['開始', '大阪。']);
+  now = 1500;
+  f.talk('東京。');
+  await setImmediate();
+  assert.equal((await question).answer, '東京');
+  assert.equal(f.conversation.mock.callCount(), 2);
+  f.voice.leave(f.guild.id);
+  // The 400 ms before segmentation must not appear in ASR waiting time.
+  assert.ok(log.mock.calls.some(c => /発話確定後の待ち時間は平均 0 ms、最大 0 ms/.test(c.arguments.join(' '))));
 });
 
 test('a caller can answer during the question but not during the reply ahead of it', async t => {

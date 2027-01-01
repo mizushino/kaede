@@ -237,7 +237,7 @@ export class VoiceChat {
     const room: Room = {
       channel, speakers: new Map([[userId, speaker]]), optedOut: new Set(optedOut), announcing: false,
       connected: false, pending: 0, reported,
-      recognition: new RecognitionQueue(this.speech, (speaker, at, heard) => this.submit(room, speaker, at, heard)),
+      recognition: new RecognitionQueue(this.speech, (speaker, startedAt, heard) => this.submit(room, speaker, startedAt, heard)),
       playback: new PlaybackQueue({
         synthesis: () => this.speech.forVoice(this.currentVoice(guildId)),
         play: (...args) => room.transport!.play(...args),
@@ -266,11 +266,11 @@ export class VoiceChat {
           const current = room.speakers.get(id);
           if (room.connected && current?.active) return this.speech.startRecognition?.(current.signal);
         },
-        utterance: (id, pcm, recognition) => {
+        utterance: (id, pcm, recognition, startedAt) => {
           const current = room.speakers.get(id);
           if (!room.connected || !current?.active) return recognition?.cancel();
           room.idle.refresh();
-          room.recognition.enqueue(current, pcm, recognition);
+          room.recognition.enqueue(current, pcm, recognition, startedAt);
         },
         disconnected: () => this.end(room),
         error: () => this.problem(room, '音声の接続または変換'),
@@ -354,10 +354,10 @@ export class VoiceChat {
     logger.warn('[Voice] ' + room.problem);
   }
 
-  private submit(room: Room, speaker: Speaker, at: number, heard: string) {
+  private submit(room: Room, speaker: Speaker, startedAt: number, heard: string) {
     const { userId, signal } = speaker;
     // Keep ASR available while the agent waits for a spoken clarification.
-    if (consumeVoiceAnswer(room.channel.id, userId, signal, at, heard)) {
+    if (consumeVoiceAnswer(room.channel.id, userId, signal, startedAt, heard)) {
       speaker.report('回答を受け付けました。');
       return;
     }
