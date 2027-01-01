@@ -109,6 +109,44 @@ test('independent counters survive interleaved sends and a retry is suppressed o
   assert.deepEqual(counter.getLogs().map(row => [row.model, row.sent]), [['test:default', 1], ['other', 2]]);
 });
 
+for (const end of ['voice leave', 'session clear']) {
+  test(end + ' interrupts a pending retry before the next session action', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const voice = new AbortController();
+    const failed = t.mock.fn();
+    const sent: string[] = [];
+    const { agent, errors } = fixture(t, async (request, data) => {
+      sent.push(data[0].content);
+      if (sent.length === 1) throw new Error('temporary');
+      request.meter.sentMessages();
+    });
+    const turn = agent.processMessage({
+      ...input, growth: { hints: [], failure: failed },
+      ...(end === 'voice leave' && { kind: 'voice' as const, voice: { signal: voice.signal, failed, speak() {} } }),
+    }, []);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sent, [input.content]);
+    assert.equal(agent.messenger.activeRequest, undefined);
+    let next: Promise<void>;
+    if (end === 'voice leave') {
+      next = agent.processMessage({ ...input, content: 'chat' }, []);
+      voice.abort();
+    } else {
+      await agent.dispose();
+      next = agent.deleteSession();
+    }
+    let finished = false;
+    const result = Promise.all([turn, next]).then(() => { finished = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(finished, 'cancellation must complete without advancing the retry clock');
+    t.mock.timers.tick(10_000);
+    await result;
+    assert.deepEqual(sent, end === 'voice leave' ? [input.content, 'chat'] : [input.content]);
+    assert.equal(failed.mock.callCount(), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
 test('automatic learning starts before session routing and attachment downloads cannot reorder turns', async t => {
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();

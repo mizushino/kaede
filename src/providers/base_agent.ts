@@ -1,3 +1,4 @@
+import timers from 'node:timers/promises';
 import { hasDiscordOutcome, replayStatus, sameConversation, type ActiveRequest } from '../core/queue_state.js';
 import type { Agent } from '../core/bot.js';
 import type { RequestCounter } from '../core/counter.js';
@@ -166,12 +167,12 @@ export abstract class BaseAgent implements Agent {
             await this.provider.setModel();
           }
           this.applied = { model: turn.model, effort: turn.effort };
-          if (!await this.sendMessages(items, turn) && !voice?.signal.aborted) {
+          if (!await this.sendMessages(items, turn) && !this.disposed && !voice?.signal.aborted) {
             failed('provider');
             voice?.failed();
           }
         } catch (error) {
-          if (voice?.signal.aborted) continue;
+          if (this.disposed || voice?.signal.aborted) continue;
           voice?.failed();
           failed('provider');
           logger.error(`[${this.logTag()}] Processing error:`, error);
@@ -273,7 +274,16 @@ export abstract class BaseAgent implements Agent {
         this.attemptController = undefined;
         this.messenger.activeRequest = this.request = undefined;
       }
-      if (attempt < this.maxRetries) await new Promise(r => setTimeout(r, attempt * providerRetryDelayMs));
+      // The attempt controller is already closed. A retry belongs to the
+      // session and, for speech, the participant who initiated the turn.
+      const signal = turn.voice
+        ? AbortSignal.any([this.queueLifetime.signal, turn.voice.signal]) : this.queueLifetime.signal;
+      try {
+        await timers.setTimeout(attempt * providerRetryDelayMs, undefined, { signal });
+      } catch (error) {
+        if (signal.aborted) return false;
+        throw error;
+      }
     }
     return false;
   }
