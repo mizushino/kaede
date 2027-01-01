@@ -17,3 +17,4 @@ workspace-*/
 .kaede/
 .voice/
 __pycache__/
+output/
