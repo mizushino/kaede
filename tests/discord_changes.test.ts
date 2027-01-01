@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test, type TestContext } from 'node:test';
-import type { ChatInputCommandInteraction } from 'discord.js';
+import { ChannelType, type ChatInputCommandInteraction } from 'discord.js';
+import { scheduleTarget } from './fixtures/schedule_target.js';
 import { SWITCH_EXIT } from '../src/cli/supervisor.js';
 import { logger } from '../src/core/logger.js';
 import { dispatch } from '../src/discord/commands/index.js';
 import { run as functions } from '../src/discord/commands/functions.js';
 import { run as restart } from '../src/discord/commands/restart.js';
-import { run as schedule } from '../src/discord/commands/schedule.js';
+import { command as scheduleCommand, run as schedule } from '../src/discord/commands/schedule.js';
 import type { Commands } from '../src/discord/commands/types.js';
 
 function supervisor(t: TestContext) {
@@ -63,6 +64,32 @@ test('a rejected switch never schedules an exit and a valid retry still works', 
   assert.equal(writes.length, 1);
 });
 
+const client = { user: { id: '1' }, channels: { fetch: async () => scheduleTarget() } };
+
+test('schedule registration filters the channel picker and checks the resolved destination', async () => {
+  const add = scheduleCommand.toJSON().options!.find(o => o.name === 'add')!;
+  const picker = add.options.find(o => o.name === 'channel')!;
+  assert.ok(!picker.channel_types.includes(ChannelType.GuildCategory));
+  for (const [channel, allowed] of [
+    [scheduleTarget(), true], [scheduleTarget('3', ChannelType.GuildVoice), true],
+    [scheduleTarget('3', ChannelType.PublicThread), true], [scheduleTarget('4'), false],
+    [scheduleTarget('3', ChannelType.GuildText, false), false],
+    [scheduleTarget('3', ChannelType.PublicThread, false), false],
+    [scheduleTarget('3', ChannelType.GuildCategory), false], [null, false],
+  ] as const) {
+    let saved = false;
+    let reply = '';
+    const scheduler = { add(entry: object) { saved = true; return { ...entry, id: 'job' }; } };
+    await schedule({ scheduler } as unknown as Commands, {
+      client: { ...client, channels: { fetch: async () => channel } }, guildId: '3',
+      options: { getSubcommand: () => 'add', getString: () => 'example', getChannel: () => ({ id: '100' }) },
+      async deferReply() {}, async editReply({ content }: { content: string }) { reply = content; },
+    } as unknown as ChatInputCommandInteraction);
+    assert.equal(saved, allowed);
+    assert.match(reply, allowed ? /Schedule added/ : /❌/);
+  }
+});
+
 for (const [run, sub, expected] of [
   [schedule, 'add', /Schedule added.*sched_123/],
   [schedule, 'remove', /Removed schedule/],
@@ -79,7 +106,7 @@ for (const [run, sub, expected] of [
     } as unknown as Commands;
     const replies: string[] = [];
     await run(ctx, {
-      options: { getSubcommand: () => sub, getString: () => 'example', getChannel: () => ({ id: '100' }) },
+      client, options: { getSubcommand: () => sub, getString: () => 'example', getChannel: () => ({ id: '100' }) },
       async deferReply() {},
       async editReply({ content }: { content: string }) {
         replies.push(content);
@@ -132,7 +159,7 @@ test('failed schedule and function operations still report the failure', async (
   for (const [run, sub] of [[schedule, 'add'], [functions, 'delete']] as const) {
     const replies: string[] = [];
     await run(ctx, {
-      options: { getSubcommand: () => sub, getString: () => 'example', getChannel: () => ({ id: '100' }) },
+      client, options: { getSubcommand: () => sub, getString: () => 'example', getChannel: () => ({ id: '100' }) },
       async deferReply() {},
       async editReply({ content }: { content: string }) { replies.push(content); },
     } as unknown as ChatInputCommandInteraction);

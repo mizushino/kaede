@@ -9,6 +9,7 @@ import { logger } from '../src/core/logger.js';
 import { Control } from '../src/growth/control.js';
 import type { ActiveRequest } from '../src/core/queue_state.js';
 import { DiscordBot } from '../src/discord/bot.js';
+import { scheduleTarget } from './fixtures/schedule_target.js';
 import { sendDiscordMessage } from '../src/discord/delivery.js';
 import { handleGrowthCommand, setupGrowth } from '../src/discord/growth.js';
 
@@ -373,9 +374,15 @@ test('only guilds selecting global on the same bot share text, voice and clear',
   assert.equal(commands.sessionScope(dm), 'personal');
   assert.notEqual(await commands.agent(dm), global);
   const processSharedMessage = t.mock.method(global, 'processMessage');
-  await restarted['onScheduleFire']({
-    id: 'job', guildId: '3', channelId: '33', enabled: true, cron: '0 0 * * *', prompt: 'scheduled request',
-  });
+  const job = { id: 'job', guildId: '3', channelId: '33', enabled: true, cron: '0 0 * * *', prompt: 'scheduled request' };
+  Object.assign(restarted.discord, { user: { id: '1' } });
+  const fetch = t.mock.method(restarted.discord.channels, 'fetch', async () => null);
+  const openAgent = t.mock.method(restarted, 'openAgent');
+  await restarted['onScheduleFire'](job);
+  assert.equal(openAgent.mock.callCount(), 0);
+  fetch.mock.mockImplementation(async () => scheduleTarget());
+  await restarted['onScheduleFire'](job);
+  assert.equal(openAgent.mock.callCount(), 1);
   assert.equal(processSharedMessage.mock.callCount(), 0);
   commands.setSessionScope('2', 'server');
   assert.notEqual(await commands.agent(voice), global);

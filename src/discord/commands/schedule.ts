@@ -1,5 +1,6 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import type { Commands } from './types.js';
+import { chatChannelTypes, validateScheduleTarget } from '../channel.js';
 import { listPages, replyPrivatePages } from '../pages.js';
 import { replyWithResult } from './result.js';
 
@@ -12,7 +13,7 @@ export const command = new SlashCommandBuilder()
       .addStringOption(opt =>
         opt.setName('cron').setDescription('Cron expression (e.g. "0 9 * * *")').setRequired(true))
       .addChannelOption(opt =>
-        opt.setName('channel').setDescription('Target channel').setRequired(true))
+        opt.setName('channel').setDescription('Target channel').addChannelTypes(...chatChannelTypes).setRequired(true))
       .addStringOption(opt =>
         opt.setName('prompt').setDescription('Message to send when triggered').setRequired(true))
       .addStringOption(opt =>
@@ -41,6 +42,7 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
 
     let entry;
     try {
+      await validateScheduleTarget(interaction.client, channel.id, interaction.guildId ?? undefined);
       entry = ctx.scheduler.add({
         cron: cronExpr,
         channelId: channel.id,

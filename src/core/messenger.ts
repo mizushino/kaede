@@ -75,6 +75,7 @@ export abstract class Messenger {
   abstract discordApi(operation: DiscordApiRequest, requesterId: string | undefined, signal: AbortSignal): Promise<DiscordApiResponse>;
   abstract getMessages(channelId: string, limit: number): Promise<MessageInfo[]>;
   abstract getChannels(serverId: string): Promise<ChannelInfo[]>;
+  abstract validateScheduleTarget(channelId: string, guildId?: string): Promise<void>;
   abstract sendError(message: string): Promise<void>;
 
   /**

@@ -1,4 +1,4 @@
-import type { SendMessageResult } from './messenger.js';
+import type { Messenger, SendMessageResult } from './messenger.js';
 import { deferReplyIfPending, type ActiveRequest, type Reply } from './queue_state.js';
 import type { Scheduler } from './scheduler.js';
 import { toolInputs } from './tool_contract.js';
@@ -23,11 +23,15 @@ export class ScheduleNotFound extends Error {
   constructor() { super('Schedule not found'); }
 }
 
-export function manageSchedule(name: typeof SCHEDULE_MANAGEMENT_TOOL_NAMES[number], args: unknown, scheduler?: Scheduler) {
+export async function manageSchedule(name: typeof SCHEDULE_MANAGEMENT_TOOL_NAMES[number], args: unknown,
+  scheduler: Scheduler | undefined, validate: Messenger['validateScheduleTarget']) {
   if (!scheduler) throw new Error('Schedule management unavailable');
   switch (name) {
-    case 'add_schedule':
-      return { success: true, schedule: scheduler.add(toolInputs.add_schedule.parse(args)) };
+    case 'add_schedule': {
+      const entry = toolInputs.add_schedule.parse(args);
+      await validate(entry.channelId, entry.guildId);
+      return { success: true, schedule: scheduler.add(entry) };
+    }
     case 'list_schedules':
       return { schedules: scheduler.list() };
     case 'remove_schedule':

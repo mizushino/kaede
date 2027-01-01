@@ -281,6 +281,13 @@ export abstract class Bot {
   /** Called by Scheduler when a cron job fires. */
   private async onScheduleFire(entry: import('./scheduler.js').ScheduleEntry): Promise<void> {
     if (this.shuttingDown) return;
+    try {
+      await this.createMessenger(entry.channelId).validateScheduleTarget(entry.channelId, entry.guildId);
+    } catch {
+      logger.warn(`[BOT] Schedule skipped: check target channel and permissions for "${entry.id}"`);
+      return;
+    }
+    if (this.shuttingDown) return;
     logger.log(`[BOT] Schedule fired: "${entry.id}" → ch:${entry.channelId}`);
     // A scheduled task has no Discord requester. Its stored guild ID must
     // never grant access to the server's shared conversation.

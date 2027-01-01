@@ -47,7 +47,8 @@ export function createTools(ctx: ToolContext) {
   ];
   if (ctx.scheduler && areScheduleManagementToolsEnabled()) {
     for (const name of SCHEDULE_MANAGEMENT_TOOL_NAMES) {
-      tools.push(nativeTool(name, args => manageSchedule(name, args, ctx.scheduler)));
+      tools.push(nativeTool(name, args => manageSchedule(name, args, ctx.scheduler,
+        (channel, guild) => ctx.messenger.validateScheduleTarget(channel, guild))));
     }
   }
   return tools;

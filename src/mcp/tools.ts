@@ -7,6 +7,7 @@ import { getDiscordToolContracts } from '../core/tool_contract.js';
 import { activeRequest, stopSpeaking } from '../core/queue_state.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { DiscordTools } from './discord_tools.js';
+import { validateScheduleTarget } from '../discord/channel.js';
 import { askUser } from './questions.js';
 
 export function createTools(discord: Client, scheduler: Scheduler | undefined, functions: FunctionService) {
@@ -27,7 +28,8 @@ export function createTools(discord: Client, scheduler: Scheduler | undefined, f
       case 'list_schedules':
       case 'remove_schedule':
         try {
-          return text(manageSchedule(name, args, scheduler));
+          return text(await manageSchedule(name, args, scheduler,
+            (channel, guild) => validateScheduleTarget(discord, channel, guild)));
         } catch (error) {
           if (error instanceof ScheduleNotFound) return { ...text({ error: error.message }), isError: true };
           throw error;

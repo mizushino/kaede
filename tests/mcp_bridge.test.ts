@@ -13,6 +13,8 @@ import type { QueuedMessage } from '../src/core/messages.js';
 import type { Messenger } from '../src/core/messenger.js';
 import { activeRequest, bindMcpQueue, deferReplyIfPending, type ActiveRequest } from '../src/core/queue_state.js';
 import { Scheduler } from '../src/core/scheduler.js';
+import { DiscordMessenger } from '../src/discord/messenger.js';
+import { scheduleTarget } from './fixtures/schedule_target.js';
 import { createTools as copilotTools } from '../src/core/tools.js';
 import { discordMcp, forgetTools, invokeBridge, serveTools } from '../src/mcp/bridge.js';
 import { DiscordTools } from '../src/mcp/discord_tools.js';
@@ -39,6 +41,7 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
   t.after(() => { process.env = original; });
   const channel = { id: '123', name: 'test', type: 0 };
   const discord = {
+    user: { id: '1' }, channels: { fetch: async () => scheduleTarget('456') },
     guilds: { fetch: async (id: string) => {
       if (id !== '456') throw new Error('private Discord error');
       return { channels: { fetch: async () => new Map([[channel.id, channel]]) } };
@@ -271,13 +274,19 @@ test('attachments accept regular workspace and temporary files, rejecting state,
 test('Copilot and MCP validate the same schedule edits and both report missing IDs as failures', async t => {
   const { root } = fixture(t);
   const scheduler = Scheduler.forManagement(path.join(root, 'schedules.json'));
-  const native = copilotTools({ model: '', request: () => undefined, messenger: {} as Messenger, scheduler });
-  const mcp = createTools({} as DiscordClient, scheduler, new FunctionService(root));
+  const client = { user: { id: '1' }, channels: { fetch: async (id: string) => id === '123' ? scheduleTarget() : null } } as unknown as DiscordClient;
+  const native = copilotTools({ model: '', request: () => undefined, messenger: new DiscordMessenger(client, '123'), scheduler });
+  const mcp = createTools(client, scheduler, new FunctionService(root));
   const call = async (name: string, args: unknown) => {
     const tool = native.find(tool => tool.name === name)!;
     return await tool.handler!(args as never, {} as never) as { resultType: string; textResultForLlm: string };
   };
   const entry = { cron: '0 8 * * *', channelId: '123', prompt: 'daily' };
+  for (const invalid of [{ ...entry, channelId: '999' }, { ...entry, guildId: '4' }]) {
+    assert.equal((await call('add_schedule', invalid)).resultType, 'failure');
+    await assert.rejects(mcp('add_schedule', invalid, ''), /投稿先/);
+  }
+  assert.deepEqual(scheduler.list(), []);
   const added = await call('add_schedule', { ...entry, enabled: false, id: 'forged' });
   const { schedule } = JSON.parse(added.textResultForLlm);
   assert.equal(schedule.enabled, true);
