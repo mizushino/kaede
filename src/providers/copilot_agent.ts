@@ -9,7 +9,17 @@ import { buildIncomingMessagePrompt } from '../core/prompt_helpers.js';
 import type { RequestCounter } from '../core/counter.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { BaseAgent, type ModelListing } from './base_agent.js';
-import { CopilotCodeProvider } from './copilot.js';
+import { CopilotCodeProvider, copilotProviderConfig } from './copilot.js';
+
+type CatalogModel = {
+	id: string;
+	name?: string;
+	billing?: { multiplier?: number | string };
+	cost?: number | string;
+	pricing?: Record<string, number | string | undefined>;
+	supportedReasoningEfforts?: string[];
+	reasoning?: string[] | string;
+};
 
 type TokenPricing = {
 	input: string;
@@ -73,50 +83,16 @@ export class CopilotAgent extends BaseAgent {
 	}
 
 	static async listModels(): Promise<ModelListing> {
-		// The Copilot SDK's client.listModels() queries GitHub's model catalog,
-		// which doesn't include models from custom OpenAI-compatible providers.
-		// Fetch from the custom provider directly to show the correct model list.
-		const baseUrl = process.env.COPILOT_PROVIDER_BASE_URL?.replace(/\/+$/, '');
-		const apiKey = process.env.COPILOT_PROVIDER_API_KEY;
-
-		if (baseUrl && apiKey) {
-			try {
-				const res = await fetch(`${baseUrl}/models`, {
-					headers: { 'Authorization': `Bearer ${apiKey}` },
-				});
-				if (res.ok) {
-					const data = await res.json() as { data?: Array<{
-						id: string;
-						billing?: { multiplier?: number | string };
-						cost?: number | string;
-						pricing?: Record<string, number | string | undefined>;
-						supportedReasoningEfforts?: string[];
-						reasoning?: string[] | string;
-					}> };
-					if (data.data?.length) {
-						return {
-							models: data.data.map(m => this.toModelRow(m, m.id)),
-							columns: [
-								{ key: 'id', header: 'MODEL' },
-								{ key: 'inputCost', header: 'IN (CachedIn)' },
-								{ key: 'outputCost', header: 'OUT (CachedOut)' },
-								{ key: 'reasoning', header: 'REASONING' },
-							],
-							footnote: this.costFootnote(),
-						};
-					}
-				}
-			} catch (e) {
-				logger.log(`[COPILOT] Failed to fetch models from custom provider: ${(e as Error).message?.slice(0, 100)}`);
-			}
+		const provider = copilotProviderConfig();
+		let models: ModelListing['models'];
+		if (provider) {
+			models = await this.customModels(provider.baseUrl, provider.apiKey);
+		} else {
+			const client = await this.getClientManager().getClient();
+			models = (await client.listModels()).map(m => this.toModelRow(m, 'github'));
 		}
-
-		// Fallback to Copilot SDK when no custom provider is configured
-		// or when the custom provider request failed
-		const client = await this.getClientManager().getClient();
-		const models = await client.listModels();
 		return {
-			models: models.map(m => this.toModelRow(m, m.name)),
+			models,
 			columns: [
 				{ key: 'id', header: 'MODEL' },
 				{ key: 'inputCost', header: 'IN (CachedIn)' },
@@ -127,33 +103,38 @@ export class CopilotAgent extends BaseAgent {
 		};
 	}
 
-	private static toModelRow(model: {
-		id?: string;
-		name?: string;
-		billing?: { multiplier?: number | string };
-		cost?: number | string;
-		pricing?: Record<string, number | string | undefined>;
-		supportedReasoningEfforts?: string[];
-		reasoning?: string[] | string;
-	}, displayName: string) {
-		const pricing = this.resolveTokenPricing(model);
+	// Keep custom model IDs and prices scoped to their endpoint.
+	private static async customModels(baseUrl: string, apiKey?: string): Promise<ModelListing['models']> {
+		try {
+			const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
+				headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+				signal: AbortSignal.timeout(2_000), // Also serves Discord autocomplete.
+			});
+			if (!response.ok) return [];
+			const { data } = await response.json() as { data?: CatalogModel[] };
+			if (!Array.isArray(data)) return [];
+			return data.filter(m => typeof m?.id === 'string' && m.id.trim())
+				.map(m => this.toModelRow(m, 'custom'));
+		} catch {
+			logger.warn('[COPILOT] Failed to fetch models from the configured provider.');
+			return [];
+		}
+	}
+
+	private static toModelRow(model: CatalogModel, source: 'github' | 'custom') {
+		const displayName = source === 'github' ? model.name ?? model.id : model.id;
+		const pricing = this.resolveTokenPricing(model, source);
 		return {
-			id: model.id ?? displayName,
+			id: model.id,
 			displayName,
 			inputCost: this.formatInputCost(pricing),
 			outputCost: this.formatOutputCost(pricing),
 			reasoning: this.formatReasoningEfforts(model),
-			autocompleteLabel: model.id ?? displayName,
+			autocompleteLabel: model.id,
 		};
 	}
 
-	private static resolveTokenPricing(model: {
-		id?: string;
-		name?: string;
-		billing?: { multiplier?: number | string };
-		cost?: number | string;
-		pricing?: Record<string, number | string | undefined>;
-	}): TokenPricing | undefined {
+	private static resolveTokenPricing(model: CatalogModel, source: 'github' | 'custom'): TokenPricing | undefined {
 		if (model.cost != null && model.cost !== '') {
 			return { input: String(model.cost), cachedInput: '-', output: '-', cachedOutput: '-' };
 		}
@@ -171,8 +152,10 @@ export class CopilotAgent extends BaseAgent {
 			};
 		}
 
-		const staticPricing = this.lookupTokenPricing(model.id) ?? this.lookupTokenPricing(model.name);
-		if (staticPricing) return staticPricing;
+		if (source === 'github') {
+			const staticPricing = this.lookupTokenPricing(model.id) ?? this.lookupTokenPricing(model.name);
+			if (staticPricing) return staticPricing;
+		}
 
 		const multiplier = model.billing?.multiplier;
 		if (multiplier != null && multiplier !== '') {
@@ -208,10 +191,7 @@ export class CopilotAgent extends BaseAgent {
 		return 'Costs are $/1M tokens. CachedOut is cache-write pricing where the provider publishes it.';
 	}
 
-	private static formatReasoningEfforts(model: {
-		supportedReasoningEfforts?: string[];
-		reasoning?: string[] | string;
-	}): string {
+	private static formatReasoningEfforts(model: CatalogModel): string {
 		if (Array.isArray(model.supportedReasoningEfforts)) return model.supportedReasoningEfforts.join('/') || '-';
 		if (Array.isArray(model.reasoning)) return model.reasoning.join('/') || '-';
 		return model.reasoning || '-';
