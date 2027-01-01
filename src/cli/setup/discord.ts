@@ -1,4 +1,4 @@
-import { sessionScope } from '../../core/config.js';
+import { hasDiscordToken, sessionScope } from '../../core/config.js';
 import { discordOwnerId } from '../discord_owner.js';
 import { ids, nonempty, type Questions } from './fields.js';
 
@@ -9,7 +9,7 @@ export async function configureToken(q: Questions, editing: boolean, owners: Map
   print(`トークンの発行先（${application} → Bot → Token）`);
   print('https://discord.com/developers/applications');
   const previousToken = secrets.DISCORD_BOT_TOKEN;
-  await q.secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン');
+  await q.secret('DISCORD_BOT_TOKEN', 'Discord Bot トークン', false, hasDiscordToken);
   const current = secrets.DISCORD_BOT_TOKEN;
   if (editing || previousToken === current) return;
   const owner = owners.get(current) ?? await discordOwnerId(current);

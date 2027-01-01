@@ -18,9 +18,10 @@ export function questions(ask: Ask, print: ConsoleIO['print'], policy: Values, s
   };
   const field = async (key: string, label: string, fallback = '', check?: (value: string) => boolean) =>
     policy[key] = await ask(label, { initial: policy[key] ?? fallback, check, clearable: check?.('') ?? true });
-  const secret = async (key: string, label: string, optional = false) => {
-    const value = await ask(label, { initial: secrets[key], hidden: true, clearable: optional,
-      check: v => (!v && optional) || nonempty(v) });
+  const secret = async (key: string, label: string, optional = false, validate?: (value: string) => boolean) => {
+    const check = (v: string) => (!v && optional) || (nonempty(v) && validate?.(v) !== false);
+    const initial = secrets[key] && check(secrets[key]) ? secrets[key] : undefined;
+    const value = await ask(label, { initial, hidden: true, clearable: optional, check });
     if (value) secrets[key] = value;
     else delete secrets[key];
   };

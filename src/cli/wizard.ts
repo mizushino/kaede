@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { listBots, validatePolicy } from '../core/config.js';
+import { hasDiscordToken, listBots, validatePolicy } from '../core/config.js';
 import { readConversation } from '../core/customization.js';
 import { loadGrowthConfig } from '../growth/runner.js';
 import { Cancelled, dialog, OperatorError, yesNo, type Ask, type Choice, type ConsoleIO } from './dialog.js';
@@ -134,6 +134,10 @@ export async function configure(io: ConsoleIO, root: string, name?: string) {
     if (all || selection === 'voice') await configureVoice(q);
     if (all || selection === 'growth') await growth();
     if (selection === 'details') await details();
+    if (!hasDiscordToken(secrets.DISCORD_BOT_TOKEN)) {
+      print('既存の Discord Bot トークンが未設定です。保存前に入力してください。');
+      await token();
+    }
 
     // Keep all edits in this draft. :back rebuilds it by replaying the same actions.
     for (;;) {

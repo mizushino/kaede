@@ -748,6 +748,34 @@ test('keeping the token in review and editing an existing bot both preserve manu
   assert.equal(env.BOT_ADMIN_IDS, '456,789');
 });
 
+test('setup rejects placeholder Discord tokens on entry and when reusing saved credentials', async t => {
+  const { root, p, network } = fixture(t);
+  const placeholder = 'your_bot_token_here';
+  const credentials = path.join(p.state, '.env');
+  const current = () => resolveBotEnv(p.id, {}, root).DISCORD_BOT_TOKEN;
+  const answers = ['y', ...basic];
+  answers.splice(answers.indexOf(token), 0, placeholder);
+  await saveWizard(input(answers), root, p.id);
+  assert.equal(current(), token);
+
+  await saveWizard(input(['discord', '  ' + placeholder + ' ', '', '', '', '1']), root, p.id);
+  assert.equal(current(), token);
+  await assert.rejects(saveWizard(input(['details', 'back', 'edit', 'token', placeholder, ':cancel']), root, p.id), Cancelled);
+  assert.equal(current(), token);
+
+  fs.writeFileSync(credentials, 'DISCORD_BOT_TOKEN=' + placeholder);
+  const io = input(['details', 'back', '', token, '1']);
+  const prompts: string[] = [];
+  await saveWizard({ ...io, read: (label, hidden) => {
+    if (hidden) prompts.push(label);
+    return io.read(label, hidden);
+  } }, root, p.id);
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts.join(' '), /空欄で維持|your_bot_token_here/);
+  assert.equal(current(), token);
+  assert.equal(network.mock.callCount(), 1);
+});
+
 test('unverified Discord ownership stops setup without exposing credentials or leaving files', async t => {
   const { root, p, network } = fixture(t);
   const before = fs.readdirSync(root);
