@@ -90,6 +90,8 @@ Discord で `/` を入力し、Kaede のコマンドを選びます。表の `<�
 
 `/restart`、`/function`、`/schedule` は `BOT_ADMIN_IDS` に登録したユーザー専用です。未設定の場合は使用できません。`/watch` と単独メッセージの `!watch mention` などは、登録がある場合は同じ管理者、未設定時はチャンネル管理権限を持つユーザーが使えます。GROWTH の管理者は `GROWTH_ADMIN_IDS` で指定します。Bot・Webhook の投稿は会話や設定変更の対象外です。
 
+`/model list`、`/schedule list`、`/function list` で一覧が長い場合は、実行した本人にだけ見える複数のメッセージに分けて表示します。
+
 ### 会話とモデル
 
 | コマンド | 動作 |

@@ -1,5 +1,6 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import type { Commands } from './types.js';
+import { listPages, replyPrivatePages } from '../pages.js';
 
 export const command = new SlashCommandBuilder()
   .setName('function')
@@ -24,12 +25,12 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
   if (sub === 'list') {
     const files = await ctx.functions.list();
     if (files.length === 0) {
-      await interaction.editReply({ content: '📦 **Functions**\n\nNo functions installed.' });
+      await replyPrivatePages(interaction, ['📦 **Functions**\n\nNo functions installed.']);
     } else {
       const lines = files.map(f =>
         `\`${f.file}\` — **${f.name || 'unnamed'}**\n　${f.description || '(no description)'}`
       );
-      await interaction.editReply({ content: `📦 **Functions (${files.length})**\n\n${lines.join('\n')}` });
+      await replyPrivatePages(interaction, listPages(`📦 **Functions (${files.length})**\n\n`, lines));
     }
   } else if (sub === 'info') {
     const name = interaction.options.getString('name', true);

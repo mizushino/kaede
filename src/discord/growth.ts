@@ -11,7 +11,8 @@ import { MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction, ty
 import { GrowthChannels } from '../growth/store.js';
 import { createPlanner } from '../growth/planner.js';
 import { logger } from '../core/logger.js';
-import { discordChunks, observeReplies } from './delivery.js';
+import { observeReplies } from './delivery.js';
+import { discordChunks, replyPrivatePages } from './pages.js';
 
 export const growthCommand = new SlashCommandBuilder()
   .setName('growth').setDescription('自分の会話から学ぶ設定と実験')
@@ -134,12 +135,7 @@ export async function handleGrowthCommand(
           await interaction.editReply(monthly(process.env, month));
           return;
         }
-        const [first, ...rest] = discordChunks(dashboard(process.env, month));
-        const allowedMentions = { parse: [] };
-        await interaction.editReply({ content: first, allowedMentions });
-        for (const content of rest) {
-          await interaction.followUp({ content, allowedMentions, flags: MessageFlags.Ephemeral });
-        }
+        await replyPrivatePages(interaction, discordChunks(dashboard(process.env, month)));
       }
       else if (action === 'progress') await interaction.editReply(progress(process.env));
       else if (action === 'doctor') await interaction.editReply(await diagnosis(process.env));

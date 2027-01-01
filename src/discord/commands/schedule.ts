@@ -1,5 +1,6 @@
 import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } from 'discord.js';
 import type { Commands } from './types.js';
+import { listPages, replyPrivatePages } from '../pages.js';
 
 export const command = new SlashCommandBuilder()
   .setName('schedule')
@@ -52,12 +53,12 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
   } else if (sub === 'list') {
     const entries = ctx.scheduler.list();
     if (entries.length === 0) {
-      await interaction.editReply({ content: '📋 No scheduled tasks' });
+      await replyPrivatePages(interaction, ['📋 No scheduled tasks']);
     } else {
       const lines = entries.map(e =>
         `${e.enabled ? '✅' : '⏸️'} \`${e.id}\` — \`${e.cron}\` → <#${e.channelId}>\n　${e.description || e.prompt.slice(0, 60)}`
       );
-      await interaction.editReply({ content: `📋 **Scheduled Tasks (${entries.length})**\n\n${lines.join('\n')}` });
+      await replyPrivatePages(interaction, listPages(`📋 **Scheduled Tasks (${entries.length})**\n\n`, lines));
     }
   } else if (sub === 'remove') {
     const id = interaction.options.getString('id', true);

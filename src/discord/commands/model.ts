@@ -2,6 +2,7 @@ import { SlashCommandBuilder, type ChatInputCommandInteraction, MessageFlags } f
 import { effortChoices, reasoningEfforts, resolveEffort } from '../../core/reasoning.js';
 import type { Commands } from './types.js';
 import { changeSession } from './session.js';
+import { discordChunks, listPages, replyPrivatePages } from '../pages.js';
 
 export const command = new SlashCommandBuilder()
   .setName('model')
@@ -25,7 +26,7 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
 
   if (sub === 'list') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    await interaction.editReply(await modelList(ctx));
+    await replyPrivatePages(interaction, await modelList(ctx));
   } else if (sub === 'get') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const agent = await ctx.agent(interaction);
@@ -53,29 +54,30 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
 function buildModelTable(
   models: Array<Record<string, string>>,
   columns: Array<{ key: string; header: string }>,
-): string {
-  const widths = columns.map(col =>
-    Math.max(col.header.length, ...models.map(m => (m[col.key] ?? '').length)),
-  );
+) {
+  // Bound padding, never the original field. A long provider-supplied
+  // name must not expand the header and every other row beyond one page.
+  const widths = columns.map(col => models.reduce((width, m) =>
+    Math.max(width, Math.min(100, (m[col.key] ?? '').length)), col.header.length));
   const pad = (text: string, width: number) => text.padEnd(width);
   const header = columns.map((col, i) => pad(col.header, widths[i])).join('  ');
   const divider = widths.map(w => '─'.repeat(w)).join('  ');
   const lines = models.map(m =>
     columns.map((col, i) => pad(m[col.key] ?? '', widths[i])).join('  '),
   );
-  return `\`\`\`\n${header}\n${divider}\n${lines.join('\n')}\n\`\`\``;
+  return { header: header + '\n' + divider, lines };
 }
 
-async function modelList(ctx: Commands): Promise<string> {
+async function modelList(ctx: Commands) {
   try {
     const { models, columns, footnote } = await ctx.models();
     if (models.length === 0) {
-      return `**Current provider:** ${ctx.providerType}\n(No models reported)`;
+      return [`**Current provider:** ${ctx.providerType}\n(No models reported)`];
     }
     const table = buildModelTable(models, columns);
-    const body = `**Available models (${models.length}):**\n${table}`;
-    return footnote ? `${body}\n${footnote}` : body;
+    const prefix = `**Available models (${models.length}):**\n\`\`\`\n${table.header}\n`;
+    return listPages(prefix, table.lines, '\n```', footnote);
   } catch (err) {
-    return `❌ Failed to list models: ${(err as Error).message}`;
+    return discordChunks(`❌ Failed to list models: ${(err as Error).message}`);
   }
 }

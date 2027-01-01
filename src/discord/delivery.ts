@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { AttachmentBuilder, type Client, type User } from 'discord.js';
 import { isChatChannel } from './channel.js';
+import { discordChunks } from './pages.js';
 import { irodoriTranscript } from './voice/irodori.js';
 import { logger } from '../core/logger.js';
 import { queueSpeech } from '../core/messages.js';
@@ -15,17 +16,7 @@ export function observeReplies(client: Client, observer: ReplyObserver) {
   observers.set(client, observer);
 }
 
-export function* discordChunks(text: string) {
-  while (text.length > 2000) {
-    let end = text.lastIndexOf('\n', 1999) + 1;
-    if (!end) end = text.lastIndexOf(' ', 1999) + 1;
-    if (!end) end = /[\uD800-\uDBFF]/.test(text[1999]) ? 1999 : 2000;
-    const chunk = text.slice(0, end);
-    if (chunk.trim()) yield chunk;
-    text = text.slice(end);
-  }
-  if (text.trim()) yield text;
-}
+export { discordChunks };
 
 // Both native and MCP tools count only acknowledged Discord messages.
 export async function sendDiscordMessage(client: Client, reply: Reply, request?: ActiveRequest): Promise<SendMessageResult> {
