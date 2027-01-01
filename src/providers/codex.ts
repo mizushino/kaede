@@ -8,9 +8,6 @@ import {
   Codex,
   type ApprovalMode,
   type CodexOptions,
-  type CommandExecutionItem,
-  type FileChangeItem,
-  type McpToolCallItem,
   type SandboxMode,
   type Thread,
   type ThreadEvent,
@@ -299,34 +296,30 @@ export class CodexCodeProvider extends BaseProvider {
   }
 
   private handleItem(item: ThreadItem, phase: 'item.started' | 'item.updated' | 'item.completed'): void {
-    switch (item.type) {
-      case 'command_execution': {
-        this.markToolStarted();
-        const cmd = item as CommandExecutionItem;
-        this.context.messenger.setStatus(this.formatToolStatus('bash', cmd.command));
-        if (phase === 'item.completed' && typeof cmd.exit_code === 'number' && cmd.exit_code !== 0) {
-          this.context.messenger.onToolFailure?.();
-        }
-        return;
+    if (item.type === 'command_execution' || item.type === 'file_change' || item.type === 'mcp_tool_call') {
+      this.markToolStarted();
+      const failedExit = item.type === 'command_execution' && typeof item.exit_code === 'number' && item.exit_code !== 0;
+      if (phase === 'item.completed' && (item.status === 'failed' || failedExit)) {
+        this.context.messenger.onToolFailure?.();
       }
+    }
+    switch (item.type) {
+      case 'command_execution':
+        this.context.messenger.setStatus(this.formatToolStatus('bash', item.command));
+        return;
 
       case 'file_change': {
-        this.markToolStarted();
-        const fc = item as FileChangeItem;
-        const detail = fc.changes.map(c => `${c.kind}:${c.path}`).slice(0, 2).join(', ');
+        const detail = item.changes.map(c => `${c.kind}:${c.path}`).slice(0, 2).join(', ');
         this.context.messenger.setStatus(this.formatToolStatus('edit', detail));
         return;
       }
 
       case 'mcp_tool_call': {
-        this.markToolStarted();
-        const call = item as McpToolCallItem;
-        if (phase === 'item.completed' && call.status === 'failed') this.context.messenger.onToolFailure?.();
-        const normalized = this.normalizeToolName(call.tool);
-        const detail = this.formatToolDetail(normalized, this.coerceArgs(call.arguments));
+        const normalized = this.normalizeToolName(item.tool);
+        const detail = this.formatToolDetail(normalized, this.coerceArgs(item.arguments));
 
         if (phase === 'item.started') {
-          logger.log(`[${this.name}] mcp tool: ${call.server}/${call.tool}${detail ? ` | ${detail}` : ''}`);
+          logger.log(`[${this.name}] mcp tool: ${item.server}/${item.tool}${detail ? ` | ${detail}` : ''}`);
         }
 
         if (normalized === 'send_message') {

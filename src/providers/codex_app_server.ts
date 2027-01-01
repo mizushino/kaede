@@ -40,7 +40,7 @@ function sdkItem(item: AppItem): ThreadItem | undefined {
         aggregated_output: item.aggregatedOutput ?? '', status: status(item.status) };
     case 'fileChange':
       return { id, type: 'file_change', changes: item.changes.map(c => ({ path: c.path, kind: c.kind.type })),
-        status: item.status === 'failed' ? 'failed' : 'completed' };
+        status: status(item.status) === 'failed' ? 'failed' : 'completed' };
     case 'mcpToolCall':
       return { id, type: 'mcp_tool_call', server: item.server, tool: item.tool,
         arguments: item.arguments, status: status(item.status) };
