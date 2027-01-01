@@ -45,11 +45,14 @@ export async function run(ctx: Commands, interaction: ChatInputCommandInteractio
   const watchMode = ctx.responseFilter.getEffectiveMode(interaction.channelId);
   const modelLabel = ctx.model ? `\`${ctx.providerType}\` / \`${ctx.model}\`` : `\`${ctx.providerType}\``;
   const watch = `👀 Watch: \`${watchMode}\``;
+  const warning = ctx.counter.storageIssue === 'read'
+    ? '\n⚠️ 統計を読み込めず保存を停止しています。今回の起動後の集計だけを表示します。'
+    : ctx.counter.storageIssue === 'write' ? '\n⚠️ 統計の保存に失敗しました。未保存の集計を含みます。' : '';
   const total = `## 📋 ${days}-Day Total (JST)\n${totalReq} req (↓${totalRecv} ↑${totalSent})`;
-  const content = `## 📊 Request Statistics\n🤖 Model: ${modelLabel}\n${watch}\n\n` +
+  const content = `## 📊 Request Statistics${warning}\n🤖 Model: ${modelLabel}\n${watch}\n\n` +
     `## 📆 Last ${days} Day${days === 1 ? '' : 's'} (JST, ↓recv ↑sent)\n${dailyLines}\n\n${total} [${modelSummary}]`;
   await interaction.editReply(content.length <= 2000 ? { content } : {
-    content: `${total}\n${watch}\n日別・モデル別の内訳は添付ファイルにあります。`,
+    content: `${total}\n${watch}${warning}\n日別・モデル別の内訳は添付ファイルにあります。`,
     files: [{ attachment: Buffer.from(content), name: 'stats.txt' }],
   });
 }

@@ -1016,6 +1016,7 @@ pm2 logs kaede
 | 起動時に隔離設定で止まる | Node.js 24、Linux の Landlock、`/usr/bin/python3`、保存先を確認。Kaede 本体のルートや `src/`、シンボリックリンクを作業先に指定しない |
 | ログイン済みなのに認証できない | 対象の Bot 名を確認し、`npm run login -- sakura` で[ログインし直す](#linux-での-cli-ログイン) |
 | メッセージに返信しない | Message Content Intent、チャンネルの閲覧・送信権限、`/stats` の `Watch`、`/watch` の上書きを確認 |
+| `/stats` で統計の保存停止を表示 | 既存の `CONFIG_DIR/requests.json` は上書きしません。ファイルの内容と読み取り権限を修復した後、Bot を再起動してください。保存停止中の統計はメモリにだけ残り、再起動すると消えます。 |
 | コマンドが表示されない | 起動ログで `Successfully registered` を確認。`Slash command registration rate limited` が出たら、再起動せず自動再試行を待つ。`/function` と `/schedule` は[機能ごとの設定](#スケジュールと関数)も確認 |
 | `/growth` が表示されない | 起動中のボットの管理設定で `GROWTH_ENABLED=1` を確認して再起動。初期化に失敗した場合は `GROWTH_CHAT_URL` と `CONFIG_DIR` を確認 |
 | 振り返りが進まない | 該当チャンネルの学習記録を `/growth status` で確認。管理者は `/growth doctor` で停止状態、定期設定、空き容量を確認 |

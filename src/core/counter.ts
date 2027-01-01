@@ -1,47 +1,42 @@
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import { z } from 'zod';
 import { logger } from './logger.js';
+import { readState, writeState } from './state_file.js';
 
-/** Per-request log entry */
-export interface RequestLogEntry {
-  startedAt: string;
-  lastUpdated: string;
-  model: string;
-  recv: number;
-  sent: number;
-}
-
-interface PersistedData {
-  logs: RequestLogEntry[];
-}
+const timestamp = z.string().refine(text => Number.isFinite(Date.parse(text)));
+const requestLog = z.object({
+  startedAt: timestamp,
+  lastUpdated: timestamp.optional(),
+  model: z.string(),
+  recv: z.int().nonnegative(),
+  sent: z.int().nonnegative(),
+}).transform(entry => ({ ...entry, lastUpdated: entry.lastUpdated ?? entry.startedAt }));
+const persisted = z.object({ logs: z.array(requestLog) });
+export type RequestLogEntry = z.infer<typeof requestLog>;
 
 const LOG_RETENTION_DAYS = 90;
 const jstDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' });
 
 export class RequestCounter {
-  private logs: RequestLogEntry[];
-  private filePath: string;
+  private logs: RequestLogEntry[] = [];
+  private storageError?: 'read' | 'write';
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(dir: string) {
-    this.filePath = path.join(dir, 'requests.json');
-    this.logs = this.load();
+  constructor(private readonly dir: string) {
+    try {
+      const data = readState(dir, 'requests.json');
+      if (data !== undefined) this.logs = persisted.parse(data).logs;
+    } catch {
+      // A new empty array must never replace unreadable history, even on shutdown.
+      this.storageError = 'read';
+      logger.error('[COUNTER] requests.json を読み込めないため、統計の保存を停止しました。');
+    }
   }
 
-  private load(): RequestLogEntry[] {
-    try {
-      if (fs.existsSync(this.filePath)) {
-        const data = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
-        if (Array.isArray(data.logs)) return data.logs;
-      }
-    } catch (err) {
-      logger.error('[COUNTER] Failed to load counts:', err);
-    }
-    return [];
-  }
+  get storageIssue() { return this.storageError; }
 
   private scheduleSave(): void {
-    if (this.saveTimer) return;
+    if (this.storageError === 'read' || this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.saveSync();
@@ -49,12 +44,14 @@ export class RequestCounter {
   }
 
   private saveSync(): void {
+    if (this.storageError === 'read') return;
     try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const data: PersistedData = { logs: this.logs };
-      fs.writeFileSync(this.filePath, JSON.stringify(data, null, 2));
-    } catch (err) {
-      logger.error('[COUNTER] Failed to save counts:', err);
+      fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      writeState(this.dir, 'requests.json', { logs: this.logs });
+      this.storageError = undefined;
+    } catch {
+      this.storageError = 'write';
+      logger.error('[COUNTER] requests.json の保存に失敗しました。');
     }
   }
 
