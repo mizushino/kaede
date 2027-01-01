@@ -16,6 +16,7 @@ function fixture(t: TestContext, prototype: TextChannel | VoiceChannel = TextCha
   process.env = { ...original, USER_RESPONSE_TIMEOUT_MS: '1000', BOT_ADMIN_IDS: '999' };
   t.after(() => { process.env = original; });
   const sent = new EventEmitter();
+  const collectors = new Map<string, EventEmitter>();
   const channel = Object.create(prototype);
   type Rows = ActionRowBuilder<ButtonBuilder>[];
   type Payload = { content: string; allowedMentions: { parse: string[] }; files?: { name: string; attachment: Buffer }[]; components?: Rows };
@@ -27,25 +28,28 @@ function fixture(t: TestContext, prototype: TextChannel | VoiceChannel = TextCha
   channel.send = async (payload: Payload) => {
     posts.push(payload);
     rows = payload.components ?? [];
+    const collector = new EventEmitter();
+    const messageId = String(++id);
+    collectors.set(messageId, collector);
+    const stop = () => { if (collectors.delete(messageId)) collector.emit('end'); };
     const message = {
-      id: String(++id), reactions: { async removeAll() {} }, async edit(edit: Payload) { edits.push(edit); }, async react() {},
+      id: messageId, reactions: { async removeAll() {} }, async edit(edit: Payload) { edits.push(edit); }, async react() {},
       createMessageComponentCollector({ filter }: { filter: (button: unknown) => boolean }) {
-        let stopped = false;
-        return { stop() { stopped = true; }, on(_event: string, collect: (button: unknown) => void) {
+        return { stop, once: collector.once.bind(collector), on(_event: string, collect: (button: unknown) => void) {
           press = (id, bot, customId) => {
             const button = {
               user: { id, bot }, customId, async deferUpdate() {},
               async update({ components }: { components: Rows }) { await pageUpdate(); rows = components; },
             };
-            if (!stopped && filter(button)) collect(button);
+            if (collectors.has(messageId) && filter(button)) collect(button);
           };
         } };
       },
       createReactionCollector({ filter }: {filter: (...args: unknown[]) => boolean}) {
-        return { stop() {}, on(_event: string, collect: (reaction: unknown) => void) {
+        return { stop, once: collector.once.bind(collector), on(_event: string, collect: (reaction: unknown) => void) {
           react = (userId, name, bot = false) => {
             const reaction = { emoji: { name } };
-            if (filter(reaction, { id: userId, bot })) collect(reaction);
+            if (collectors.has(messageId) && filter(reaction, { id: userId, bot })) collect(reaction);
           };
         } };
       },
@@ -60,6 +64,7 @@ function fixture(t: TestContext, prototype: TextChannel | VoiceChannel = TextCha
   return {
     client, messenger, posts, edits, react: (user: string, name: string, bot?: boolean) => react(user, name, bot),
     pageUpdate,
+    remove(id: string) { collectors.get(id)!.emit('end', new Map(), 'messageDelete'); },
     async click(label: string, user = '999', bot = false) {
       const buttons = rows.flatMap(row => row.toJSON().components);
       const button = buttons.find(b => b.label === label);
@@ -443,6 +448,24 @@ test('long confirmations reserve space for approval, rejection, cancellation and
     assert.ok(edited.content.length <= 2000 && edited.content.includes(status));
     assert.equal(edited.files, undefined);
   }
+});
+
+test('deleting any kind of Discord question releases the wait without consuming the next request', async t => {
+  const { client, edits, prompt, remove } = fixture(t);
+  const resume = t.mock.fn(() => {});
+  for (const count of [0, 2, 11]) {
+    const ready = prompt();
+    const request = askDiscordQuestion(client, { channelId: '100', requesterId: '101' }, {
+      question: '質問', options: Array.from({ length: count }, (_, i) => ({ label: String(i) })),
+    }, { mode: count > 10 ? 'approval' : undefined, pause: () => resume });
+    const id = await ready;
+    remove(id);
+    assert.equal(consumeQuestionReply(reply(id, 'late')), false);
+    assert.equal(consumeQuestionReply(post('次の依頼')), false);
+    assert.equal((await request).cancelled, true);
+  }
+  assert.equal(resume.mock.callCount(), 3);
+  assert.deepEqual(edits, []);
 });
 
 test('questions are removed on timeout', async t => {

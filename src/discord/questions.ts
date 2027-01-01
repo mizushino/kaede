@@ -220,7 +220,9 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
   if (!approval) target.questionAsked = true;
 
   return new Promise<Answer>(resolve => {
-    const collector = reactions.length ? message.createReactionCollector({
+    // Even a free-text question needs Discord's message/channel deletion events.
+    // With no reaction choices the filter cannot accept an emoji.
+    const collector = !paged ? message.createReactionCollector({
       filter: (reaction, user) => user.bot === false && (approval ? canApprove(user.id) : user.id === requesterId)
         && !reaction.emoji.id && indexOf(reaction.emoji.name) >= 0,
       max: 1,
@@ -235,7 +237,7 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
     const cancel = () => finish({ answer: '', answers: [], wasFreeform: true, cancelled: true });
     const timer = setTimeout(() => finish({ answer: '', answers: [], wasFreeform: true, timedOut: true }), timeoutMs(controls));
 
-    function finish(result: Answer) {
+    function finish(result: Answer, deleted = false) {
       if (!pending.delete(message.id)) return;
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
@@ -243,7 +245,8 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       resume?.();
       collector?.stop();
       buttons?.stop();
-      if (collector) void message.reactions.removeAll().catch(() => {});
+      if (deleted) return resolve(result);
+      if (reactions.length) void message.reactions.removeAll().catch(() => {});
       const status = result.cancelled ? 'cancelled' : result.timedOut ? 'timedOut'
         : confirm ? (result.answer === '✅' ? 'approved' : 'denied') : 'answered';
       const close = () => message.edit({
@@ -265,6 +268,10 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
         return true;
       },
     });
+    const deleted = () => finish({ answer: '', answers: [], wasFreeform: true, cancelled: true }, true);
+    // Normal completion removes the pending entry before stopping the collector.
+    collector?.once('end', deleted);
+    buttons?.once('end', deleted);
     if (signal?.aborted) { cancel(); return; }
     signal?.addEventListener('abort', cancel, { once: true });
     if (approval && target.voice) {
