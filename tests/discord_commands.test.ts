@@ -451,6 +451,29 @@ test('invalid watch data suspends automatic replies and is never overwritten', a
   }
 });
 
+test('damaged channel overrides stay off and survive edits to other channels until explicitly repaired', t => {
+  const dir = fixture(t);
+  const file = path.join(dir, 'watch.json');
+  const invalid = { '1': { mode: 'of' }, '2': { mode: 'keyword', keywords: [null] }, '3': null };
+  fs.writeFileSync(file, JSON.stringify({ ...invalid, '4': { mode: 'mention' } }));
+  const filter = new ResponseFilter(dir);
+  assert.equal(filter.getEffectiveMode('4'), 'mention');
+  assert.equal(filter.getEffectiveMode('5'), 'all');
+  filter.update('4', 'off');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { ...invalid, '4': { mode: 'off' } });
+  const reopened = new ResponseFilter(dir);
+  for (const id of Object.keys(invalid)) {
+    assert.equal(filter.getEffectiveMode(id), 'off');
+    assert.equal(reopened.shouldRespond({ channel: { id } } as Message, '9'), false);
+  }
+  reopened.update('1', 'mention');
+  assert.equal(reopened.update('2', 'reset'), true);
+  const repaired = new ResponseFilter(dir);
+  assert.equal(repaired.getEffectiveMode('1'), 'mention');
+  assert.equal(repaired.getEffectiveMode('2'), 'all');
+  assert.equal(repaired.getEffectiveMode('3'), 'off');
+});
+
 test('both watch entry points retain omitted keywords and reset to the bot defaults explicitly', async t => {
   const dir = fixture(t);
   process.env.RESPONSE_KEYWORDS = 'default';

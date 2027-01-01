@@ -12,50 +12,54 @@ function cleanKeywords(values: string[]) {
 
 const channelOverride = z.object({
   mode: responseMode,
-  keywords: z.array(z.string()).transform(cleanKeywords).optional().catch(undefined),
+  keywords: z.array(z.string()).transform(cleanKeywords).optional(),
 });
 type ChannelOverride = z.infer<typeof channelOverride>;
 
 function loadOverrides(dir: string) {
   const raw = readState(dir, 'watch.json');
   const overrides: Record<string, ChannelOverride> = {};
-  if (raw === undefined) return overrides;
-  // Legacy files can contain old string entries alongside valid channel objects.
-  const entries = z.record(z.string(), z.unknown()).parse(raw);
+  // Retain unrecognized entries verbatim until that channel is explicitly edited.
+  const entries = z.record(z.string(), z.unknown()).parse(raw === undefined ? {} : raw);
   for (const [id, value] of Object.entries(entries)) {
     const entry = channelOverride.safeParse(value);
     if (entry.success) overrides[id] = entry.data;
   }
-  return overrides;
+  if (Object.keys(overrides).length !== Object.keys(entries).length) {
+    logger.warn('[FILTER] watch.json の設定が不正なチャンネルでは自動応答を停止しました。');
+  }
+  return { entries, overrides };
 }
 
 export class ResponseFilter {
   private readonly defaultMode: ResponseMode;
   private readonly keywords: string[];
-  private overrides?: Record<string, ChannelOverride>;
+  private readonly settings?: ReturnType<typeof loadOverrides>;
 
   constructor(private readonly configDir: string) {
     this.defaultMode = responseMode.safeParse(process.env.RESPONSE_MODE?.toLowerCase()).data ?? 'mention';
     this.keywords = cleanKeywords((process.env.RESPONSE_KEYWORDS ?? '').split(','));
     try {
-      this.overrides = loadOverrides(configDir);
+      this.settings = loadOverrides(configDir);
     } catch {
       logger.error('[FILTER] watch.json を読み込めないため、自動応答と設定の上書きを停止しました。');
       return;
     }
     logger.log('[FILTER] Default mode: ' + this.defaultMode);
     if (!this.keywords.length && (this.defaultMode === 'keyword' ||
-        Object.values(this.overrides).some(o => o.mode === 'keyword' && !o.keywords?.length))) {
+        Object.values(this.settings.overrides).some(o => o.mode === 'keyword' && !o.keywords?.length))) {
       logger.warn('[FILTER] キーワードが空のチャンネルではメンションと返信だけに反応します。');
     }
   }
 
   getEffectiveMode(channelId: string): ResponseMode {
-    return this.overrides ? this.getOverride(channelId) ?? this.defaultMode : 'off';
+    if (!this.settings) return 'off';
+    if (!Object.hasOwn(this.settings.entries, channelId)) return this.defaultMode;
+    return this.getOverride(channelId) ?? 'off';
   }
 
   getOverride(channelId: string) {
-    return this.overrides?.[channelId]?.mode;
+    return this.settings?.overrides[channelId]?.mode;
   }
 
   getDefaultMode() {
@@ -63,7 +67,7 @@ export class ResponseFilter {
   }
 
   getChannelKeywords(channelId: string) {
-    return this.overrides?.[channelId]?.keywords?.slice();
+    return this.settings?.overrides[channelId]?.keywords?.slice();
   }
 
   getKeywords() {
@@ -84,7 +88,7 @@ export class ResponseFilter {
 
   setOverride(channelId: string, mode: ResponseMode, keywords?: string[]) {
     const requested = mode === 'keyword' && keywords ? cleanKeywords(keywords) : undefined;
-    const words = requested?.length ? requested : this.overrides?.[channelId]?.keywords;
+    const words = requested?.length ? requested : this.getChannelKeywords(channelId);
     this.commit(channelId, words?.length ? { mode, keywords: words } : { mode });
   }
 
@@ -93,15 +97,17 @@ export class ResponseFilter {
   }
 
   private commit(channelId: string, value: ChannelOverride | undefined) {
-    if (!this.overrides) throw new Error('Cannot overwrite unreadable watch settings');
-    const next = { ...this.overrides };
+    if (!this.settings) throw new Error('Cannot overwrite unreadable watch settings');
+    const next = { ...this.settings.entries };
     if (value) next[channelId] = value;
     else {
       if (!Object.hasOwn(next, channelId)) return false;
       delete next[channelId];
     }
     writeState(this.configDir, 'watch.json', next);
-    this.overrides = next;
+    this.settings.entries = next;
+    if (value) this.settings.overrides[channelId] = value;
+    else delete this.settings.overrides[channelId];
     return true;
   }
 
