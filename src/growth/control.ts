@@ -27,7 +27,7 @@ export function pricing(env: NodeJS.ProcessEnv) {
 }
 
 type Limited = 'experiments' | 'commits';
-type Usage = Limited | 'calls' | 'micros' | 'input' | 'output' | 'estimated' | 'metered';
+type Usage = Limited | 'calls' | 'micros' | 'input' | 'output' | 'estimated' | 'metered' | 'priced' | 'unpriced';
 const active = new AsyncLocalStorage<Control>();
 
 export function databasePath(env: NodeJS.ProcessEnv) {

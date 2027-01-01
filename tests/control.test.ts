@@ -132,7 +132,8 @@ test('the static screen rejects dangerous proposals and tests before any executi
 
 import { backupControl, recoverControl } from '../src/growth/backup.js';
 import { databasePath } from '../src/growth/control.js';
-import { costs } from '../src/growth/report.js';
+import { startMeter } from '../src/growth/meter.js';
+import { costs, monthly } from '../src/growth/report.js';
 
 test('provider counts and optional prices are reported without restricting AI calls or input volume', async t => {
   const env = { ...fixture(t), GROWTH_INPUT_USD_PER_MILLION:'1', GROWTH_OUTPUT_USD_PER_MILLION:'2' };
@@ -152,6 +153,62 @@ test('large responses without provider counts are returned in full and measured 
   t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify(text) } }] }));
   assert.equal(await withControl(env, () => askModel(env, 'x', {})), text);
   await withControl(env, async run => assert.match(costs(env, run), /入力 2・出力 7501.*単価未設定/));
+});
+
+test('monthly fees use each call’s rates and keep unpriced and unmetered calls separate', async t => {
+  const env = fixture(t);
+  const priced = { ...env, GROWTH_INPUT_USD_PER_MILLION: '1', GROWTH_OUTPUT_USD_PER_MILLION: '2' };
+  const changed = { ...env, GROWTH_INPUT_USD_PER_MILLION: '3', GROWTH_OUTPUT_USD_PER_MILLION: '4' };
+  const record = (settings: NodeJS.ProcessEnv) => {
+    const meter = startMeter(settings, 10);
+    meter.usage(100, 10);
+    meter.settle();
+  };
+  await withControl(env, async () => record(env));
+  assert.match(monthly(priced), /単価未設定 1回/);
+  assert.doesNotMatch(monthly(priced), /推定 \$/);
+
+  await withControl(priced, async () => record(priced));
+  assert.match(monthly(env), /推定 \$0\.000120（算定分の小計）.*単価未設定 1回/);
+  await withControl(changed, async () => {
+    record(changed);
+    startMeter(changed, 10).settle();
+  });
+  const report = monthly(env);
+  assert.match(report, /AI 4回.*入力 300・出力 30.*推定 \$0\.000460（算定分の小計）/);
+  assert.match(report, /単価未設定 1回.*トークン未計測 1回/);
+  assert.doesNotMatch(report, /旧記録/);
+  assert.equal(monthly(priced), report);
+});
+
+test('an explicit zero rate remains a known cost after removing the price settings', async t => {
+  const env = fixture(t);
+  const free = { ...env, GROWTH_INPUT_USD_PER_MILLION: '0', GROWTH_OUTPUT_USD_PER_MILLION: '0' };
+  await withControl(free, async () => {
+    const meter = startMeter(free, 12);
+    meter.response('abcd');
+    meter.settle();
+  });
+  const report = monthly(env);
+  assert.match(report, /入力 6・出力 2.*推計 1回.*推定 \$0\.000000/);
+  assert.doesNotMatch(report, /単価未設定|未算定|小計|旧記録/);
+});
+
+test('legacy totals preserve recorded fees without guessing how many calls were priced', async t => {
+  const env = fixture(t);
+  const priced = { ...env, GROWTH_INPUT_USD_PER_MILLION: '1', GROWTH_OUTPUT_USD_PER_MILLION: '2' };
+  await withControl(env, async run => {
+    run.adjust('2024-01-01', { calls: 1, input: 100, output: 10, metered: 1, micros: 0 });
+    run.adjust('2024-02-01', { calls: 2, input: 200, output: 20, metered: 2, micros: 120 });
+    run.adjust('2024-02-01', { calls: 1, input: 100, output: 10, metered: 1, unpriced: 1 });
+    run.adjust('2024-02-02', { calls: 1, input: 100, output: 10, metered: 1, priced: 1, micros: 120 });
+  });
+  const unknown = monthly(priced, '2024-01');
+  assert.match(unknown, /旧記録の単価設定不明 1回/);
+  assert.doesNotMatch(unknown, /推定 \$|単価未設定/);
+  const mixed = monthly(env, '2024-02');
+  assert.match(mixed, /推定 \$0\.000240（算定分の小計）.*単価未設定 1回.*旧記録の単価設定不明 2回/);
+  assert.doesNotMatch(mixed, /トークン未計測/);
 });
 
 test('recovery while stopped freezes only experiments and commits for the rest of the day', async t => {

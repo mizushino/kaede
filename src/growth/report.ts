@@ -1,4 +1,4 @@
-import { Control, pricing } from './control.js';
+import { Control } from './control.js';
 import { chatCounts, type Counts, type WorkspaceImpact } from './outcomes.js';
 
 type Days = Record<string, Counts>;
@@ -15,14 +15,25 @@ export function sum(rows: Counts[]) {
 }
 
 const percent = (n: number, d: number) => d ? Math.round(n*100/d)+'%' : '未評価';
-export function costs(env: NodeJS.ProcessEnv, run: Control, month = run.day().slice(0,7)) {
+export function costs(_env: NodeJS.ProcessEnv, run: Control, month = run.day().slice(0,7)) {
   const rows = run.db.prepare('SELECT kind,sum(n) AS n FROM usage WHERE substr(day,1,7)=? GROUP BY kind').all(month);
-  const n = (kind: string) => Number(rows.find(r => r.kind === kind)?.n ?? 0);
-  const unknown = Math.max(0,n('calls')-n('metered'));
-  const usage = n('metered') ? '入力 ' + n('input') + '・出力 ' + n('output') + 'トークン（推計 ' +
-    n('estimated') + '回）　' + (pricing(env).input == null ? '単価未設定' : '推定 $' + (n('micros')/1e6).toFixed(6)) : '';
-  return 'AI ' + n('calls') + '回　' + usage + (unknown ? '　トークン未計測 ' + unknown + '回' : '') +
-    '　実験 ' + n('experiments') + '件・コミット ' + n('commits') + '件';
+  const { calls = 0, metered = 0, input = 0, output = 0, estimated = 0, experiments = 0, commits = 0,
+    priced = 0, unpriced = 0, micros = 0 } = Object.fromEntries(rows.map(r => [String(r.kind), Number(r.n)]));
+  const unknown = Math.max(0, calls - metered);
+  // Legacy totals include recorded charges but cannot distinguish an
+  // unset price from a zero rate, even within the same day.
+  const legacy = Math.max(0, metered - priced - unpriced);
+  const parts = ['AI ' + calls + '回'];
+  if (metered) parts.push('入力 ' + input + '・出力 ' + output + 'トークン（推計 ' + estimated + '回）');
+  if (priced || micros) {
+    const partial = unknown || unpriced || legacy;
+    parts.push('推定 $' + (micros / 1e6).toFixed(6) + (partial ? '（算定分の小計）' : ''));
+  }
+  if (unpriced) parts.push('単価未設定 ' + unpriced + '回（費用未算定）');
+  if (legacy) parts.push('旧記録の単価設定不明 ' + legacy + '回');
+  if (unknown) parts.push('トークン未計測 ' + unknown + '回');
+  parts.push('実験 ' + experiments + '件・コミット ' + commits + '件');
+  return parts.join('　');
 }
 
 const noRecords = 'この月の会話記録はありません。';

@@ -23,8 +23,12 @@ export function startMeter(env: NodeJS.ProcessEnv, bytes: number) {
         input = Math.ceil(bytes / 2);
         output = Math.ceil(textBytes! / 2);
       }
-      const micros = Math.ceil(input * (rates.input ?? 0) + output * (rates.output ?? 0));
-      run.adjust(day, { input, output, estimated: actual ? 0 : 1, metered: 1, micros });
+      // A configured zero rate is a known cost. Record coverage alongside
+      // the amount so future changes to the settings cannot alter the report.
+      const cost = rates.input === undefined || rates.output === undefined
+        ? { unpriced: 1 }
+        : { priced: 1, micros: Math.ceil(input * rates.input + output * rates.output) };
+      run.adjust(day, { input, output, estimated: actual ? 0 : 1, metered: 1, ...cost });
     },
   };
 }
