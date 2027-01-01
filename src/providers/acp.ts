@@ -18,11 +18,9 @@ const sessionMethods = acp.methods.agent.session;
 
 export type SessionOpenResponse = acp.NewSessionResponse | acp.LoadSessionResponse;
 
-function modelSelector(response: SessionOpenResponse) {
-  return response.configOptions?.find(
-    (option): option is acp.SessionConfigOption & { type: 'select' } =>
-      option.id === 'model' && option.type === 'select',
-  );
+function modelSelector({ configOptions }: Pick<SessionOpenResponse, 'configOptions'>) {
+  const selectors = configOptions?.filter(option => option.type === 'select');
+  return selectors?.find(option => option.category === 'model') ?? selectors?.find(option => option.id === 'model');
 }
 
 export interface PersistedSessionState {
@@ -252,6 +250,7 @@ export async function spawnAcpConnection(client: AcpClient, config: AcpSpawnConf
  */
 export abstract class AcpProvider extends BaseProvider {
   private active?: AcpProcess;
+  private modelConfigId = 'model';
   protected sessionId: string | null = null;
   protected currentModelId = '';
   protected currentModeId = '';
@@ -288,7 +287,7 @@ export abstract class AcpProvider extends BaseProvider {
   }
 
   override async getContextUsage(): Promise<ContextUsageInfo | null> {
-    return this.currentUsage;
+    return this.currentUsage && { ...this.currentUsage, model: this.currentModelId || undefined };
   }
 
   sendToTerminal(text: string): void {
@@ -321,6 +320,7 @@ export abstract class AcpProvider extends BaseProvider {
     }
     await this.shutdownConnection();
     this.sessionId = null;
+    this.modelConfigId = 'model';
     this.currentModelId = '';
     this.currentUsage = null;
     await this.clearPersistedSessionState();
@@ -406,6 +406,7 @@ export abstract class AcpProvider extends BaseProvider {
   }
 
   async sessionUpdate(params: acp.SessionNotification): Promise<void> {
+    if (params.sessionId !== this.sessionId) return;
     const update = params.update;
 
     switch (update.sessionUpdate) {
@@ -420,6 +421,10 @@ export abstract class AcpProvider extends BaseProvider {
 
       case 'current_mode_update':
         this.currentModeId = update.currentModeId;
+        return;
+
+      case 'config_option_update':
+        await this.syncModel(modelSelector(update));
         return;
 
       case 'tool_call':
@@ -555,33 +560,48 @@ export abstract class AcpProvider extends BaseProvider {
 
   protected applySessionMetadata(response: SessionOpenResponse, savedModel = ''): void {
     this.currentModeId = response.modes?.currentModeId ?? 'default';
-    this.currentModelId = modelSelector(response)?.currentValue ?? savedModel;
+    const selector = modelSelector(response);
+    this.modelConfigId = selector?.id ?? 'model';
+    this.currentModelId = selector?.currentValue ?? savedModel;
+  }
+
+  private async syncModel(selector: ReturnType<typeof modelSelector>, fallback = this.currentModelId): Promise<void> {
+    if (selector) this.modelConfigId = selector.id;
+    const model = selector?.currentValue ?? fallback;
+    if (model === this.currentModelId) return;
+    this.currentModelId = model;
+    await this.persistSessionState();
   }
 
   protected async applySessionOptions(
     agent: acp.ClientContext,
     options?: ProviderOptions,
   ): Promise<void> {
-    if (!this.sessionId) return;
+    const sessionId = this.sessionId;
+    if (!sessionId) return;
 
     const targetMode = this.getApprovalMode().trim();
     if (targetMode && targetMode !== this.currentModeId) {
       await agent.request(sessionMethods.setMode, {
-        sessionId: this.sessionId,
+        sessionId,
         modeId: targetMode,
       });
+      if (this.sessionId !== sessionId) return;
       this.currentModeId = targetMode;
     }
 
     const targetModel = options?.model?.trim();
     if (targetModel && targetModel !== this.currentModelId) {
-      await agent.request(sessionMethods.setConfigOption, {
-        sessionId: this.sessionId,
-        configId: 'model',
+      const previousModel = this.currentModelId;
+      const response = await agent.request(sessionMethods.setConfigOption, {
+        sessionId,
+        configId: this.modelConfigId,
         value: targetModel,
       });
-      this.currentModelId = targetModel;
-      await this.persistSessionState();
+      if (this.sessionId !== sessionId) return;
+      // If the peer omits options, prefer any model change it just notified us of.
+      const fallback = this.currentModelId === previousModel ? targetModel : this.currentModelId;
+      await this.syncModel(modelSelector(response), fallback);
     }
   }
 
@@ -590,7 +610,6 @@ export abstract class AcpProvider extends BaseProvider {
       totalTokens: used,
       maxTokens: max,
       percentage: max > 0 ? Math.round((used / max) * 1000) / 10 : 0,
-      model: this.currentModelId || undefined,
       categories: [],
     };
   }
@@ -772,8 +791,9 @@ export async function requestAcpText(config: AcpSpawnConfig, prompt: string, mod
     const timeout = { cancellationSignal: signal ?? AbortSignal.timeout(90_000), stopWaitingOnCancel: true };
     const session = await agent.request(sessionMethods.new, { cwd: config.cwd, mcpServers: [] }, timeout);
     sessionId = session.sessionId;
-    if (model && modelSelector(session)?.currentValue !== model) {
-      await agent.request(sessionMethods.setConfigOption, { sessionId, configId: 'model', value: model }, timeout);
+    const selector = modelSelector(session);
+    if (model && selector?.currentValue !== model) {
+      await agent.request(sessionMethods.setConfigOption, { sessionId, configId: selector?.id ?? 'model', value: model }, timeout);
     }
     const reply = await agent.request(sessionMethods.prompt, {
       sessionId, prompt: [{ type: 'text', text: prompt }],

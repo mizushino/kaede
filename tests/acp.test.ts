@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import type { Messenger } from '../src/core/messenger.js';
 import type { PermissionConfig } from '../src/core/permissions.js';
-import { listAcpModels, spawnAcpConnection } from '../src/providers/acp.js';
+import { type AcpProvider, listAcpModels, requestAcpText, spawnAcpConnection } from '../src/providers/acp.js';
 import { GenericAcpProvider } from '../src/providers/acp_generic.js';
 import { AntigravityCodeProvider } from '../src/providers/antigravity.js';
 
@@ -16,7 +16,7 @@ import { AntigravityCodeProvider } from '../src/providers/antigravity.js';
 function startAgent() {
   const { agent, client } = acp.methods;
   const model: acp.SessionConfigOption = {
-    id: 'model', name: 'Model', type: 'select', currentValue: 'small',
+    id: 'engine', category: 'model', name: 'Model', type: 'select', currentValue: 'small',
     options: [{ group: 'test', name: 'Test', options: [
       { value: 'small', name: 'Small' }, { value: 'large', name: 'Large', description: 'Large model' },
     ] }],
@@ -47,7 +47,7 @@ function startAgent() {
       return {};
     })
     .onRequest(agent.session.setConfigOption, ({ params }) => {
-      assert.equal(params.configId, 'model');
+      assert.equal(params.configId, model.id);
       assert.equal(params.value, 'large');
       model.currentValue = params.value;
       return { configOptions: [model] };
@@ -61,8 +61,14 @@ function startAgent() {
         return { stopReason: 'cancelled' };
       }
       assert.equal(sessionId, 'test-session');
-      assert.equal(mode, 'default');
       assert.equal(model.currentValue, 'large');
+      if (params.prompt[0].type === 'text' && params.prompt[0].text === 'single turn') {
+        await peer.notify(client.session.update, {
+          sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: model.currentValue } },
+        });
+        return { stopReason: 'end_turn' };
+      }
+      assert.equal(mode, 'default');
       const permission = await peer.request(client.session.requestPermission, {
         sessionId, toolCall: { toolCallId: '1', kind: 'edit' },
         options: [
@@ -94,13 +100,62 @@ if (process.argv[2] === '--stdio') {
 } else {
   const args = ['--import', import.meta.resolve('tsx'), fileURLToPath(import.meta.url), '--stdio'];
 
-  test('ACP model discovery flattens grouped options', async () => {
+  test('ACP model discovery flattens grouped options selected by category', async () => {
     const models = await listAcpModels({ command: process.execPath, args, env: {}, cwd: tmpdir() });
     assert.deepEqual(models, [
       { id: 'small', displayName: 'Small', description: '' },
       { id: 'large', displayName: 'Large', description: 'Large model' },
     ]);
   });
+
+  test('ACP disposable inference uses the advertised model selector ID', async () => {
+    const config = { command: process.execPath, args, env: {}, cwd: tmpdir() };
+    assert.equal(await requestAcpText(config, 'single turn', 'large'), 'large');
+  });
+
+  for (const Provider of [GenericAcpProvider, AntigravityCodeProvider]) {
+    test(Provider.name + ' keeps the active model in sync with session notifications and replies', async () => {
+      const provider: AcpProvider = new Provider({
+        workspaceDir: tmpdir(), messenger: {} as Messenger, channelId: 'test', sessionKey: 'test',
+      });
+      const saved: string[] = [];
+      const changes: acp.SetSessionConfigOptionRequest[] = [];
+      const selector = (currentValue: string, id = 'engine'): acp.SessionConfigOption => ({
+        id, type: 'select', name: 'Model', category: 'model', currentValue, options: [],
+      });
+      const agent = {
+        request: async (method: unknown, params: acp.SetSessionConfigOptionRequest) => {
+          assert.equal(method, acp.methods.agent.session.setConfigOption);
+          changes.push(params);
+          return { configOptions: [selector('canonical', 'updated-id')] };
+        },
+      } as unknown as acp.ClientContext;
+      provider['persistSessionState'] = async () => { saved.push(provider['currentModelId']); };
+      provider['getApprovalMode'] = () => '';
+      provider['sessionId'] = 'active';
+      provider['applySessionMetadata']({ configOptions: [{ ...selector('small', 'model'), category: undefined }] }, 'saved');
+      const select = (model: string) => provider['applySessionOptions'](agent, { model });
+      const notify = (sessionId: string) => provider.sessionUpdate({
+        sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [selector('large', 'new-id')] },
+      });
+      await provider.sessionUpdate({ sessionId: 'active', update: { sessionUpdate: 'usage_update', used: 1, size: 2 } });
+      await notify('other');
+      await select('small');
+      assert.equal(changes.length, 0);
+      assert.equal(saved.length, 0);
+
+      await notify('active');
+      assert.equal((await provider.getContextUsage())?.model, 'large');
+      await select('small');
+      assert.deepEqual(changes, [{ sessionId: 'active', configId: 'new-id', value: 'small' }]);
+      assert.equal((await provider.getContextUsage())?.model, 'canonical');
+      assert.deepEqual(saved, ['large', 'canonical']);
+      await select('canonical');
+      assert.equal(changes.length, 1);
+      await select('large');
+      assert.equal(changes[1].configId, 'updated-id');
+    });
+  }
 
   test('missing ACP binary fails during initialization', async t => {
     const dir = await mkdtemp(path.join(tmpdir(), 'kaede-missing-cli-'));
@@ -125,6 +180,36 @@ if (process.argv[2] === '--stdio') {
     protected override async loadPersistedSessionState() { return null; }
     protected override async persistSessionState() {}
   }
+
+  test('ACP does not overwrite newer model state with an empty or stale response', async () => {
+    const provider = new TestProvider({
+      workspaceDir: tmpdir(), messenger: {} as Messenger, channelId: 'test', sessionKey: 'test',
+    });
+    const model = (currentValue: string): acp.SessionConfigOption => ({
+      id: 'model', type: 'select', name: 'Model', currentValue, options: [],
+    });
+    provider['sessionId'] = 'first';
+    provider['applySessionMetadata']({ configOptions: [model('small')] });
+    const change = (options: acp.SessionConfigOption[]) => provider['applySessionOptions']({
+      request: async () => ({ configOptions: options }),
+    } as unknown as acp.ClientContext, { model: 'large' });
+
+    const pending = change([]);
+    await provider.sessionUpdate({
+      sessionId: 'first', update: { sessionUpdate: 'config_option_update', configOptions: [model('actual')] },
+    });
+    await pending;
+    assert.equal(provider['currentModelId'], 'actual');
+    await change([]);
+    assert.equal(provider['currentModelId'], 'large');
+
+    provider['applySessionMetadata']({ configOptions: [model('small')] });
+    const stale = change([model('large')]);
+    provider['sessionId'] = 'second';
+    provider['applySessionMetadata']({ configOptions: [model('other')] });
+    await stale;
+    assert.equal(provider['currentModelId'], 'other');
+  });
 
   test('ACP applies session options and routes permission, file and usage callbacks', async t => {
     const workspaceDir = await mkdtemp(path.join(tmpdir(), 'kaede-acp-'));
