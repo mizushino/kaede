@@ -1,9 +1,10 @@
 import { sensitive, unsafeLesson } from './review.js';
 import { operations, operationKey, description } from './materials.js';
 import { canonicalTriggers, maxTriggers, normalize, onlyPartialWordMatch, triggerPositions } from './triggers.js';
-import type { Evidence } from './model.js';
+import { timestamp, type Experience } from './history.js';
 import { z } from 'zod';
 
+export type { Experience } from './history.js';
 export { normalize, sensitive, operations };
 
 // The learner can compose these operations. It never supplies code, paths,
@@ -24,7 +25,6 @@ export const previewSchema = proposalSchema.extend({
 export type Proposal = z.infer<typeof previewSchema>;
 
 // Stored procedures can have legacy fields. Keep the planner's schema strict.
-const timestamp = z.int().min(0).max(8_640_000_000_000_000); // JavaScript Date range, in milliseconds
 export const storedSkillSchema = previewSchema.safeExtend({
   example: z.string(),
   created: timestamp,
@@ -35,39 +35,6 @@ export const storedSkillSchema = previewSchema.safeExtend({
   confidence: z.number().min(0).max(1),
 }).strip();
 export type Skill = z.infer<typeof storedSkillSchema>;
-export type Experience = {
-  id: string;
-  at: number;
-  question: string;
-  kind?: 'voice';
-  // Intermediate replies and clarifications, between question and answer.
-  voiceContext?: { role: 'user' | 'assistant'; text: string; replyId?: string }[];
-  replyId?: string;
-  additionalReplyIds?: string[];
-  // One ID per logical send (one line of answer), excluding split fragments.
-  answerIds?: string[];
-  chunkFeedback?: { replyId: string; value: 'up' | 'down' }[];
-  answer?: string;
-  replyAt?: number;
-  feedback?: 'up' | 'down';
-  downAt?: number;
-  failure?: 'tool' | 'provider';
-  toolFailureAt?: number;
-  providerFailureAt?: number;
-  correction?: string;
-  correctionAt?: number;
-  used?: string[];
-  withheld?: string;
-  forecast?: number;
-  reviewed?: boolean;
-  instruction?: true;
-  revision?: string;
-  signalAt?: number; // Legacy profiles only recorded the last update across all signals.
-  // One outcome per executed workspace function, keyed by the same digest as usage.
-  functions?: Record<string, 'passed' | 'failed'>;
-  pendingDelivery?: { source?: Evidence };
-  counted?: { failure?: true; correction?: true; down?: true; suspendedDown?: ['source'] };
-};
 
 // Earlier voice requests used random 128-bit decimal keys without a tag.
 // Discord message IDs are at most 20 decimal digits.

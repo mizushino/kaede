@@ -4,26 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '../core/logger.js';
 import { storageRoot } from '../core/workspace_paths.js';
 import { restoreMirror, validateProcedures, withdrawFailedSteps } from './skill_lifecycle.js';
-import type { Experience, replay, Skill } from './skills.js';
+import { historySchema, type History } from './history.js';
+import type { replay, Skill } from './skills.js';
 
 export type Evaluation = ReturnType<typeof replay>;
-export type ProfileReport = {
-  at: number;
-  goal: string;
-  status: '検証失敗' | '採用' | '手動復元' | '低評価で復元' | '変更なし';
-  score?: Evaluation;
-};
-export type Profile = {
-  session: string;
-  events: Experience[];
-  skills: Skill[];
-  archive?: Skill[];
-  compare?: boolean;
-  rejected?: string[];
-  reports: ProfileReport[];
-};
-
-export type SkillMirror = Pick<Profile, 'skills' | 'archive' | 'rejected'>;
+export type ProfileReport = History['reports'][number];
+export type SkillMirror = { skills: Skill[]; archive?: Skill[]; rejected?: string[] };
+export type Profile = History & SkillMirror;
 
 function atomic(file: string, data: unknown) {
   const temp = file + '.' + randomUUID();
@@ -66,9 +53,7 @@ export class ProfileStore {
     const file = this.file(user);
     if (!fs.existsSync(file)) return;
     const p = JSON.parse(fs.readFileSync(file, 'utf8')) as Profile;
-    if (!p || typeof p.session !== 'string' || !Array.isArray(p.reports) || !Array.isArray(p.events)) {
-      throw new TypeError('Invalid growth profile');
-    }
+    if (!historySchema.safeParse(p).success) throw new TypeError('Invalid growth profile');
     validateProcedures(p);
     // Older releases could restore archived procedures despite a failed live
     // operation. Reconcile these before matching or indexing their evidence.

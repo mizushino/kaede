@@ -1,12 +1,9 @@
 import { startMeter, type Meter } from './meter.js';
 import { bounded, control, PermanentFailure, retry, operationSignal } from './control.js';
-import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { inferText } from '../providers/inference.js';
 
-const count = z.number().int().nonnegative();
-export const metricsSchema = z.object({ requests: count, down: count, corrections: count, failures: count });
-export type Evidence = z.infer<typeof metricsSchema>;
+export { metricsSchema, type Evidence } from './history.js';
 
 // Retrying the same payload cannot help. Reflection can split the observations.
 export class InputTooLarge extends PermanentFailure {}
