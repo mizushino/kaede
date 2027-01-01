@@ -64,10 +64,16 @@ export function skillImpact(skill: Skill, events: Experience[]) {
   if (!skill.adopted) return '採用時点の記録なし';
   const before = empty(), after = empty(), held = empty(), solo = empty();
   for (const e of events) {
-    if (e.at >= skill.adopted && e.withheld === skill.source) add(held, e);
-    if (e.at >= skill.adopted && e.used?.length === 1 && e.used[0] === skill.source) add(solo, e);
-    if (e.used?.includes(skill.source)) add(after, e);
-    else if (e.at <= skill.adopted && recall([skill], e.question).length) add(before, e);
+    const used = e.used?.includes(skill.source);
+    if (!used && e.at <= skill.adopted && recall([skill], e.question).length) add(before, e);
+    // Restoring a procedure keeps its source ID. Uses from an earlier
+    // adoption belong to neither side of the current comparison.
+    if (e.at < skill.adopted) continue;
+    if (e.withheld === skill.source) add(held, e);
+    if (used) {
+      add(after, e);
+      if (e.used?.length === 1) add(solo, e);
+    }
   }
   if (held.completed && solo.completed) return '同じ手順の不使用 → 単独使用　' + compare(held, solo);
   if (!after.completed) return '採用後の結果を収集中';

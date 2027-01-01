@@ -508,6 +508,30 @@ test('archived procedures survive restart and can be restored, recovered after d
   assert.match(store.recover('3'),/対象がありません/);
 });
 
+test('restoring a procedure starts a fresh assessment without moving older uses into its baseline', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { store, open } = setup(t);
+  store.record('3', '1', '今後は天気を箇条書きで');
+  store.reply('3', '1', '10', 'わかりました');
+  now++;
+  await store.reflect('3');
+  now++;
+  assert.equal(store.record('3', '2', '明日の天気')!.hints.length, 1);
+  store.reply('3', '2', '20', '晴れ');
+  store.feedback('3', '20', 'down');
+  assert.match(store.status('3'), /好評率 未評価 → 0%/);
+  now++;
+  assert.match(store.memory('3', 'archive', '1'), /更新/);
+  assert.match(store.memory('3', 'restore', '1'), /更新/);
+  const restarted = open();
+  assert.match(restarted.status('3'), /採用後の結果を収集中/);
+  assert.equal(restarted.record('3', '3', '今日の天気')!.hints.length, 1);
+  restarted.reply('3', '3', '30', '晴れ');
+  restarted.feedback('3', '30', 'up');
+  assert.match(restarted.status('3'), /応答成功率 100% \(1\/1\) → 100% \(1\/1\).*好評率 未評価 → 100% \(1\/1\)/);
+});
+
 test('procedures and reports remain available beyond the old caps',async t=>{
   const {store,file}=setup(t,async events=>{
     const {id,question} = events.at(-1)!;
