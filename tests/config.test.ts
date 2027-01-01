@@ -147,3 +147,21 @@ test('duplicate events are ignored and recent IDs survive trimming', () => {
   assert.equal(ctx.isDuplicate('999'),true);
   assert.equal(ctx.isDuplicate('a'),false);
 });
+
+test('all growth limits share defaults, zero handling and numeric bounds with policy validation', async () => {
+  const { growthLimit, growthLimitKeys, growthLimits, validGrowthLimit } = await import('../src/core/growth_settings.js');
+  for (const key of growthLimitKeys) {
+    const { initial, max } = growthLimits[key];
+    assert.equal(growthLimit({}, key), initial);
+    assert.equal(growthLimit(validatePolicy({ [key]: '' }), key), initial);
+    for (const value of ['0', String(initial), String(max)]) {
+      assert.ok(validGrowthLimit(key, value));
+      assert.equal(growthLimit(validatePolicy({ [key]: value }), key), Number(value));
+    }
+    for (const value of ['-1', '1.2', '1e0', String(max + 1)]) {
+      assert.ok(!validGrowthLimit(key, value));
+      assert.throws(() => validatePolicy({ [key]: value }), new RegExp(key));
+      assert.throws(() => growthLimit({ [key]: value }, key), new RegExp(key));
+    }
+  }
+});

@@ -1,3 +1,4 @@
+import { growthTimezone } from '../core/growth_settings.js';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -51,7 +52,7 @@ export function recoverControl(env: NodeJS.ProcessEnv) {
     try {
       db.exec("DELETE FROM state WHERE key IN ('trainingLease','pendingPush','backup')");
       // A snapshot may predate spending. Pause experiments and commits for the rest of the day.
-      const day = new Intl.DateTimeFormat('sv-SE', { timeZone: env.GROWTH_TIMEZONE || 'Asia/Tokyo' }).format(new Date());
+      const day = new Intl.DateTimeFormat('sv-SE', { timeZone: growthTimezone(env) }).format(new Date());
       db.prepare("INSERT OR REPLACE INTO state VALUES ('recoveredDay', ?)").run(day);
     } finally { db.close(); }
     if (exists) fs.copyFileSync(file, file+'.damaged-'+randomUUID(), fs.constants.COPYFILE_EXCL);

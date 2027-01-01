@@ -1,4 +1,5 @@
-import { control, limit } from './control.js';
+import { growthLimit } from '../core/growth_settings.js';
+import { control } from './control.js';
 import { reopenAfterRollback } from './questions.js';
 import { noteReversion, reviewExploration } from './curiosity.js';
 import { deployedActivity } from './maintenance.js';
@@ -30,8 +31,8 @@ export async function automaticRollback(env: NodeJS.ProcessEnv, impact: Workspac
   const change = run.db.prepare('SELECT parent,fingerprint,task FROM changes WHERE sha=?').get(main);
   if (!change) return;
   const parent = String(change.parent);
-  const min = Math.max(10, limit(env.GROWTH_ROLLBACK_MIN_SAMPLES, 20));
-  const drop = Math.max(10, limit(env.GROWTH_ROLLBACK_DROP_PERCENT, 20, 100)) / 100;
+  const min = Math.max(10, growthLimit(env, 'GROWTH_ROLLBACK_MIN_SAMPLES'));
+  const drop = Math.max(10, growthLimit(env, 'GROWTH_ROLLBACK_DROP_PERCENT')) / 100;
   const files = await git(dir, ['diff-tree', '--no-commit-id', '-r', '--name-only', '--no-renames',
     '--diff-filter=AM', '-z', parent, main]);
   const changed = files.split('\0').filter(Boolean);

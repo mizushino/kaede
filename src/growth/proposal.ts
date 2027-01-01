@@ -1,5 +1,6 @@
+import { growthLimit } from '../core/growth_settings.js';
 import { z } from 'zod';
-import { BudgetExceeded, control, limit } from './control.js';
+import { BudgetExceeded, control } from './control.js';
 import { actions, goalInstructions, recentLessons, selectedInterest, urgent, type Task } from './strategy.js';
 import { archiveDir, type audit } from './maintenance.js';
 import { askModel, metricsSchema, type Evidence } from './model.js';
@@ -73,7 +74,7 @@ export async function propose(env: NodeJS.ProcessEnv, sources: Record<string, st
   auditResult: ReturnType<typeof audit>, options: Options) {
   const run = control();
   const available = Object.fromEntries(Object.entries(sources).filter(([name]) => !name.startsWith(archiveDir)));
-  const max = Math.min(limit(env.GROWTH_CANDIDATES, 3, 5), run?.available('experiments') ?? 5);
+  const max = Math.min(growthLimit(env, 'GROWTH_CANDIDATES'), run?.available('experiments') ?? Infinity);
   if (!max) throw new BudgetExceeded('experiments');
   const metrics = metricsSchema.parse(evidence);
   const reuse = options.priority?.allowTool === false ||

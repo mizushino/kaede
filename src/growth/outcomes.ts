@@ -1,3 +1,4 @@
+import { defaultGrowthTimezone } from '../core/growth_settings.js';
 import { OpenQuestions } from './questions.js';
 import type { Evidence } from './model.js';
 import { recall, type Experience, type Skill } from './skills.js';
@@ -85,7 +86,7 @@ export class WorkspaceImpact {
   readonly questions = new OpenQuestions();
   readonly conversations = new Map<number, Counts>();
   private readonly formatter: Intl.DateTimeFormat;
-  constructor(zone = 'Asia/Tokyo') {
+  constructor(zone = defaultGrowthTimezone) {
     this.formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: zone });
   }
 

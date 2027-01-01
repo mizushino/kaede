@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validate as validCron } from 'node-cron';
 import { apiVoice, growthEnabled, listBots, providers, sessionScope, validatePolicy, voiceApiBaseUrl } from '../core/config.js';
+import { defaultGrowthCron, defaultGrowthTimezone, growthLimits, growthTimezone, validGrowthLimit } from '../core/growth_settings.js';
 import { chatSettings, readConversation } from '../core/customization.js';
 import { modelChoices } from '../core/model_choices.js';
 import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } from '../core/tool_features.js';
@@ -318,11 +319,11 @@ async function configureIndividualGrowth({ ask, policy, secrets, toggle, field, 
 
 async function configureSchedule({ ask, field, policy }: Questions) {
   policy.GROWTH_CRON = await ask('実行時刻（手入力は cron）', {
-    choices: [['0 3 * * *', '毎日 3時'], ['0 6 * * *', '毎日 6時'], ['0 0 * * *', '毎日 0時'], ['off', '定期実行しない']],
-    initial: policy.GROWTH_CRON || '0 3 * * *', custom: true, check: v => v === 'off' || validCron(v),
+    choices: [[defaultGrowthCron, '毎日 3時'], ['0 6 * * *', '毎日 6時'], ['0 0 * * *', '毎日 0時'], ['off', '定期実行しない']],
+    initial: policy.GROWTH_CRON || defaultGrowthCron, custom: true, check: v => v === 'off' || validCron(v),
   });
   policy.GROWTH_TIMEZONE = await ask('タイムゾーン', {
-    choices: ['Asia/Tokyo', 'UTC'], initial: policy.GROWTH_TIMEZONE || 'Asia/Tokyo', custom: true,
+    choices: [defaultGrowthTimezone, 'UTC'], initial: growthTimezone(policy), custom: true,
     check: v => {
       try { new Intl.DateTimeFormat('ja', { timeZone: v }); return true; } catch { return false; }
     },
@@ -331,13 +332,13 @@ async function configureSchedule({ ask, field, policy }: Questions) {
     choices: [['', '指定しない'], '会話を簡潔に', '説明をわかりやすく', '回答の正確さを高める'],
     initial: policy.GROWTH_OBJECTIVES, custom: true, clearable: true,
   });
-  for (const [key, label, initial, max = 1_000_000_000] of [
-    ['GROWTH_MAX_EXPERIMENTS', '1 日の実験数', 6],
-    ['GROWTH_MAX_COMMITS_PER_DAY', '1 日のコミット数', 3],
-    ['GROWTH_MAX_RUNTIME_MINUTES', '1 回の処理時間（分）', 30, 1440],
-    ['GROWTH_MAX_RETRIES', '一時障害の追加試行回数', 2, 5],
+  for (const [key, label] of [
+    ['GROWTH_MAX_EXPERIMENTS', '1 日の実験数'],
+    ['GROWTH_MAX_COMMITS_PER_DAY', '1 日のコミット数'],
+    ['GROWTH_MAX_RUNTIME_MINUTES', '1 回の処理時間（分）'],
+    ['GROWTH_MAX_RETRIES', '一時障害の追加試行回数'],
   ] as const) {
-    await field(key, label, String(initial), v => /^\d+$/.test(v) && Number(v) <= max);
+    await field(key, label, String(growthLimits[key].initial), v => validGrowthLimit(key, v));
   }
 }
 
@@ -409,7 +410,7 @@ function preview(print: ConsoleIO['print'], id: string, policy: Values, config: 
     print('振り返り　' + (!usesAiReflection(policy) ? 'ローカル' :
       review + ' / モデル ' + displayValue(policy.GROWTH_MODEL || '通常会話と同じ')));
     const { cron, timezone } = loadGrowthConfig(policy);
-    const schedule = cron === '0 3 * * *' ? '毎日 3時' : cron;
+    const schedule = cron === defaultGrowthCron ? '毎日 3時' : cron;
     print('成長　管理者 ' + (policy.GROWTH_ADMIN_IDS ? policy.GROWTH_ADMIN_IDS.split(',').length + '人' : '未設定') +
       ' / 定期実行 ' + (schedule ? displayValue(schedule) + ' ' + displayValue(timezone) : 'なし'));
     if (policy.GROWTH_SOURCE_ENABLED === '1') print('自己改修でコミット済みの対象ファイルを AI に送信します。');

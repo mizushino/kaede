@@ -1,3 +1,4 @@
+import { growthLimit, growthTimezone } from '../core/growth_settings.js';
 import { botPaths } from '../core/config.js';
 import { GrowthPaused, StopGuard } from './stop.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -9,13 +10,6 @@ import { storageRoot } from '../core/workspace_paths.js';
 
 export class BudgetExceeded extends Error {}
 export class PermanentFailure extends Error {}
-
-export function limit(value: string | undefined, fallback: number, max = 1_000_000_000) {
-  if (!value?.trim()) return fallback;
-  const n = Number(value);
-  if (!Number.isSafeInteger(n) || n < 0 || n > max) throw new Error('Invalid growth budget');
-  return n;
-}
 
 function decimal(text: string | undefined) {
   if (!text?.trim()) return;
@@ -49,12 +43,12 @@ export class Control {
   guard?: StopGuard;
 
   constructor(env: NodeJS.ProcessEnv) {
-    this.deadline = performance.now() + limit(env.GROWTH_MAX_RUNTIME_MINUTES, 30, 1440) * 60_000;
-    this.retries = limit(env.GROWTH_MAX_RETRIES, 2, 5);
-    this.zone = env.GROWTH_TIMEZONE?.trim() || 'Asia/Tokyo';
+    this.deadline = performance.now() + growthLimit(env, 'GROWTH_MAX_RUNTIME_MINUTES') * 60_000;
+    this.retries = growthLimit(env, 'GROWTH_MAX_RETRIES');
+    this.zone = growthTimezone(env);
     this.limits = {
-      experiments: limit(env.GROWTH_MAX_EXPERIMENTS, 6),
-      commits: limit(env.GROWTH_MAX_COMMITS_PER_DAY, 3),
+      experiments: growthLimit(env, 'GROWTH_MAX_EXPERIMENTS'),
+      commits: growthLimit(env, 'GROWTH_MAX_COMMITS_PER_DAY'),
     };
     const dir = path.dirname(databasePath(env));
     mkdirSync(dir, { recursive: true, mode: 0o700 });

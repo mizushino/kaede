@@ -1,9 +1,9 @@
-import { botPaths } from '../core/config.js';
+import { growthLimit } from '../core/growth_settings.js';
+import { botPaths, growthEnabled } from '../core/config.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { storageRoot, workspacePath } from '../core/workspace_paths.js';
-import { limit } from './control.js';
 
 function usageFile(env: NodeJS.ProcessEnv, file: string) {
   const name = createHash('sha256').update(file).digest('hex');
@@ -12,7 +12,7 @@ function usageFile(env: NodeJS.ProcessEnv, file: string) {
 
 // No arguments, results or identities are recorded.
 export function usedFunction(full: string) {
-  if (!/^(1|true|yes|on|enabled)$/i.test(process.env.GROWTH_ENABLED?.trim() ?? '')) return;
+  if (!growthEnabled()) return;
   try {
     const relative = path.relative(botPaths(process.env).workspace, full);
     const file = usageFile(process.env, relative);
@@ -24,7 +24,7 @@ export function usedFunction(full: string) {
 
 export const archiveDir = '.growth-archive/';
 function staleBefore(env: NodeJS.ProcessEnv, now: number) {
-  return now - limit(env.GROWTH_STALE_DAYS, 90, 3650) * 86_400_000;
+  return now - growthLimit(env, 'GROWTH_STALE_DAYS') * 86_400_000;
 }
 
 // Calls before the file's most recent change do not establish use of the
