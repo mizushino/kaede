@@ -29,7 +29,8 @@ function transferable(p: Profile) {
         !Number.isFinite(skill.created) || lesson.startsWith('過去の好評例') ||
         restricted(skill, event) ||
         identifying.test(normalize([lesson, ...triggers, ...(descriptions ?? [])].join(' '))) ||
-        [event.answer, event.correction, ...event.voiceContext?.map(turn => turn.text) ?? []]
+        [event.answer, ...(event.answerIds ? event.answer?.split('\n') ?? [] : []),
+          event.correction, ...event.voiceContext?.map(turn => turn.text) ?? []]
           .some(text => text?.slice(0, 160).trim() === lesson)) return [];
     // Old explicit requests were stored with the full user message as the lesson.
     const verbatim = lesson === skill.example.slice(0, 160).trim();

@@ -225,6 +225,19 @@ test('channel-only preferences and excerpts of corrections are never offered in 
   assert.deepEqual(b.record('5', '10', '資料')!.hints, []);
 });
 
+test('quoting just one of several answers still keeps the procedure local', async t => {
+  const lesson = '予報では降水量を確認する';
+  const { a, b } = fixture(t, async () => ({
+    source: '1', goal: '天気予報', triggers: ['天気'], steps: ['rain'], lesson,
+  }));
+  a.record('3', '1', '今日の天気は？');
+  a.reply('3', '1', '2', '先に要点です');
+  a.reply('3', '1', '3', lesson);
+  await a.reflect('3');
+  assert.equal(a.record('3', '4', '天気')!.hints.length, 1);
+  assert.deepEqual(b.record('4', '5', '天気')!.hints, []);
+});
+
 test('a newer matching topic replaces the old version and a correction only suppresses it where given', t => {
   const { a, b, channels } = fixture(t);
   let now = Date.now();

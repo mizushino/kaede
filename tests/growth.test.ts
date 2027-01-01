@@ -158,6 +158,51 @@ test('forget during reflection cancels the old result, even after another reques
   assert.doesNotMatch(store.status('3'), /ニュース|確認待ち/);
 });
 
+test('repeated text sends retain every ID, the safe answer and earlier feedback after restart', t => {
+  const { store, open, file } = setup(t);
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8')).events[0];
+  store.record('3', '1', '天気は？');
+  store.reply('3', '1', '10', '晴れです。', ['11']);
+  store.feedback('3', '10', 'up');
+  store.reply('3', '1', '12', 'https://example.com/');
+  store.reply('3', '1', '13', '夜は冷えます。', ['14']);
+  store.reply('3', '1', '10', '晴れです。', ['11']);
+  assert.equal(read().replyId, '10');
+  assert.deepEqual(read().additionalReplyIds, ['11', '12', '13', '14']);
+  assert.equal(read().answer, '晴れです。\n\n夜は冷えます。');
+  open().reply('3', '1', '13', '朝は冷えます。');
+  assert.equal(read().answer, '晴れです。\n\n朝は冷えます。');
+  assert.equal(read().feedback, 'up');
+  open().feedback('3', '14', 'down');
+  assert.equal(read().feedback, 'down');
+  open().feedback('3', '14', 'down', true);
+  assert.equal(read().feedback, 'up');
+  open().feedback('3', '10', 'up', true);
+  assert.equal(read().feedback, undefined);
+  open().record('3', '15', '訂正です。雨です。', '11');
+  assert.equal(read().correction, '訂正です。雨です。');
+});
+
+test('single replies, legacy ratings and split messages use the latest remaining reaction', t => {
+  for (const legacy of [true, false]) {
+    const { store, file } = setup(t);
+    store.record('3', '1', '天気は？');
+    store.reply('3', '1', '10', '晴れです。');
+    store.feedback('3', '10', 'up');
+    if (legacy) {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      delete saved.events[0].chunkFeedback;
+      fs.writeFileSync(file, JSON.stringify(saved));
+    }
+    store.feedback('3', '10', 'down');
+    assert.match(store.status('3'), /👍 0 .*👎 1/);
+    store.feedback('3', '10', 'down', true);
+    assert.match(store.status('3'), /👍 1 .*👎 0/);
+    store.feedback('3', '10', 'up', true);
+    assert.match(store.status('3'), /👍 0 .*👎 0/);
+  }
+});
+
 test('reflection resumes old failures and late feedback across the entire backlog', async t => {
   const batches: string[][] = [];
   const { store, open } = setup(t, async events => {

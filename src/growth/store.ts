@@ -9,14 +9,11 @@ import { Deliveries, syncPendingRating, WorkspaceImpact } from './outcomes.js';
 import { skillList, summary } from './profile_report.js';
 import { ProfileStore, type Profile } from './profile_store.js';
 import { Reflection } from './reflection.js';
+import { appendReply, hasReply, keepPreviousAnswer, updateFeedback } from './replies.js';
 import { applyReview, changeArchive, poorlyRated, reopen, rollback, withdrawFailedSteps } from './skill_lifecycle.js';
 import { SkillSharing } from './skill_sharing.js';
 import { execute, excerpt, isVoiceExperience, previewSchema, recall, voiceContext, type Experience, type Planner, type Skill } from './skills.js';
 import { isPaused } from './stop.js';
-
-function hasReply(event: Experience, id: string) {
-  return event.replyId === id || event.additionalReplyIds?.includes(id) || event.voiceContext?.some(part => part.replyId === id);
-}
 
 // A queued candidate isn't evidence of use. Each rebuilt prompt replaces
 // the previous attempt's attribution, including when no hint survives.
@@ -31,15 +28,6 @@ function recordUsage(event: Experience, skills: Skill[], withheld?: string) {
   event.forecast = forecast;
   for (const skill of skills) skill.lastUsed = Date.now();
   return true;
-}
-
-// Keep the latest answer in the usual fields for ratings and local learning.
-// A later reply or clarification moves it into the conversation in order.
-function keepPreviousAnswer(event: Experience) {
-  if (event.replyId && event.answer !== undefined) {
-    (event.voiceContext ??= []).push({ role: 'assistant', text: event.answer, replyId: event.replyId });
-    delete event.answer;
-  }
 }
 
 /** Each Discord bot, channel and user has separate learning data. */
@@ -215,18 +203,7 @@ export class GrowthStore {
   reply(user: string, questionId: string, replyId: string, content: string, additionalIds?: string[]) {
     const p = this.profiles.read(user);
     const e = p?.events.find(event => event.id === questionId);
-    if (!p || !e) return;
-    const answer = excerpt(content);
-    if (e.replyId === replyId && e.answer === answer) return;
-    if (isVoiceExperience(e)) {
-      if (e.voiceContext?.some(turn => turn.replyId === replyId)) return;
-      if (e.replyId !== replyId) keepPreviousAnswer(e);
-    }
-    e.replyId = replyId;
-    e.additionalReplyIds = additionalIds?.length ? additionalIds : undefined;
-    delete e.chunkFeedback;
-    e.answer = answer;
-    e.replyAt = Date.now();
+    if (!p || !e || !appendReply(e, replyId, content, additionalIds)) return;
     // An explicit preference was verified from the user's words alone.
     // Its acknowledgement adds no evidence. Failures and corrections still reopen it.
     this.profiles.save(user, p, { mirror: !e.instruction && reopen(p, e) });
@@ -236,22 +213,12 @@ export class GrowthStore {
     const p = this.profiles.read(user);
     const e = p?.events.find(event => hasReply(event, replyId));
     if (!p || !e) return;
-    let next = remove ? undefined : value;
-    if (e.additionalReplyIds) {
-      // One answer has one rating. Keep the latest remaining reaction when
-      // the requester removes a vote on just one of its Discord messages.
-      const votes = e.chunkFeedback ??= [];
-      const index = votes.findIndex(v => v.replyId === replyId && v.value === value);
-      if (remove !== (index >= 0)) return;
-      if (remove) votes.splice(index, 1);
-      else votes.push({ replyId, value });
-      next = votes.at(-1)?.value;
-      if (e.feedback === next) {
-        this.profiles.save(user, p, { mirror: false });
-        return;
-      }
-    } else if (remove ? e.feedback !== value : e.feedback === value) return;
-    e.feedback = next;
+    const previous = e.feedback;
+    if (!updateFeedback(e, replyId, value, remove)) return;
+    if (e.feedback === previous) {
+      this.profiles.save(user, p, { mirror: false });
+      return;
+    }
     if (e.feedback === 'down') e.downAt = Date.now();
     else delete e.downAt;
     syncPendingRating(e);

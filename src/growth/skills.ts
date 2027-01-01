@@ -32,6 +32,8 @@ export type Experience = {
   voiceContext?: { role: 'user' | 'assistant'; text: string; replyId?: string }[];
   replyId?: string;
   additionalReplyIds?: string[];
+  // One ID per logical send (one line of answer), excluding split fragments.
+  answerIds?: string[];
   chunkFeedback?: { replyId: string; value: 'up' | 'down' }[];
   answer?: string;
   replyAt?: number;
