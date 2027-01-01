@@ -72,10 +72,9 @@ export async function processConversation(
     if (message.voice?.signal.aborted) return;
     const useStudyHints = agent.model === ctx.model;
     const prepare = async (signal: AbortSignal) => {
-      if (growth && !growth.withheld && growth.hints.length < 3 && useStudyHints) {
+      if (growth?.canStudy && useStudyHints) {
         const { studyHint } = await import('../growth/practice.js');
-        const hint = studyHint(process.env, message.content);
-        if (hint) growth.hints.push(hint);
+        growth.studyHint = studyHint(process.env, message.content);
       }
       if (attachments?.size) return receiveAttachments(ctx.temp, attachments.values(), images, files, signal);
     };

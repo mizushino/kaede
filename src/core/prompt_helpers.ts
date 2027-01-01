@@ -79,6 +79,11 @@ export function voiceSessionInstructions(root: string): string {
   ].filter(Boolean).join('\n');
 }
 
+function personalHints({ growth }: QueuedMessage['message']) {
+  const hints = growth?.hints;
+  return hints?.length ? { personalHints: hints } : {};
+}
+
 export function buildIncomingMessagePrompt(items: QueuedMessage[], options: IncomingPromptOptions): string {
   const data = items.map(({ message, attachments, files }) => ({
     channelId: message.channelId,
@@ -87,7 +92,7 @@ export function buildIncomingMessagePrompt(items: QueuedMessage[], options: Inco
     ...(message.requesterId && (!message.kind || message.kind === 'command' || message.kind === 'voice')
       ? { username: message.author, userId: message.requesterId } : {}),
     content: message.content,
-    ...(message.growth?.hints.length ? { personalHints: message.growth.hints } : {}),
+    ...personalHints(message),
     ...(attachments.length ? (options.includeAttachments ? { attachments } : { imageCount: attachments.length }) : {}),
     ...(files.length ? { files } : {}),
   }));

@@ -35,6 +35,27 @@ function fixture(t: TestContext, planner: Planner = async () => null) {
   return { dir, open, a, b, channels };
 }
 
+test('queued prompts recheck the original procedures even when only the teacher forgets', t => {
+  const { a, b } = fixture(t);
+  a.record('3', '1', '今後は天気を箇条書きで');
+  const content = '明日の天気は？';
+  const growth = b.record('4', '2', content)!;
+  const prompt = () => buildIncomingMessagePrompt([{
+    message: { id: '2', author: 'u', channelId: '20', content, growth }, attachments: [], files: [],
+  }], {});
+  assert.match(prompt(), /天気を箇条書きで/);
+  a.forget('3');
+  assert.doesNotMatch(prompt(), /天気を箇条書きで/);
+  a.record('3', '3', '今後は天気を短く');
+  assert.equal(JSON.parse(prompt().split('\n')[0])[0].personalHints, undefined);
+  growth.studyHint = { lesson: '演習のヒント', steps: [], results: [] };
+  assert.match(prompt(), /演習のヒント/);
+  const queued = b.record('4', '4', content)!;
+  assert.equal(queued.hints.length, 1);
+  b.forget('4');
+  assert.deepEqual(queued.hints, []);
+});
+
 test('manual reflection shares verified procedures across users of one bot without importing the source profile', async t => {
   const { dir, open, a, b } = fixture(t, async () => ({
     source: '123456789', goal: '計算', triggers: ['合計'], steps: ['sum'], lesson: '合計を計算する',

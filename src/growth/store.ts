@@ -7,7 +7,7 @@ import { explicitPlan } from './local_plan.js';
 import { loadVocabulary } from './materials.js';
 import { Deliveries, syncPendingRating, WorkspaceImpact } from './outcomes.js';
 import { skillList, summary } from './profile_report.js';
-import { ProfileStore } from './profile_store.js';
+import { ProfileStore, type Profile } from './profile_store.js';
 import { Reflection } from './reflection.js';
 import { applyReview, changeArchive, poorlyRated, reopen, rollback, withdrawFailedSteps } from './skill_lifecycle.js';
 import { SkillSharing } from './skill_sharing.js';
@@ -92,6 +92,10 @@ export class GrowthStore {
     }));
   }
 
+  private matching(p: Profile, user: string, question: string) {
+    return this.sharing?.matching(p, user, question) ?? recall(p.skills, question);
+  }
+
   record(user: string, id: string, content: string, replyTo?: string, kind?: 'voice') {
     const question = excerpt(content);
     if (!question) return;
@@ -104,7 +108,7 @@ export class GrowthStore {
       for (const s of p.skills) if (prior.used?.includes(s.source)) s.disputed = true;
       reopen(p, prior);
     }
-    const matched = this.sharing?.matching(p, user, question) ?? recall(p.skills, question);
+    const matched = this.matching(p, user, question);
     const withheld = p.compare && matched.length === 1 && createHash('sha256').update(p.session + '/' + id).digest()[0] < 51
       ? matched[0].source : undefined;
     const skills = withheld ? [] : matched;
@@ -121,9 +125,34 @@ export class GrowthStore {
       if (result.success && applyReview(p, [event], result.data) === 'adopted') event.instruction = true;
     }
     this.profiles.save(user, p);
+    // Keep only the original selection's identities while queued. A teacher
+    // can withdraw a shared procedure without changing the recipient's session.
+    const session = p.session;
+    const selected = skills.map(({ source, created }) => ({ source, created }));
+    const currentHints = () => {
+      if (!selected.length) return [];
+      try {
+        const latest = this.profiles.read(user);
+        if (latest?.session !== session || !latest.events.some(e => e.id === id)) return [];
+        const available = this.matching(latest, user, question);
+        return selected.flatMap(({ source, created }) => {
+          const skill = available.find(s => s.source === source && s.created === created);
+          return skill ? [execute(skill, question)] : [];
+        });
+      } catch {
+        logger.warn('[Growth] Could not revalidate queued procedures');
+        return [];
+      }
+    };
     return {
       withheld: !!withheld,
-      hints: skills.map(s => execute(s, question)),
+      canStudy: !withheld && selected.length < 3,
+      studyHint: undefined as ReturnType<typeof execute> | undefined,
+      get hints() {
+        const hints = currentHints();
+        if (this.studyHint) hints.push(this.studyHint);
+        return hints;
+      },
       clarification: kind === 'voice' ? (prompt: string, response: string) => {
         try {
           const asked = excerpt(prompt), answered = excerpt(response);
