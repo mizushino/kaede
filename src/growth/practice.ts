@@ -116,9 +116,20 @@ async function supplement(env: NodeJS.ProcessEnv, run: Control, day: string, sol
   }
 }
 
+// Publish only if this run still owns the state it evaluated. The second
+// write must compare against our withdrawal, when one was needed.
+function savePractice(run: Control, p: State, snapshot: string | undefined) {
+  const value = JSON.stringify(p);
+  run.remaining();
+  const saved = snapshot === undefined
+    ? run.db.prepare("INSERT OR IGNORE INTO state VALUES ('practice', ?)").run(value)
+    : run.db.prepare("UPDATE state SET value=? WHERE key='practice' AND value=?").run(value, snapshot);
+  return saved.changes ? value : undefined;
+}
+
 async function train(env: NodeJS.ProcessEnv, run: Control, now: number, solve: typeof askModel) {
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: run.zone }).format(now);
-  const snapshot = run.get('practice');
+  let snapshot = run.get('practice');
   const p = state(env, snapshot);
   if (p.day >= day) return '';
   run.charge({ experiments: 1 });
@@ -145,21 +156,25 @@ async function train(env: NodeJS.ProcessEnv, run: Control, now: number, solve: t
   const index: 2 | 3 = p.active[focus] ? (p.active[focus]?.index === 2 ? 3 : 2)
     : p.records.filter(r => r.focus === focus).length % 2 ? 3 : 2;
   const candidate = { ...p.active, [focus]: { index, verified: now } };
+
+  // The complete first exam is enough to withdraw a failing method. Keep
+  // the day open for a retry if the separate comparison cannot finish.
+  const withdrawn = keys.filter((k,j) => p.active[k] && before.scores[j] <= 1);
+  if (withdrawn.length) {
+    for (const k of withdrawn) delete p.active[k];
+    snapshot = savePractice(run, p, snapshot);
+    if (snapshot === undefined) return '';
+  } else if (run.get('practice') !== snapshot) return '';
+
   const after = total(before.scores) === items.length ? before : await attempt(candidate);
   const i = keys.indexOf(focus);
   const promoted = before.scores[i] < 3 && after.scores[i] === 3 &&
     before.hits.every((hit,j) => !hit || after.hits[j]);
-  // Withhold methods which missed at least two of the next round's three
-  // checks. A newly validated replacement may still be used for that subject.
-  const withdrawn = keys.filter((k,j) => p.active[k] && before.scores[j] <= 1);
-  for (const k of withdrawn) delete p.active[k];
   if (promoted) p.active[focus] = candidate[focus];
   const extra = await supplement(env, run, day, solve);
   p.day = day;
   p.records.push({ at: now, before: before.scores, after: after.scores, focus, promoted, advanced, withdrawn, extra });
-  run.remaining();
-  if (run.get('practice') !== snapshot) return '';
-  run.set('practice', JSON.stringify(p));
+  if (savePractice(run, p, snapshot) === undefined) return '';
   return practiceReport(env, run);
 }
 

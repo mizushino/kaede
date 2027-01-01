@@ -8,7 +8,7 @@ import { growthCycle, progress } from '../src/growth/cycle.js';
 import { GrowthChannels } from '../src/growth/store.js';
 import { loadGrowthConfig } from '../src/growth/runner.js';
 import { exercises, practice, studyHint } from '../src/growth/practice.js';
-import { setPaused } from '../src/growth/stop.js';
+import { GrowthPaused, setPaused } from '../src/growth/stop.js';
 import { remember, roadmap, week, weeklyGoal } from '../src/growth/strategy.js';
 
 function fixture(t: TestContext) {
@@ -151,15 +151,92 @@ test('simultaneous starts share one exercise, a perfect result saves a call and 
   assert.match(result, /応用/);
 });
 
-test('a previously promoted procedure is suspended on poor transfer to fresh examples', async t => {
+async function promoted(t: TestContext) {
   const env = fixture(t);
   let calls = 0;
   await withControl(env, run => practice(env, run, now, async () => calls++ ? correct : initial));
-  const tomorrow = now+86_400_000;
+  const tomorrow = now + 86_400_000;
+  const fresh = Object.fromEntries(exercises(day(tomorrow)).map(item => [item.id, item.answer]));
+  const poor = { ...fresh, correction0: '?', correction1: '?' };
   assert.ok(studyHint(env, '訂正', tomorrow));
-  const fresh = exercises(day(tomorrow));
-  const bad = Object.fromEntries(fresh.map(t => [t.id, t.subject === 'correction' ? '?' : t.answer]));
-  const report = await withControl(env, run => practice(env, run, tomorrow, async () => bad));
+  return { env, tomorrow, fresh, poor };
+}
+
+test('a previously promoted procedure is suspended on poor transfer to fresh examples', async t => {
+  const { env, tomorrow, poor } = await promoted(t);
+  const report = await withControl(env, run => practice(env, run, tomorrow, async () => poor));
   assert.match(report, /再試験で停止「訂正の反映」/);
   assert.equal(studyHint(env, '訂正', tomorrow), undefined);
+});
+
+test('a successful comparison can replace a withdrawn method', async t => {
+  const { env, tomorrow, poor, fresh } = await promoted(t);
+  let calls = 0;
+  const report = await withControl(env, run => practice(env, run, tomorrow, async () => {
+    if (!calls++) return poor;
+    assert.equal(studyHint(env, '訂正', tomorrow), undefined);
+    return fresh;
+  }));
+  assert.match(report, /再試験で停止「訂正の反映」.*手順を採用/);
+  assert.match(studyHint(env, '訂正', tomorrow)!.lesson, /古い条件/);
+});
+
+for (const failure of ['provider', 'incomplete', 'deadline', 'pause'] as const) {
+  test('failed practice comparison keeps the withdrawal and allows a same-day retry: ' + failure, async t => {
+    const { env, tomorrow, fresh, poor } = await promoted(t);
+    let calls = 0;
+    await assert.rejects(withControl(env, run => practice(env, run, tomorrow, async () => {
+      if (!calls++) return poor;
+      if (failure === 'provider') throw new Error('comparison failed');
+      if (failure === 'incomplete') return {};
+      if (failure === 'deadline') Object.defineProperty(run, 'deadline', { value: 0 });
+      else {
+        setPaused(env, true);
+        setPaused(env, false);
+      }
+      return fresh;
+    })), failure === 'deadline' ? BudgetExceeded : failure === 'pause' ? GrowthPaused : /comparison failed|Incomplete/);
+    assert.equal(calls, 2);
+    assert.equal(studyHint(env, '訂正', tomorrow), undefined);
+    await withControl(env, async run => {
+      const previous = JSON.parse(run.get('practice')!);
+      assert.equal(previous.day, day(now));
+      assert.equal(previous.records.length, 1);
+      const result = await practice(env, run, tomorrow, async (_, _prompt, data) => {
+        const { tasks } = data as { tasks: { method?: string }[] };
+        assert.ok(tasks.every(task => !task.method));
+        return fresh;
+      });
+      assert.match(result, /全問正解/);
+      assert.equal(JSON.parse(run.get('practice')!).records.length, 2);
+      assert.equal(await practice(env, run, tomorrow, async () => assert.fail()), '');
+    });
+  });
+}
+
+test('pausing during the first practice evaluation prevents applying its result even after a resume', async t => {
+  const { env, tomorrow, poor } = await promoted(t);
+  await assert.rejects(withControl(env, run => practice(env, run, tomorrow, async () => {
+    setPaused(env, true);
+    setPaused(env, false);
+    return poor;
+  })), GrowthPaused);
+  assert.ok(studyHint(env, '訂正', tomorrow));
+});
+
+test('neither practice withdrawal nor replacement overwrites a changed snapshot', async t => {
+  for (const changedAt of [1, 2]) {
+    const { env, tomorrow, poor, fresh } = await promoted(t);
+    await withControl(env, async run => {
+      const newer = JSON.stringify({ ...JSON.parse(run.get('practice')!), day: day(tomorrow) });
+      let calls = 0;
+      const result = await practice(env, run, tomorrow, async () => {
+        if (++calls === changedAt) run.set('practice', newer);
+        return calls === 1 ? poor : fresh;
+      });
+      assert.equal(result, '');
+      assert.equal(calls, changedAt);
+      assert.equal(run.get('practice'), newer);
+    });
+  }
 });
