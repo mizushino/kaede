@@ -1,4 +1,4 @@
-import { type Client, type Message, MessageType } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, type Client, type Message, MessageType } from 'discord.js';
 import { isChatChannel } from './channel.js';
 import { messageLimit } from './pages.js';
 import { irodoriTranscript } from './voice/irodori.js';
@@ -97,14 +97,34 @@ const statusLines = {
 };
 const statusSpace = Math.max(...Object.values(statusLines).map(line => line.length));
 
-function questionPrompt(question: Question, mode: Controls['mode'], multiple: boolean) {
+// Page only the controls. The full numbered list stays in the message or
+// attachment, and each button identifies the same choice across page changes.
+function approvalButtons(count: number, start: number) {
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+  const end = Math.min(start + numbers.length, count);
+  for (let i = start; i < end; i++) {
+    if ((i - start) % 5 === 0) rows.push(new ActionRowBuilder<ButtonBuilder>());
+    rows.at(-1)!.addComponents(new ButtonBuilder().setStyle(ButtonStyle.Primary)
+      .setCustomId('choice:' + i).setLabel(String(i + 1)));
+  }
+  const navigation = new ActionRowBuilder<ButtonBuilder>();
+  if (start) navigation.addComponents(new ButtonBuilder().setStyle(ButtonStyle.Secondary)
+    .setCustomId('page:' + (start - numbers.length)).setLabel('前へ'));
+  if (end < count) navigation.addComponents(new ButtonBuilder().setStyle(ButtonStyle.Secondary)
+    .setCustomId('page:' + end).setLabel('次へ'));
+  return [...rows, navigation];
+}
+
+function questionPrompt(question: Question, mode: Controls['mode'], multiple: boolean, paged: boolean) {
   const confirm = mode === 'confirm';
   const lines = [`❓ **${question.header ?? '質問'}**\n${question.question}`];
   for (const [i, option] of (question.options ?? []).entries()) {
-    lines.push(`${numbers[i] ?? (i + 1) + '.'} ${option.label}${option.description ? ' - ' + option.description : ''}`);
+    const number = !paged && numbers[i] ? numbers[i] : (i + 1) + '.';
+    lines.push(`${number} ${option.label}${option.description ? ' - ' + option.description : ''}`);
   }
   const body = confirm ? question.question : lines.join('\n');
   const hint = confirm ? ''
+    : paged ? '\n承認する方は下の番号ボタンで選択してください。「前へ」「次へ」で番号を切り替えられます。'
     : mode === 'approval' ? '\n承認する方はリアクションで選択してください。'
     : multiple ? '\n質問が複数あるため、答えたい質問に直接返信してください。'
     : question.multiSelect ? '\n番号やラベルをカンマで区切って、このまま送ってください。'
@@ -187,20 +207,29 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
   signal?.throwIfAborted();
   if (!isChatChannel(channel)) throw new Error('Channel not found');
 
-  const reactions = confirm ? ['✅', '❌'] : question.multiSelect ? [] : numbers.slice(0, options.length);
+  const paged = controls.mode === 'approval' && options.length > numbers.length;
+  const reactions = confirm ? ['✅', '❌'] : paged || (!approval && question.multiSelect) ? [] : numbers.slice(0, options.length);
   const indexOf = (emoji: string | null) => reactions.findIndex(item => emojiKey(item) === emojiKey(emoji ?? ''));
   const multiple = Array.from(pending.values()).some(q => q.channelId === channelId && q.requesterId === requesterId);
-  const { body, hint, files } = questionPrompt(question, controls.mode, multiple);
+  const { body, hint, files } = questionPrompt(question, controls.mode, multiple, paged);
   target.toolStarted = true;
-  const message = await channel.send({ content: body + hint, files, allowedMentions: { parse: [] } });
+  const message = await channel.send({
+    content: body + hint, files, allowedMentions: { parse: [] },
+    ...(paged && { components: approvalButtons(options.length, 0) }),
+  });
   if (!approval) target.questionAsked = true;
 
   return new Promise<Answer>(resolve => {
     const collector = reactions.length ? message.createReactionCollector({
-      filter: (reaction, user) => !user.bot && (approval ? canApprove(user.id) : user.id === requesterId)
+      filter: (reaction, user) => user.bot === false && (approval ? canApprove(user.id) : user.id === requesterId)
         && !reaction.emoji.id && indexOf(reaction.emoji.name) >= 0,
       max: 1,
     }) : undefined;
+    const buttons = paged ? message.createMessageComponentCollector({
+      componentType: ComponentType.Button,
+      filter: button => !button.user.bot && canApprove(button.user.id),
+    }) : undefined;
+    let changingPage: Promise<unknown> | undefined;
     const resume = controls.pause?.();
     let cancelNotice: (() => void) | undefined;
     const cancel = () => finish({ answer: '', answers: [], wasFreeform: true, cancelled: true });
@@ -213,10 +242,16 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       cancelNotice?.();
       resume?.();
       collector?.stop();
+      buttons?.stop();
       if (collector) void message.reactions.removeAll().catch(() => {});
       const status = result.cancelled ? 'cancelled' : result.timedOut ? 'timedOut'
         : confirm ? (result.answer === '✅' ? 'approved' : 'denied') : 'answered';
-      void message.edit({ content: body + statusLines[status], allowedMentions: { parse: [] } }).catch(() => {});
+      const close = () => message.edit({
+        content: body + statusLines[status], allowedMentions: { parse: [] }, ...(paged && { components: [] }),
+      }).catch(() => {});
+      // A late page update must not restore the buttons after cancellation.
+      if (changingPage) void changingPage.then(close);
+      else void close();
       resolve(result);
     }
 
@@ -236,6 +271,22 @@ export async function askDiscordQuestion(client: Client, target: Target, questio
       const notice = queueSpeech(target.voice, '承認が必要です。通話のチャットを確認してください。', 'prompt');
       if (notice.status === 'queued') cancelNotice = notice.cancel;
     }
+    buttons?.on('collect', button => {
+      if (!pending.has(message.id)) return;
+      const [action, raw] = button.customId.split(':');
+      const index = Number(raw);
+      if (!Number.isInteger(index) || index < 0 || index >= options.length) return;
+      if (action === 'page' && !changingPage && index % numbers.length === 0) {
+        changingPage = button.update({ components: approvalButtons(options.length, index) })
+          .catch(() => {}).finally(() => { changingPage = undefined; });
+        return;
+      }
+      void button.deferUpdate().catch(() => {});
+      if (action === 'choice') {
+        const answer = options[index].label;
+        finish({ answer, answers: [answer], wasFreeform: false });
+      }
+    });
     collector?.on('collect', reaction => {
       const index = indexOf(reaction.emoji.name);
       const answer = confirm ? reactions[index] : options[index].label;

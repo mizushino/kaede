@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once, EventEmitter } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { type Client, type Message, MessageType, TextChannel, VoiceChannel } from 'discord.js';
+import { type ActionRowBuilder, type ButtonBuilder, type Client, type Message, MessageType, TextChannel, VoiceChannel } from 'discord.js';
 import type { CopilotSession } from '@github/copilot-sdk';
 import { CopilotCodeProvider, type CopilotProviderContext } from '../src/providers/copilot.js';
 import { bindMcpQueue } from '../src/core/queue_state.js';
@@ -17,13 +17,30 @@ function fixture(t: TestContext, prototype: TextChannel | VoiceChannel = TextCha
   t.after(() => { process.env = original; });
   const sent = new EventEmitter();
   const channel = Object.create(prototype);
-  type Payload = { content: string; allowedMentions: { parse: string[] }; files?: { name: string; attachment: Buffer }[] };
+  type Rows = ActionRowBuilder<ButtonBuilder>[];
+  type Payload = { content: string; allowedMentions: { parse: string[] }; files?: { name: string; attachment: Buffer }[]; components?: Rows };
   const posts: Payload[] = [], edits: Payload[] = [];
+  let rows: Rows = [];
+  let press: (id: string, bot: boolean, customId: string) => void;
+  const pageUpdate = t.mock.fn(async () => {});
   let id = 0;
   channel.send = async (payload: Payload) => {
     posts.push(payload);
+    rows = payload.components ?? [];
     const message = {
       id: String(++id), reactions: { async removeAll() {} }, async edit(edit: Payload) { edits.push(edit); }, async react() {},
+      createMessageComponentCollector({ filter }: { filter: (button: unknown) => boolean }) {
+        let stopped = false;
+        return { stop() { stopped = true; }, on(_event: string, collect: (button: unknown) => void) {
+          press = (id, bot, customId) => {
+            const button = {
+              user: { id, bot }, customId, async deferUpdate() {},
+              async update({ components }: { components: Rows }) { await pageUpdate(); rows = components; },
+            };
+            if (!stopped && filter(button)) collect(button);
+          };
+        } };
+      },
       createReactionCollector({ filter }: {filter: (...args: unknown[]) => boolean}) {
         return { stop() {}, on(_event: string, collect: (reaction: unknown) => void) {
           react = (userId, name, bot = false) => {
@@ -42,6 +59,14 @@ function fixture(t: TestContext, prototype: TextChannel | VoiceChannel = TextCha
   messenger.requesterId = '101';
   return {
     client, messenger, posts, edits, react: (user: string, name: string, bot?: boolean) => react(user, name, bot),
+    pageUpdate,
+    async click(label: string, user = '999', bot = false) {
+      const buttons = rows.flatMap(row => row.toJSON().components);
+      const button = buttons.find(b => b.label === label);
+      assert.ok(button && 'custom_id' in button, label);
+      press(user, bot, button.custom_id);
+      await setImmediate();
+    },
     async prompt() {
       const [id] = await once(sent, 'question');
       await setImmediate();
@@ -312,6 +337,50 @@ test('ACP approval requires an authorized reaction, independently of the person 
   consumeQuestionReply(reply(id, 'Allow', '999'));
   react('999', '2️⃣');
   assert.deepEqual(await request, { answer: 'Deny', wasFreeform: false });
+});
+
+test('only authorized humans can page through approval buttons and select beyond ten', async t => {
+  const { messenger, prompt, posts, edits, click } = fixture(t);
+  const ready = prompt();
+  const options = Array.from({ length: 21 }, (_, i) => '操作' + (i + 1));
+  const request = messenger.requestUserInput('承認', options, false, 'approval');
+  const id = await ready;
+  assert.match(posts[0].content, /21\. 操作21/);
+  assert.equal(consumeQuestionReply(reply(id, '11', '999')), true);
+  await click('次へ', '101');
+  await click('1', '999', true);
+  await click('次へ');
+  await click('次へ');
+  await click('21', '101');
+  await click('前へ');
+  await click('11');
+  assert.deepEqual(await request, { answer: '操作11', wasFreeform: false });
+  assert.deepEqual(edits[0].components, []);
+  assert.match(edits[0].content, /回答済み/);
+  assert.equal(consumeQuestionReply(reply(id, '11')), false);
+});
+
+test('a pending page change cannot extend approval or restore controls after timeout', async t => {
+  const { client, prompt, posts, edits, click, pageUpdate } = fixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const updating = Promise.withResolvers<void>();
+  pageUpdate.mock.mockImplementation(() => updating.promise);
+  const options = Array.from({ length: 11 }, (_, i) => ({ label: '選択' + (i + 1) }));
+  const ready = prompt();
+  const request = askDiscordQuestion(client, { channelId: '100' }, { question: 'あ'.repeat(2100), options },
+    { mode: 'approval', timeoutMs: 50 });
+  await ready;
+  assert.match(posts[0].files![0].attachment.toString(), /11\. 選択11/);
+  t.mock.timers.tick(40);
+  await click('次へ');
+  t.mock.timers.tick(10);
+  assert.ok((await request).timedOut);
+  updating.resolve();
+  await setImmediate();
+  await click('11');
+  assert.equal(edits.length, 1);
+  assert.match(edits[0].content, /タイムアウト/);
+  assert.deepEqual(edits[0].components, []);
 });
 
 test('a near-limit prompt replaces its instructions with the final status without cutting text', async t => {
