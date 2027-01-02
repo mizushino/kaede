@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { IRODORI_MODEL } from '../src/discord/voice/references.js';
+import { localVoiceModel } from '../src/core/voice_model.js';
 
 test('start selects the requested bot, preserving AGENT and PM2 worker selection as fallbacks', {
   skip: process.platform !== 'linux',
@@ -61,15 +61,18 @@ test('voice startup passes the silence setting to both modes and registers recor
   for (const dir of [state, model, input]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(state, '.env'), 'DISCORD_BOT_TOKEN=test-only');
   fs.writeFileSync(path.join(input, '春の声.wav'), 'test');
-  fs.writeFileSync(path.join(model, IRODORI_MODEL), 'model');
+  const voice = { VOICE_ENABLED: '1', VOICE_SILENCE_MS: '400', VOICE_LOCAL_MODEL: 'pdd4' };
+  fs.writeFileSync(path.join(model, localVoiceModel(voice).file), 'model');
   fs.writeFileSync(path.join(model, 'irodori-cpu'), `#!/bin/sh
     [ "$1" = voice ] && [ -z "$DISCORD_BOT_TOKEN" ] || exit 1
+    [ "$(cat "$3")" = model ] || exit 1
     printf GGUFtest > "$5"
   `, { mode: 0o700 });
   const preload = 'data:text/javascript,' + encodeURIComponent(`
     import fs from 'node:fs';
     process.execve = (file, args, env) => {
       const refs = JSON.parse(env.KAEDE_VOICE_REFERENCES || '{}');
+      if (env.VOICE_LOCAL_MODEL) console.log(env.VOICE_LOCAL_MODEL);
       if (env.VOICE_SILENCE_MS) console.log(env.VOICE_SILENCE_MS);
       for (const [name, path] of Object.entries(refs)) console.log(name, fs.readFileSync(path, 'utf8'));
       process.exit(0);
@@ -87,9 +90,8 @@ test('voice startup passes the silence setting to both modes and registers recor
     return result.stdout;
   }
   assert.equal(start({}), '');
-  const voice = { VOICE_ENABLED: '1', VOICE_SILENCE_MS: '400' };
   assert.equal(start({ ...voice, VOICE_ENABLED: '0' }), '');
   assert.equal(start({ ...voice, VOICE_API_BASE_URL: 'https://voice.invalid/v1' }), '400\n');
   assert.ok(!fs.existsSync(path.join(model, 'references')));
-  assert.match(start(voice), /^400\n春の声 GGUFtest$/m);
+  assert.match(start(voice), /^pdd4\n400\n春の声 GGUFtest$/m);
 });

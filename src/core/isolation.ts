@@ -52,7 +52,7 @@ export function launchRestricted(entry: string, args: string[] = []): never {
   for (const [name, value] of Object.entries(env)) {
     if (platform.test(name) || app.test(name) || providers[provider]?.test(name) ||
         (voice && (name === 'VOICE_ENABLED' || name === 'VOICE_SILENCE_MS' || name === 'VOICE_API_BASE_URL' ||
-          (name === 'KAEDE_VOICE_REFERENCES' && !env.VOICE_API_BASE_URL) ||
+          ((name === 'KAEDE_VOICE_REFERENCES' || name === 'VOICE_LOCAL_MODEL') && !env.VOICE_API_BASE_URL) ||
           ((name === 'VOICE_API_KEY' || name === 'VOICE_API_VOICE') && env.VOICE_API_BASE_URL))) ||
         (env.GROWTH_PUSH === '1' && name === 'GH_TOKEN')) scoped[name] = value;
   }

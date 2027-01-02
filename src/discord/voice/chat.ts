@@ -153,8 +153,9 @@ export class VoiceChat {
 
   settingsSummary(guildId: string, admin: boolean) {
     const current = voiceLabel(this.currentVoice(guildId));
+    const model = this.speech.localModel ? ' ' + this.speech.localModel : '';
     const source = this.speech.remoteVoice ? current
-      : `ローカル合成（Irodori-TTS v5 / ${this.speech.localDevice ?? 'GPU・CPU 自動選択'}）の ${current}`;
+      : `ローカル合成（Irodori-TTS v5${model} / ${this.speech.localDevice ?? 'GPU・CPU 自動選択'}）の ${current}`;
     const summary = `このサーバーの読み上げは ${source}、音量は ${this.currentVolume(guildId)}% です。`;
     return admin && !this.speech.remoteVoice
       ? summary + '\n登録済みの参照音声　' + voiceList(this.speech.localVoices ?? []) : summary;

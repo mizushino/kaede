@@ -391,7 +391,7 @@ test('setup retains credentials and custom files, and never adds existing conten
 test('detailed wizard separates AI credentials and keeps only non-AI execution limits', async t => {
   const { root, p } = fixture(t);
   const detailed = [
-    'y', ...basic.slice(0, 5), '', '', '', '', '', 'local',
+    'y', ...basic.slice(0, 5), '', '', '', '', '', 'local', '',
     'custom', '12', 'y', 'custom', 'https://model.invalid/v1/chat/completions', 'その他（手入力）', 'local', apiKey, 'n',
     'y', 'y', '{"docs/a.md":{"required":["OK"]}}', 'example/child', 'n',
     '3', 'effort', 'medium', '3', 'approval', 'read',
@@ -401,8 +401,9 @@ test('detailed wizard separates AI credentials and keeps only non-AI execution l
   const output = t.mock.method(io, 'print');
   await saveWizard(io, root, p.id);
   const summary = output.mock.calls.map(call => call.arguments[0]).join('\n');
-  assert.match(summary, /ボイスチャット.*Irodori-TTS v5.*CPU/);
+  assert.match(summary, /ボイスチャット.*Irodori-TTS v5 PDD2.*CPU/);
   assert.match(summary, /npm run voice:setup$/m);
+  assert.equal(resolveBotEnv(p.id, {}, root).VOICE_LOCAL_MODEL, 'pdd2');
   const installed = execFileSync('git', ['ls-files'], { cwd: p.work, encoding: 'utf8' }).trim().split('\n');
   assert.deepEqual(installed.sort(), tree(p.template).files.sort());
   assert.ok(installed.includes('growth/interests.json'));
@@ -809,7 +810,7 @@ test('review edits just the selected questions, keeping answers and synchronizin
     '2', '6', '2', 'さくら', // keyword branch
     '2', '9', '3', // clarification
     '3', 'style', '2', // answer style
-    '2', '11', '2', // local voice
+    '2', '11', '2', '', // local voice with the default model
   ]);
   const prompts = t.mock.method(io, 'read');
   const log = t.mock.method(io, 'print');
@@ -893,7 +894,7 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
   const io = input([
     'y', '２', '1', '999', '2.5', '２', // Claude, CLI, invalid choices, sonnet
     token, '1', '2', '2', '2', // channel, polite, ask before answering
-    '2', '2', '6', // functions only, local voice, individual growth settings
+    '2', '2', '2', '6', // functions only, local PDD4, individual growth settings
     '', 'y', '1', '3', 'n', 'n', // chat with opus, no training or source changes
     '3', '1', '4', '3', '2', '2', '3', '3', '3', // high, Japanese, bullet points
     '3', '4', '2', '3', '5', 'n', // approve reads, skip Git
@@ -904,6 +905,8 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
   await saveWizard(io, root, p.id);
   const output = log.mock.calls.map(c => c.arguments[0]).join('\n');
   const questions = prompts.mock.calls.map(c => c.arguments[0]).join('\n');
+  assert.match(questions, /ローカル音声合成モデル.*1\) PDD2.*2\) PDD4/s);
+  assert.match(output, /npm run voice:setup -- --model pdd4/);
   assert.match(questions, /2\) sonnet/);
   assert.match(questions, /3\) opus/);
   assert.equal(output.match(/一覧の番号/g)?.length, 2);
@@ -920,6 +923,7 @@ test('numbered presets cover chat, tools, voice and growth without an AI connect
   assert.equal(env.PERMISSION_AUTO_APPROVE, 'read');
   assert.equal(env.VOICE_ENABLED, '1');
   assert.equal(env.VOICE_API_BASE_URL, undefined);
+  assert.equal(env.VOICE_LOCAL_MODEL, 'pdd4');
   assert.equal(env.GROWTH_ADMIN_IDS, '123');
   assert.equal(env.GROWTH_MODEL, 'opus');
   assert.equal(env.GROWTH_CRON, '0 6 * * *');
@@ -1175,6 +1179,12 @@ test('speech settings bind the hidden key to the remote endpoint and keep doctor
   assert.equal(current().VOICE_API_BASE_URL, undefined);
   assert.equal(current().VOICE_API_KEY, undefined);
   assert.equal(current().VOICE_API_VOICE, undefined);
+  assert.equal(current().VOICE_LOCAL_MODEL, 'pdd2');
+  await saveWizard(choose({ ...advanced, 'ローカル音声合成モデル': 'pdd4' }), root, p.id);
+  await saveWizard(choose(advanced), root, p.id);
+  assert.equal(current().VOICE_LOCAL_MODEL, 'pdd4');
+  await saveWizard(choose({ ...advanced, 'ローカル音声合成モデル': 'pdd2' }), root, p.id);
+  assert.equal(current().VOICE_LOCAL_MODEL, 'pdd2');
 });
 
 test('setup binds the Growth API key and model to the selected endpoint and forgets both on return to chat or local', async t => {

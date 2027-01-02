@@ -24,10 +24,21 @@ download "https://github.com/nyosegawa/irodori-cpu/releases/download/v$version/$
   "$archive.tar.gz" "$sha"
 tar -xzf "$archive.tar.gz" --strip-components=1 "$archive/irodori-cpu" "$archive/LICENSE"
 
-# PDD4 keeps voice captions and includes the 48 kHz decoder in the same GGUF.
-model=https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/resolve/555e378bc9b97d75ea17888bfc2c03dcd256d479
-file=Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf
-download "$model/$file" "$file" 33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d
+# Each model includes both 48 kHz decoders. Keep the other model for bots sharing this host.
+case "${1:-pdd2}" in
+  pdd2)
+    steps=2
+    revision=e74afc94f947742e59ffbbcd85f5ce6c851b72a5
+    sha=de80a83609274d9808ea59ddcafdf5ec6208b5e7c73aa273493a7b4250f59976 ;;
+  pdd4)
+    steps=4
+    revision=555e378bc9b97d75ea17888bfc2c03dcd256d479
+    sha=33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d ;;
+  *) echo "Usage: bash voice/setup-irodori.sh [pdd2|pdd4]" >&2; exit 1 ;;
+esac
+model=https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-${steps}step-GGUF/resolve/$revision
+file=Irodori-TTS-1.3B-PDD-${steps}step-v5-Q8_0.gguf
+download "$model/$file" "$file" "$sha"
 
 # The optional Vulkan CLI uses the same GGUF as the CPU worker.
 setup_vulkan() {

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { localVoiceModel } from '../src/core/voice_model.js';
 
 const skip = process.platform !== 'linux';
 
@@ -30,8 +31,36 @@ if [[ $* == *imageio-ffmpeg* ]]; then echo "$*"; exit "$PIP_RESULT"; fi
   const run = (args: string[] = [], pipResult = 0) => promisify(execFile)('/bin/bash', ['voice/setup.sh', ...args], {
     cwd, env: { PATH: bin, IMAGEIO_FFMPEG_EXE: '/usr/bin/true', PIP_RESULT: String(pipResult) },
   });
-  return { bin, wheel, run, link: path.join(cwd, '.voice/venv/bin/ffmpeg'), refs: path.join(cwd, '.voice/references') };
+  return { cwd, bin, wheel, run, link: path.join(cwd, '.voice/venv/bin/ffmpeg'), refs: path.join(cwd, '.voice/references') };
 }
+
+test('local setup installs and checks just the selected GGUF, defaulting to PDD2', { skip }, async t => {
+  const { cwd, bin, run } = setup(t);
+  for (const tool of ['tar', 'ffmpeg']) fs.symlinkSync('/usr/bin/true', path.join(bin, tool));
+  fs.writeFileSync(path.join(bin, 'uname'), '#!/bin/bash\necho Linux x86_64\n', { mode: 0o700 });
+  fs.copyFileSync('voice/setup-irodori.sh', path.join(cwd, 'voice/setup-irodori.sh'));
+  fs.writeFileSync(path.join(cwd, 'voice/download.sh'), `
+download() {
+  if [[ $2 == *.gguf ]]; then echo "$1 $2 $3"; fi
+}
+`);
+  assert.equal((await run(['--asr-only'])).stdout.trim(), 'run voice:check -- --asr-only');
+  for (const args of [[], ['--model', 'pdd2'], ['--model', 'pdd4']]) {
+    const steps = args[1] === 'pdd4' ? 4 : 2;
+    const { file } = localVoiceModel({ VOICE_LOCAL_MODEL: args[1] });
+    const [revision, sha] = steps === 2
+      ? ['e74afc94f947742e59ffbbcd85f5ce6c851b72a5', 'de80a83609274d9808ea59ddcafdf5ec6208b5e7c73aa273493a7b4250f59976']
+      : ['555e378bc9b97d75ea17888bfc2c03dcd256d479', '33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d'];
+    const { stdout } = await run(args);
+    assert.deepEqual(stdout.trim().split('\n'), [
+      `https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-${steps}step-GGUF/resolve/${revision}/${file} ${file} ${sha}`,
+      ['run voice:check --', ...args].join(' '),
+    ]);
+  }
+  for (const args of [['--model'], ['--model', 'other'], ['--asr-only', '--model', 'pdd4']]) {
+    await assert.rejects(run(args), /Usage/);
+  }
+});
 
 test('ASR-only setup skips reference files and local setup reuses PATH FFmpeg', { skip }, async t => {
   const { run, bin, link, refs } = setup(t);

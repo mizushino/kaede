@@ -8,7 +8,18 @@ import {
   assertAvailableWorkspace, listBots, loadBotEnvironment, maxProviderAttempts, resolveBotEnv,
   runtimeConfig, userResponseTimeout, validatePolicy, voiceSilenceMs,
 } from '../src/core/config.js';
+import { localVoiceModel } from '../src/core/voice_model.js';
 import { loadPermissionConfig } from '../src/core/permissions.js';
+
+test('local speech accepts only the packaged models and defaults to PDD2', () => {
+  assert.equal(localVoiceModel(validatePolicy({})).id, 'pdd2');
+  for (const id of ['pdd2', 'pdd4']) {
+    assert.equal(localVoiceModel(validatePolicy({ VOICE_LOCAL_MODEL: id })).id, id);
+  }
+  for (const value of ['', 'other', '../pdd4', 'constructor']) {
+    assert.throws(() => validatePolicy({ VOICE_LOCAL_MODEL: value }), /VOICE_LOCAL_MODEL/);
+  }
+});
 
 test('only named bots use their own policy, credentials and paths', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'config-'));

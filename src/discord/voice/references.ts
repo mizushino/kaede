@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { localVoiceModel } from '../../core/voice_model.js';
 import { localVoiceName } from '../../core/config.js';
 import { workspacePath } from '../../core/workspace_paths.js';
 
-export const IRODORI_MODEL = 'Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf';
 export type VoiceReferences = Record<string, string>;
 
 const formats = { wav: 'wav', mp3: 'mp3', ogg: 'ogg', opus: 'ogg', m4a: 'mov', flac: 'flac', aac: 'aac' };
@@ -79,10 +79,10 @@ function voiceDigest(file: string) {
   return createHash('sha256').update(data).digest('hex');
 }
 
-async function prepare(root: string, file: string) {
+async function prepare(root: string, file: string, modelFile: string) {
   const format = path.extname(file).slice(1).toLowerCase() as keyof typeof formats;
   const input = snapshot(file, maxInput);
-  const key = createHash('sha256').update(`v1:${IRODORI_MODEL}:${format}:`).update(input).digest('hex');
+  const key = createHash('sha256').update(`v1:${modelFile}:${format}:`).update(input).digest('hex');
   const dir = workspacePath(root, '.voice/irodori');
   const cache = workspacePath(dir, 'references');
   const output = workspacePath(cache, key + '.voice.gguf');
@@ -92,7 +92,7 @@ async function prepare(root: string, file: string) {
       if (snapshot(sha, 64).toString() === voiceDigest(output)) return output;
     } catch { /* Rebuild incomplete or damaged cache entries from the recording. */ }
   }
-  const model = workspacePath(dir, IRODORI_MODEL);
+  const model = workspacePath(dir, modelFile);
   const encoder = workspacePath(dir, 'irodori-cpu');
   fs.mkdirSync(cache, { mode: 0o700, recursive: true });
   const stage = fs.mkdtempSync(path.join(cache, '.stage-'));
@@ -126,7 +126,9 @@ async function prepare(root: string, file: string) {
   }
 }
 
-export async function prepareVoiceReferences(root = process.cwd(), warn: (message: string) => void = console.warn): Promise<VoiceReferences> {
+export async function prepareVoiceReferences(root = process.cwd(), warn: (message: string) => void = console.warn,
+  env: NodeJS.ProcessEnv = process.env): Promise<VoiceReferences> {
+  const model = localVoiceModel(env);
   const references: VoiceReferences = Object.create(null);
   let dir: string, files: string[];
   try {
@@ -154,7 +156,7 @@ export async function prepareVoiceReferences(root = process.cwd(), warn: (messag
   for (const [name, file] of filesByName) {
     try {
       if (!file) throw new InvalidReference('拡張子を除いた名前が重複しています。別の名前を付けてください。');
-      const voice = await prepare(root, workspacePath(dir, file));
+      const voice = await prepare(root, workspacePath(dir, file), model.file);
       bytes += Buffer.byteLength(JSON.stringify({ [name]: voice })) - 1;
       if (bytes > 96 * 1024) {
         warn('[Voice] 参照音声の一覧が大きすぎるため、残りの登録を省略しました。音声の数を減らしてください。');

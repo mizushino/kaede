@@ -1,18 +1,18 @@
 # kaede から Irodori-TTS v5 の外部 API を使う
 
-**ボットのホストで合成する場合、HTTP サーバーは不要です。** リポジトリのルートで `npm run voice:setup` を実行し、ボイスチャットを有効にして `VOICE_API_BASE_URL` を未設定にします。Linux x86_64 では Vulkan、[Jetson Orin](../../README.md#jetson-orin-での音声合成) では CUDA（実験的対応）を試し、GPU を使えない場合は CPU で合成します。[ローカル合成の準備と確認方法](../../README.md#ボイスチャット)も参照してください。
+**ボットのホストで合成する場合、HTTP サーバーは不要です。** リポジトリのルートで[選択したモデルの準備](../../README.md#ローカル音声合成モデルを選ぶ)を行い、ボイスチャットを有効にして `VOICE_API_BASE_URL` を未設定にします。Linux x86_64 では Vulkan、[Jetson Orin](../../README.md#jetson-orin-での音声合成) では CUDA（実験的対応）を試し、GPU を使えない場合は CPU で合成します。[ローカル合成の準備と確認方法](../../README.md#ボイスチャット)も参照してください。
 
 以下は合成を別プロセスや別ホストに任せる場合の手順です。ボットのホストでは `npm run voice:setup -- --asr-only` で音声認識を準備します。ボットは返事の本文と声の指定を合成サーバーへ送ります。通話参加者の音声はボットのホストで認識します。
 
 ## サーバーの準備
 
 - [Irodori-TTS-Server](https://github.com/Aratako/Irodori-TTS-Server#installation) を使う場合は、v5-Small と既定のモデル名 `irodori-tts` を使います。公式の起動例では接続先は `http://127.0.0.1:8088/v1` です。声を説明文で指定する場合は `IRODORI_ALLOW_NO_REF_VOICE=true` にします。v5-Small-MF は声の説明文に対応していません。
-- [irodori-cpu v0.2.1 の serve](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/serve.md) を使う場合は、モデルの別名として `irodori-tts` を登録します。次の例ではリポジトリのルートからローカル合成と同じ v5-Small PDD4 を起動します。接続先は `http://127.0.0.1:8080/v1` です。
+- [irodori-cpu v0.2.1 の serve](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/serve.md) を使う場合は、モデルの別名として `irodori-tts` を登録します。次の例ではリポジトリのルートからローカル合成の既定と同じ v5-Small PDD2 を起動します。接続先は `http://127.0.0.1:8080/v1` です。
 
 ```bash
 bash voice/setup-irodori.sh
-.voice/irodori/irodori-cpu serve .voice/irodori/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf \
-  --model-alias irodori-tts=irodori-tts-v5-pdd4 --codec-decoder w768-48k
+.voice/irodori/irodori-cpu serve .voice/irodori/Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf \
+  --model-alias irodori-tts=irodori-tts-v5-pdd2 --codec-decoder w384-48k
 ```
 
 認証を使う場合は専用キーを設定し、ボットの `VOICE_API_KEY` にはキー本体だけを保存します。ボットは両方のリクエストに `Authorization: Bearer <キー>` を付けます。別ホストへ公開する場合は HTTPS と認証を使い、接続元を制限してください。本文、声の説明、音声、認証情報をログに残さないようにします。

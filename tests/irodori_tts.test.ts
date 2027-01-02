@@ -10,8 +10,8 @@ import { test, type TestContext } from 'node:test';
 import { IrodoriTTS } from '../src/discord/voice/irodori_tts.js';
 import { createSpeech, LocalASR } from '../src/discord/voice/speech.js';
 
-const ready = { type: 'ready', protocol: 4, model: { name: 'irodori-tts-v5-pdd4', sample_rate: 48_000 } };
-const gpuReady = { ...ready, model: { name: 'Irodori-TTS-v5-Small-PDD-4step', sample_rate: 48_000, device: 'Vulkan0' } };
+const ready = { type: 'ready', protocol: 4, model: { name: 'irodori-tts-v5-pdd2', sample_rate: 48_000 } };
+const gpuReady = { ...ready, model: { name: 'Irodori-TTS-v5-Small-PDD-2step', sample_rate: 48_000, device: 'Vulkan0' } };
 
 // Run the real launchers and sandbox with tiny stand-ins for both models.
 test('without an API, Irodori runs offline alongside ASR and a TTS interrupt preserves active speakers',
@@ -34,8 +34,8 @@ for line in sys.stdin:
     fs.writeFileSync(path.join(root, '.voice/irodori/irodori-cpu'), `#!/usr/bin/python3 -IB
 import json, os, sys
 assert sys.argv[1] == "worker" and os.path.isabs(sys.argv[2])
-assert sys.argv[2].endswith("/irodori/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf")
-assert sys.argv[3:] == ["--codec-decoder", "w768-48k"]
+assert sys.argv[2].endswith("/irodori/Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf")
+assert sys.argv[3:] == ["--codec-decoder", "w384-48k"]
 assert "VOICE_API_KEY" not in os.environ and "DISCORD_BOT_TOKEN" not in os.environ
 print('${JSON.stringify(ready)}', flush=True)
 for line in sys.stdin:
@@ -54,6 +54,7 @@ for line in sys.stdin:
     t.after(() => speech.close());
     const signal = AbortSignal.timeout(10_000);
     assert.equal(speech.remoteVoice, undefined);
+    assert.equal(speech.localModel, 'PDD2');
     assert.throws(() => speech.forVoice('unknown'), /Unknown local voice/);
     await speech.ready(signal);
     assert.equal(speech.localDevice, 'CPU');
@@ -70,11 +71,13 @@ for line in sys.stdin:
     assert.equal(fetch.mock.callCount(), 0);
   });
 
-for (const [arch, backend, device, node] of [
-  ['x64', 'vulkan', 'Vulkan0', '/dev/dri'],
-  ['arm64', 'cuda', 'CUDA0', '/dev/nvhost-ctrl-gpu'],
+for (const [arch, backend, device, node, steps, decoder] of [
+  ['x64', 'vulkan', 'Vulkan0', '/dev/dri', 2, 'w384-48k'],
+  ['x64', 'vulkan', 'Vulkan0', '/dev/dri', 4, 'w768-48k'],
+  ['arm64', 'cuda', 'CUDA0', '/dev/nvhost-ctrl-gpu', 2, 'w384-48k'],
+  ['arm64', 'cuda', 'CUDA0', '/dev/nvhost-ctrl-gpu', 4, 'w768-48k'],
 ] as const) {
-  test(`a detected ${backend} worker uses the shared model, recognizes progress and returns long stereo chunks`,
+  test(`a detected ${backend} worker uses PDD${steps} and keeps its model and decoder on CPU fallback`,
     { skip: process.platform !== 'linux' }, async t => {
     const originalArch = Object.getOwnPropertyDescriptor(process, 'arch')!;
     Object.defineProperty(process, 'arch', { value: arch });
@@ -86,14 +89,16 @@ for (const [arch, backend, device, node] of [
       fs.mkdirSync(path.join(root, folder), { recursive: true });
     }
     fs.copyFileSync('scripts/restrict-writes.py', path.join(root, 'scripts/restrict-writes.py'));
-    const greeting = { ...gpuReady, model: { ...gpuReady.model, device } };
+    const file = `/irodori/Irodori-TTS-1.3B-PDD-${steps}step-v5-Q8_0.gguf`;
+    const greeting = { ...gpuReady, model: { ...gpuReady.model, name: `Irodori-TTS-v5-Small-PDD-${steps}step`, device } };
+    const fallback = { ...ready, model: { ...ready.model, name: `irodori-tts-v5-pdd${steps}` } };
     const refs = { 'あおい = 2': path.join(root, '.voice/irodori/a.gguf'), 'none': path.join(root, '.voice/irodori/b.gguf') };
     for (const file of Object.values(refs)) fs.writeFileSync(file, 'GGUF');
     fs.writeFileSync(path.join(root, dir, 'speech'), `#!/usr/bin/python3 -IB
 import base64, json, os, sys
 assert sys.argv[1] == 'worker' and os.path.isabs(sys.argv[2])
-assert sys.argv[2].endswith('/irodori/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf')
-assert sys.argv[3:7] == ['--codec-decoder', 'w768-48k', '--device', 'gpu']
+assert sys.argv[2].endswith('${file}')
+assert sys.argv[3:7] == ['--codec-decoder', '${decoder}', '--device', 'gpu']
 assert sys.argv[7:] == ['--add-voice', 'ref0=${refs['あおい = 2']}', '--add-voice', 'ref1=${refs.none}']
 assert 'VOICE_API_KEY' not in os.environ and 'DISCORD_BOT_TOKEN' not in os.environ
 print('${JSON.stringify(greeting)}', flush=True)
@@ -113,9 +118,10 @@ for line in sys.stdin:
 `, { mode: 0o700 });
     fs.writeFileSync(path.join(root, '.voice/irodori/irodori-cpu'), `#!/usr/bin/python3 -IB
 import json, sys
-assert sys.argv[3:5] == ['--codec-decoder', 'w768-48k']
+assert sys.argv[2].endswith('${file}')
+assert sys.argv[3:5] == ['--codec-decoder', '${decoder}']
 assert sys.argv[5:] == ['--add-voice', 'ref0=${refs['あおい = 2']}', '--add-voice', 'ref1=${refs.none}']
-print('${JSON.stringify(ready)}', flush=True)
+print('${JSON.stringify(fallback)}', flush=True)
 for line in sys.stdin:
     req = json.loads(line)
     assert req['voice'] == 'ref1' and 'voice_caption' not in req
@@ -125,7 +131,10 @@ for line in sys.stdin:
     const exists = fs.existsSync;
     t.mock.method(fs, 'existsSync', (file: fs.PathLike) => file === node || exists(file));
     t.mock.method(LocalASR.prototype, 'ready', async () => {});
-    const speech = createSpeech({ VOICE_ENABLED: '1', KAEDE_VOICE_REFERENCES: JSON.stringify(refs) }, root);
+    const speech = createSpeech({
+      VOICE_ENABLED: '1', VOICE_LOCAL_MODEL: `pdd${steps}`, KAEDE_VOICE_REFERENCES: JSON.stringify(refs),
+    }, root);
+    assert.equal(speech.localModel, `PDD${steps}`);
     t.after(() => speech.close());
     const signal = AbortSignal.timeout(10_000);
     assert.equal(speech.localDevice, undefined);
@@ -169,7 +178,7 @@ function fixture(t: TestContext, greeting = ready, gpu?: () => ReturnType<typeof
       send({ type: 'end', samples: text === 'short' ? 2 : 1, stop: text === 'cut' ? 'limit' : 'complete' });
     });
   `], { stdio: ['pipe', 'pipe', 'ignore'] }));
-  const tts = new IrodoriTTS(process.cwd(), {}, launch, gpu);
+  const tts = new IrodoriTTS(process.cwd(), {}, undefined, launch, gpu);
   t.after(() => tts.close());
   return { launch, tts, signal: AbortSignal.timeout(10_000) };
 }
@@ -278,7 +287,7 @@ test('Irodori joins and cancellations do not wait for another guild’s synthesi
     kill() { child.killed = true; stdout.end(); child.emit('close'); },
   });
   const launch = t.mock.fn(() => child as unknown as ReturnType<typeof launchStandIn>);
-  const tts = new IrodoriTTS(process.cwd(), {}, launch);
+  const tts = new IrodoriTTS(process.cwd(), {}, undefined, launch);
   t.after(() => tts.close());
   const signal = AbortSignal.timeout(5000);
   const started = Promise.withResolvers<string>();
@@ -328,6 +337,8 @@ test('Irodori loads once, serializes concurrent callers, and restarts after clos
 });
 
 test('Irodori rejects incompatible startup, partial or malformed replies without disclosing text', async t => {
+  const oldModel = fixture(t, { ...ready, model: { ...ready.model, name: 'irodori-tts-v5-pdd4' } });
+  await assert.rejects(oldModel.tts.ready(oldModel.signal), /unavailable/);
   const mismatch = fixture(t, { ...ready, model: { ...ready.model, sample_rate: 24_000 } });
   await assert.rejects(mismatch.tts.ready(mismatch.signal), /unavailable/);
   const { tts, signal } = fixture(t);

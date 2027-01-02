@@ -1,4 +1,5 @@
 import { apiVoice, voiceApiBaseUrl } from '../../core/config.js';
+import { localVoiceModel, localVoiceModels } from '../../core/voice_model.js';
 import type { Questions } from './fields.js';
 
 export async function configureVoice({ ask, policy, secrets, secret, clearCredentials, print }: Questions) {
@@ -9,6 +10,10 @@ export async function configureVoice({ ask, policy, secrets, secret, clearCreden
   policy.VOICE_ENABLED = mode === 'off' ? '0' : '1';
   if (mode === 'off') return;
   if (mode === 'local') {
+    policy.VOICE_LOCAL_MODEL = await ask('ローカル音声合成モデル', {
+      choices: localVoiceModels.map(m => [m.id, `${m.label}（${m.id === 'pdd2' ? '速度優先・既定' : '従来の構成'}、${m.decoder}）`]),
+      initial: localVoiceModel(policy).id,
+    });
     if (policy.VOICE_API_BASE_URL) print('保存時に外部音声合成の URL・キー・声の設定を解除します。');
     delete policy.VOICE_API_BASE_URL;
     delete policy.VOICE_API_VOICE;

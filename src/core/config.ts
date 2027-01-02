@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { z } from 'zod';
+import { localVoiceModel } from './voice_model.js';
 import { workspacePath, storageRoot } from './workspace_paths.js';
 
 export const botId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/;
@@ -34,7 +35,7 @@ export function isSecretKey(key: string) {
 }
 
 const policyKeys = new Set(`AGENT_MODEL AGENT_PROVIDER AGENT_REASONING_EFFORT BOT_ADMIN_IDS
-ENABLE_FUNCTION_TOOLS ENABLE_SCHEDULE_TOOLS VOICE_ENABLED VOICE_SILENCE_MS VOICE_API_BASE_URL VOICE_API_VOICE
+ENABLE_FUNCTION_TOOLS ENABLE_SCHEDULE_TOOLS VOICE_ENABLED VOICE_SILENCE_MS VOICE_LOCAL_MODEL VOICE_API_BASE_URL VOICE_API_VOICE
 MAX_RETRIES PERMISSION_AUTO_APPROVE RESPONSE_KEYWORDS
 RESPONSE_MODE SESSION_SCOPE USER_RESPONSE_TIMEOUT_MS AUTO_COMPACT_THRESHOLD
 ACP_APPROVAL_MODE ACP_ARGS ACP_AUTH_ERROR_MATCH ACP_COMMAND ACP_CONTEXT_WINDOW ACP_DISPLAY_NAME
@@ -101,6 +102,7 @@ export function validatePolicy(input: unknown): Record<string, string> {
   if (data.AGENT_PROVIDER) z.enum(providers).parse(data.AGENT_PROVIDER);
   if (data.VOICE_ENABLED !== undefined) z.enum(['0', '1']).parse(data.VOICE_ENABLED);
   voiceSilenceMs(data);
+  localVoiceModel(data);
   copilotTurnTimeout(data);
   userResponseTimeout(data);
   maxProviderAttempts(data);

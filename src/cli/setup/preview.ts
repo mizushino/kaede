@@ -2,6 +2,7 @@ import { growthEnabled } from '../../core/config.js';
 import { defaultGrowthCron } from '../../core/growth_settings.js';
 import { resolveEffort } from '../../core/reasoning.js';
 import { areFunctionManagementToolsEnabled, areScheduleManagementToolsEnabled } from '../../core/tool_features.js';
+import { localVoiceModel, voiceSetupCommand } from '../../core/voice_model.js';
 import { usesAiReflection } from '../../growth/model.js';
 import { practiceEnabled } from '../../growth/practice.js';
 import { curiosityEnabled, loadGrowthConfig } from '../../growth/runner.js';
@@ -14,7 +15,8 @@ export function featureSummary(policy: NodeJS.ProcessEnv) {
   return [
     areFunctionManagementToolsEnabled(policy) && '関数',
     areScheduleManagementToolsEnabled(policy) && 'スケジュール',
-    policy.VOICE_ENABLED === '1' && (policy.VOICE_API_BASE_URL ? 'ボイスチャット（外部音声合成）' : 'ボイスチャット（Irodori-TTS v5 GPU・CPU 自動選択）'),
+    policy.VOICE_ENABLED === '1' && (policy.VOICE_API_BASE_URL ? 'ボイスチャット（外部音声合成）'
+      : `ボイスチャット（Irodori-TTS v5 ${localVoiceModel(policy).label}、GPU・CPU 自動選択）`),
     learning && '成長',
     learning && curiosityEnabled(policy) && '好奇心',
     learning && practiceEnabled(policy) && '自主練習',
@@ -50,5 +52,5 @@ export function preview(print: ConsoleIO['print'], id: string, policy: Values, c
     if (policy.GROWTH_SOURCE_ENABLED === '1') print('自己改修でコミット済みの対象ファイルを AI に送信します。');
   }
   print('workspace/' + id + ' / Git ' + (existingGit ? '既存の履歴を維持' : git ? 'ローカルに作成' : 'なし'));
-  if (policy.VOICE_ENABLED === '1') print('音声モデルの準備は npm run voice:setup' + (policy.VOICE_API_BASE_URL ? ' -- --asr-only' : ''));
+  if (policy.VOICE_ENABLED === '1') print('音声モデルの準備は ' + voiceSetupCommand(policy));
 }

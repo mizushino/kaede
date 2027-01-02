@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != --asr-only ) ]]; then
-  echo "Usage: npm run voice:setup [-- --asr-only]" >&2
+if ! [[ $# -eq 0 || ( $# -eq 1 && $1 == --asr-only ) ||
+        ( $# -eq 2 && $1 == --model && ( $2 == pdd2 || $2 == pdd4 ) ) ]]; then
+  echo "Usage: npm run voice:setup [-- --asr-only | -- --model pdd2 | -- --model pdd4]" >&2
   exit 1
 fi
 if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
@@ -40,7 +41,7 @@ fi
   root=$PWD
   source "$root/voice/setup-asr.sh"
   if [[ ${1:-} != --asr-only ]]; then
-    source "$root/voice/setup-irodori.sh"
+    source "$root/voice/setup-irodori.sh" "${2:-pdd2}"
   fi
 )
 npm run voice:check -- "$@"

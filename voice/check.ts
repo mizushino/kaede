@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { apiVoice, resolveBotEnv } from '../src/core/config.js';
+import { localVoiceModels, voiceSetupCommand } from '../src/core/voice_model.js';
 import { OpusCodec } from '../src/discord/voice/opus.js';
 import { prepareVoiceReferences } from '../src/discord/voice/references.js';
 import { bufferedPlaybackFrames } from '../src/discord/voice/pcm.js';
@@ -7,20 +8,21 @@ import { createLocalASR, createSpeech, streamReply, type Speech } from '../src/d
 
 // Check both models and the actual Discord codec without logging in or using a microphone.
 const { values, positionals } = parseArgs({
-  options: { 'asr-only': { type: 'boolean' }, voice: { type: 'string' } }, allowPositionals: true,
+  options: { 'asr-only': { type: 'boolean' }, voice: { type: 'string' }, model: { type: 'string' } }, allowPositionals: true,
 });
 const asrOnly = values['asr-only'];
 const selected = values.voice?.normalize('NFC');
-if (positionals.length > 1 || selected === '' || (asrOnly && (positionals.length || selected))) {
-  console.error('npm run voice:check -- [Bot名] [--voice 声の名前] または npm run voice:check -- --asr-only');
+if (positionals.length > 1 || selected === '' || (asrOnly && (positionals.length || selected)) ||
+    (values.model !== undefined && (asrOnly || positionals.length || !localVoiceModels.some(m => m.id === values.model)))) {
+  console.error('npm run voice:check -- [Bot名 | --model pdd2 | --model pdd4] [--voice 声の名前] または npm run voice:check -- --asr-only');
   process.exit(1);
 }
-const env = positionals.length ? resolveBotEnv(positionals[0], {}) : {};
+const env: NodeJS.ProcessEnv = positionals.length ? resolveBotEnv(positionals[0], {}) : { VOICE_LOCAL_MODEL: values.model };
 if (env.VOICE_API_BASE_URL && selected && !apiVoice.safeParse(selected).success) {
   console.error('外部音声合成 API の声は ' + apiVoice.options.join('、') + ' から選んでください。');
   process.exit(1);
 }
-const references = asrOnly || env.VOICE_API_BASE_URL ? {} : await prepareVoiceReferences();
+const references = asrOnly || env.VOICE_API_BASE_URL ? {} : await prepareVoiceReferences(process.cwd(), console.warn, env);
 const speech = asrOnly ? createLocalASR() : createSpeech(env, process.cwd(), references);
 if ('synthesize' in speech && !speech.remoteVoice) {
   console.log('登録済みの参照音声　' + (speech.localVoices?.join('、') || 'なし'));
@@ -56,7 +58,7 @@ try {
   } else if (/HTTP 40[13]/.test(message)) {
     console.error('音声合成 API の認証に失敗しました。対象ボットの VOICE_API_KEY を確認してください。');
   } else if (message.startsWith('Speech worker stopped') || message.includes('Irodori-TTS v5 unavailable')) {
-    const command = asrOnly || env.VOICE_API_BASE_URL ? 'npm run voice:setup -- --asr-only' : 'npm run voice:setup';
+    const command = asrOnly ? 'npm run voice:setup -- --asr-only' : voiceSetupCommand(env);
     console.error('音声モデルを起動できません。%s で準備してください。', command);
   } else {
     throw error;
@@ -81,7 +83,7 @@ async function checkSpeech(speech: Speech) {
   }
   const at = performance.now();
   const text = await speech.transcribe(Buffer.concat(frames), signal);
-  const device = speech.remoteVoice ? 'API' : `ローカル ${speech.localDevice} / PDD4`;
+  const device = speech.remoteVoice ? 'API' : `ローカル ${speech.localDevice} / ${speech.localModel}`;
   console.log('Irodori-TTS v5（%s / %s）→ Opus → Haas-ja-v1.5', device, selected ?? speech.remoteVoice ?? 'custom');
   console.log('最初の Opus フレームまで %d ms / 合成と変換 %d ms / 認識 %d ms',
     Math.round(first - start), Math.round(at - start), Math.round(performance.now() - at));

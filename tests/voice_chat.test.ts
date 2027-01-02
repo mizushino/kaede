@@ -841,11 +841,11 @@ test('local Irodori sends tagged speech without remote notices or changes to sto
   f.restart();
   const synthesis = t.mock.method(f.speech, 'synthesize');
   assert.match(await f.command('status'), /GPU・CPU 自動選択/);
-  Object.assign(f.speech, { localDevice: 'GPU' });
+  Object.assign(f.speech, { localModel: 'PDD4', localDevice: 'GPU' });
   assert.equal(await f.command('join'), joined);
-  assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 \/ GPU）/);
+  assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 PDD4 \/ GPU）/);
   Object.assign(f.speech, { localDevice: 'CPU' });
-  assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 \/ CPU）/);
+  assert.match(await f.command('status'), /ローカル合成.*Irodori-TTS v5 PDD4 \/ CPU）/);
   assert.match(await f.setVoice('voice1'), /ローカル.*未登録/);
   assert.deepEqual(JSON.parse(fs.readFileSync(voices, 'utf8')), { '123': 'voice2' });
   f.move('4');

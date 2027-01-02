@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { validate as validCron } from 'node-cron';
 import { assertAvailableWorkspace, botPaths, hasDiscordToken, listBots, providers, resolveBotEnv } from '../core/config.js';
 import { readConversation } from '../core/customization.js';
+import { localVoiceModel, voiceSetupCommand } from '../core/voice_model.js';
 import { validateGrowthMaterials } from '../growth/materials.js';
 import { checkDiscordSkills } from '../growth/discord_skills.js';
 import { loadGrowthConfig } from '../growth/runner.js';
@@ -77,7 +78,7 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
   if (env.VOICE_ENABLED === '1') {
     const remote = !!env.VOICE_API_BASE_URL;
     const label = remote ? '音声認識モデルと Opus（npm run voice:setup -- --asr-only）'
-      : '音声認識、Irodori-TTS v5 と Opus（npm run voice:setup）';
+      : `音声認識、Irodori-TTS v5 ${localVoiceModel(env).label} と Opus（${voiceSetupCommand(env)}）`;
     await check(label, async () => {
       const { createLocalASR, createSpeech } = await import('../discord/voice/speech.js');
       const { OpusCodec } = await import('../discord/voice/opus.js');
@@ -88,7 +89,7 @@ export async function doctor(io: ConsoleIO, root: string, id: string) {
       const references = remote ? {} : await prepareVoiceReferences(root, message => {
         ok = false;
         io.print('⚠️ ' + message);
-      });
+      }, env);
       const speech = remote ? createLocalASR(root) : createSpeech(env, root, references);
       try {
         await speech.ready(AbortSignal.timeout(remote ? 45_000 : 95_000));

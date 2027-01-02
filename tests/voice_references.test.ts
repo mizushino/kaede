@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { IRODORI_MODEL, prepareVoiceReferences } from '../src/discord/voice/references.js';
+import { defaultVoiceModel, localVoiceModel } from '../src/core/voice_model.js';
+import { prepareVoiceReferences } from '../src/discord/voice/references.js';
 
 const skip = process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch);
 
@@ -20,7 +21,7 @@ function fixture(t: TestContext) {
   const cache = path.join(model, 'references');
   fs.mkdirSync(source, { recursive: true });
   fs.mkdirSync(model);
-  fs.writeFileSync(path.join(model, IRODORI_MODEL), 'model');
+  fs.writeFileSync(path.join(model, defaultVoiceModel.file), 'model');
   const encoder = path.join(model, 'irodori-cpu');
   fs.writeFileSync(encoder, `#!/bin/sh
 set -eu
@@ -75,6 +76,18 @@ test('local WAV conversion needs no ffmpeg and caches only unchanged, intact voi
   assert.deepEqual(warnings, []);
   assert.equal(fs.readdirSync(cache).some(n => n.startsWith('.stage-')), false);
   assert.equal(fs.existsSync(path.join(root, '.voice/venv')), false);
+});
+
+test('the two local models cache the same recording independently and reuse it on switching back', { skip }, async t => {
+  const { root, put, prepare } = fixture(t);
+  const env = { VOICE_LOCAL_MODEL: 'pdd4' };
+  fs.writeFileSync(path.join(root, '.voice/irodori', localVoiceModel(env).file), 'model');
+  put('test.wav');
+  const first = await prepare();
+  const other = await prepareVoiceReferences(root, assert.fail, env);
+  assert.ok(first.test && other.test);
+  assert.notEqual(first.test, other.test);
+  assert.deepEqual(await prepare(), first);
 });
 
 test('compressed references pin local demuxers, including the bundled FFmpeg fallback', { skip }, async t => {

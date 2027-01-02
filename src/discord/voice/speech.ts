@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ReadableStream } from 'node:stream/web';
 import { apiVoice, voiceApiBaseUrl, type ApiVoice } from '../../core/config.js';
+import { localVoiceModel } from '../../core/voice_model.js';
 import { IrodoriTTS } from './irodori_tts.js';
 import { OUTPUT_FRAME } from './pcm.js';
 import type { VoiceReferences } from './references.js';
@@ -23,6 +24,7 @@ export interface Synthesis {
 export interface Speech extends Synthesis {
   readonly remoteVoice?: ApiVoice;
   readonly localVoices?: readonly string[];
+  readonly localModel?: string;
   readonly localDevice?: 'CPU' | 'GPU';
   forVoice(voice: string): Synthesis;
   ready(signal: AbortSignal): Promise<void>;
@@ -108,11 +110,12 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
   const localVoices = Object.keys(local);
   const tts = env.VOICE_API_BASE_URL
     ? remoteSynthesis(voiceApiBaseUrl(env.VOICE_API_BASE_URL), env, root)
-    : new IrodoriTTS(root, local);
+    : new IrodoriTTS(root, local, localVoiceModel(env));
   return {
     ...('remoteVoice' in tts ? { remoteVoice: tts.remoteVoice } : localVoices.length ? { localVoices } : {}),
     // Even a local installation with only "custom" must validate its caption.
     forVoice: voice => tts.forVoice(voice),
+    localModel: tts instanceof IrodoriTTS ? tts.model.label : undefined,
     get localDevice() { return tts instanceof IrodoriTTS ? tts.device : undefined; },
     async ready(signal) {
       await Promise.all([asr.ready(signal), tts.ready(signal)]);

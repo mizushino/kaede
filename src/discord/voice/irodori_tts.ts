@@ -3,18 +3,19 @@ import path from 'node:path';
 import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import { voiceGpuBackend, type VoiceGpu } from '../../core/voice_gpu.js';
+import { defaultVoiceModel, type LocalVoiceModel } from '../../core/voice_model.js';
 import { MAX_INPUT, validText } from './irodori.js';
 import { DiscordPcm, MAX_PCM_BYTES } from './pcm.js';
-import { IRODORI_MODEL, type VoiceReferences } from './references.js';
+import type { VoiceReferences } from './references.js';
 import type { Synthesis } from './speech.js';
 import { launchWorker, SpeechWorker, type WorkerPipe } from './worker.js';
 
-function launchIrodori(root: string, voiceArgs: string[], gpu?: VoiceGpu) {
+function launchIrodori(root: string, model: LocalVoiceModel, voiceArgs: string[], gpu?: VoiceGpu) {
   const dir = path.resolve(root, '.voice/irodori');
   // A file path keeps model downloads out of the read-only worker.
   return launchWorker(root, [dir], [
-    path.join(dir, gpu ? gpu + '/speech' : 'irodori-cpu'), 'worker', path.join(dir, IRODORI_MODEL),
-    '--codec-decoder', 'w768-48k', ...(gpu ? ['--device', 'gpu'] : []),
+    path.join(dir, gpu ? gpu + '/speech' : 'irodori-cpu'), 'worker', path.join(dir, model.file),
+    '--codec-decoder', model.decoder, ...(gpu ? ['--device', 'gpu'] : []),
     ...voiceArgs,
   ], !!gpu);
 }
@@ -22,11 +23,10 @@ function launchIrodori(root: string, voiceArgs: string[], gpu?: VoiceGpu) {
 // irodori-cpu v0.2.1 and speech.cpp v0.20.3 both speak JSON Lines protocol 4.
 const cpuReady = z.object({
   type: z.literal('ready'), protocol: z.literal(4),
-  model: z.object({ name: z.literal('irodori-tts-v5-pdd4'), sample_rate: z.literal(48_000) }),
+  model: z.object({ name: z.string(), sample_rate: z.literal(48_000) }),
 });
 const gpuReady = cpuReady.extend({
-  model: z.object({
-    name: z.literal('Irodori-TTS-v5-Small-PDD-4step'), sample_rate: z.literal(48_000),
+  model: cpuReady.shape.model.extend({
     device: z.string().regex(/^(?:Vulkan|CUDA)\d+$/i),
   }),
 });
@@ -45,6 +45,7 @@ export class IrodoriTTS extends SpeechWorker<'GPU' | 'CPU'> {
   private readonly voices: Map<string, string>;
 
   constructor(private readonly root: string, references: VoiceReferences = {},
+    readonly model: LocalVoiceModel = defaultVoiceModel,
     launchCpu?: () => ReturnType<typeof launchWorker>,
     launchGpu?: () => ReturnType<typeof launchWorker>) {
     // Both workers parse NAME=FILE. Keep filenames, Unicode and '=' out of their IDs.
@@ -55,8 +56,8 @@ export class IrodoriTTS extends SpeechWorker<'GPU' | 'CPU'> {
       return ['--add-voice', id + '=' + file];
     });
     const backend = !launchCpu && voiceGpuBackend(root);
-    const gpu = launchGpu ?? (backend ? () => launchIrodori(root, voiceArgs, backend) : undefined);
-    const cpu = launchCpu ?? (() => launchIrodori(root, voiceArgs));
+    const gpu = launchGpu ?? (backend ? () => launchIrodori(root, model, voiceArgs, backend) : undefined);
+    const cpu = launchCpu ?? (() => launchIrodori(root, model, voiceArgs));
     super(() => !this.fallback && gpu ? gpu() : cpu());
     this.voices = voices;
     this.gpu = gpu;
@@ -90,8 +91,10 @@ export class IrodoriTTS extends SpeechWorker<'GPU' | 'CPU'> {
     // A damaged custom caption must not block a registered reference.
     if (!this.voices.size) this.description();
     const gpu = this.gpu && !this.fallback;
-    const ready = gpu ? gpuReady : cpuReady;
-    if (!ready.safeParse(await pipe.receive()).success) throw new Error('Irodori-TTS v5 unavailable');
+    const ready = (gpu ? gpuReady : cpuReady).safeParse(await pipe.receive());
+    if (!ready.success || ready.data.model.name !== (gpu ? this.model.gpuName : this.model.cpuName)) {
+      throw new Error('Irodori-TTS v5 unavailable');
+    }
     return gpu ? 'GPU' : 'CPU';
   }
 
