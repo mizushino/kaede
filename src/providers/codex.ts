@@ -1,6 +1,9 @@
 import { CodexAppServer, usesCustomCodexEndpoint } from './codex_app_server.js';
 import { listenForCodexInput } from './codex_steering.js';
-import { buildIncomingMessagePrompt, discordInstructions } from '../core/prompt_helpers.js';
+import {
+  codexPrompt, discordInstructions, sessionSlashInstructions, voiceSessionInstructions, workspaceInstructions,
+} from '../core/prompt_helpers.js';
+import { createHash } from 'node:crypto';
 import { providerLaunch } from '../security/provider.js';
 import { discordMcp } from '../mcp/bridge.js';
 import path from 'path';
@@ -80,6 +83,7 @@ export class CodexCodeProvider extends BaseProvider {
   private voiceWarmup?: { server: CodexAppServer; ready: boolean; detach(): void };
   private disposed = false;
   private threadId: string | null = null;
+  private instructionsHash?: string;
   private threadStateLoaded = false;
   private threadUnsaved = false;
   private threadWrite?: Promise<void>;
@@ -121,6 +125,7 @@ export class CodexCodeProvider extends BaseProvider {
     await this.threadWrite;
     await removeSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey));
     this.threadId = null;
+    this.instructionsHash = undefined;
     this.threadUnsaved = false;
     this.threadStateLoaded = true;
   }
@@ -147,9 +152,9 @@ export class CodexCodeProvider extends BaseProvider {
     signal.addEventListener('abort', cancel, { once: true });
     try {
       if (!await server.supportsActiveAccount() || this.voiceWarmup !== warm) return;
-      const saved = await this.readThreadId();
+      const saved = await this.readThreadState();
       if (this.voiceWarmup !== warm) return;
-      if (saved) await server.prepareThread(saved, threadOptions, config, 'resume-only');
+      if (saved) await server.prepareThread(saved.id, threadOptions, config, 'resume-only');
       if (this.voiceWarmup !== warm) return;
       clearTimeout(timer);
       warm.ready = true;
@@ -221,6 +226,11 @@ export class CodexCodeProvider extends BaseProvider {
   private async *threadEvents(prompt: string, options: ThreadOptions, signal: AbortSignal) {
     const config = this.buildCodexConfig();
     if (canUseAppServer(options, config)) {
+      const instructions = config.developer_instructions;
+      const hash = createHash('sha256').update(instructions).digest('hex');
+      const refresh = this.threadId !== null && this.instructionsHash !== hash;
+      // Reopening with current settings also keeps future compactions up to date.
+      if (refresh && this.appServer && !this.appServer.hasInstructions(instructions)) this.appServer.close();
       if (this.appServer?.closed) this.appServer = undefined;
       const server = this.appServer ??= new CodexAppServer(codexAuthOptions(), options.workingDirectory!);
       const close = () => {
@@ -234,11 +244,11 @@ export class CodexCodeProvider extends BaseProvider {
           const request = this.context.messenger.activeRequest;
           let stopListening: (() => void) | undefined;
           try {
-            for await (const event of server.events(prompt, this.threadId, options, config)) {
+            for await (const event of server.events(prompt, this.threadId, options, config, false,
+              refresh ? instructions : undefined)) {
+              if (event.type === 'thread.started') this.instructionsHash = hash;
               if (event.type === 'turn.started' && request?.requesterId) {
-                stopListening = listenForCodexInput(request, item => buildIncomingMessagePrompt([item], {
-                  workspaceDir: this.context.workspaceDir, includeAttachments: true, suffix: discordInstructions('mcp'),
-                }), text => server.steer(text));
+                stopListening = listenForCodexInput(request, item => codexPrompt([item]), text => server.steer(text));
               }
               yield event;
             }
@@ -257,14 +267,22 @@ export class CodexCodeProvider extends BaseProvider {
     }
     signal.throwIfAborted();
     const codex = this.getCodex();
+    // The SDK runs "codex exec" with config on argv. Keep editable workspace
+    // text on stdin. Only the fixed application rules go on its command line.
+    const rules = this.sessionRules();
+    const sdkHash = createHash('sha256').update(rules).digest('hex');
+    const sdkPrompt = prompt + '\n' + workspaceInstructions(this.context.workspaceDir);
     const id = this.threadId;
     if (id) {
       let receivedEvent = false;
       try {
         const thread: Thread = codex.resumeThread(id, options);
-        const { events } = await thread.runStreamed(prompt, { signal });
+        // exec resume has no inject_items RPC for upgrading an old history.
+        const input = this.instructionsHash === sdkHash ? sdkPrompt : sdkPrompt + '\n' + rules;
+        const { events } = await thread.runStreamed(input, { signal });
         for await (const event of events) {
           receivedEvent = true;
+          if (event.type === 'thread.started') this.instructionsHash = sdkHash;
           yield event;
         }
         return;
@@ -278,8 +296,11 @@ export class CodexCodeProvider extends BaseProvider {
       }
     }
     // Keep the old reference until thread.started supplies its replacement.
-    const { events } = await codex.startThread(options).runStreamed(prompt, { signal });
-    yield* events;
+    const { events } = await codex.startThread(options).runStreamed(sdkPrompt, { signal });
+    for await (const event of events) {
+      if (event.type === 'thread.started') this.instructionsHash = sdkHash;
+      yield event;
+    }
   }
 
   private handleEvent(event: ThreadEvent): string | null {
@@ -374,13 +395,21 @@ export class CodexCodeProvider extends BaseProvider {
     if (!this.codex) {
       this.codex = new Codex({
         ...codexAuthOptions(),
-        config: this.buildCodexConfig(),
+        config: this.buildCodexConfig(false),
       });
     }
     return this.codex;
   }
 
-  private buildCodexConfig(): NonNullable<CodexOptions['config']> {
+  private sessionRules() {
+    return [
+      discordInstructions('mcp'),
+      sessionSlashInstructions,
+      process.env.VOICE_ENABLED === '1' && voiceSessionInstructions(),
+    ].filter(Boolean).join('\n');
+  }
+
+  private buildCodexConfig(includeWorkspace = true): NonNullable<CodexOptions['config']> & { developer_instructions: string } {
     const config: NonNullable<CodexOptions['config']> = {
       // Avoid loading the entire workspace manual a second time.
       project_doc_max_bytes: 0,
@@ -398,8 +427,11 @@ export class CodexCodeProvider extends BaseProvider {
     }
 
     this.applyCodexContextConfig(config);
-
-    return config;
+    const instructions = [
+      config.developer_instructions, this.sessionRules(),
+      includeWorkspace && workspaceInstructions(this.context.workspaceDir),
+    ].filter(Boolean).join('\n');
+    return { ...config, developer_instructions: instructions };
   }
 
   private applyCodexContextConfig(config: NonNullable<CodexOptions['config']>): void {
@@ -452,14 +484,15 @@ export class CodexCodeProvider extends BaseProvider {
     return 'never';
   }
 
-  private async readThreadId(): Promise<string | null> {
-    const state = await readSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey), 'threadId');
-    return state?.id ?? null;
+  private readThreadState() {
+    return readSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey), 'threadId');
   }
 
   private async ensureThreadStateLoaded(): Promise<void> {
     if (this.threadStateLoaded) return;
-    this.threadId = await this.readThreadId();
+    const saved = await this.readThreadState();
+    this.threadId = saved?.id ?? null;
+    this.instructionsHash = saved?.instructionsHash;
     this.threadStateLoaded = true;
   }
 
@@ -472,7 +505,7 @@ export class CodexCodeProvider extends BaseProvider {
   private async saveThreadId(threadId: string) {
     try {
       await writeSessionFile(sessionFile(THREAD_STATE_DIRNAME, this.context.sessionKey), {
-        threadId, updatedAt: new Date().toISOString(),
+        threadId, instructionsHash: this.instructionsHash, updatedAt: new Date().toISOString(),
       });
       this.threadUnsaved = false;
     } catch {

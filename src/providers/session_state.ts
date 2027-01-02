@@ -22,7 +22,10 @@ export async function readSessionFile(file: string, field: 'threadId' | 'session
     const record = JSON.parse(raw);
     const id = record[field];
     if (typeof id === 'string' && id.trim()) {
-      return { id, currentModel: typeof record.currentModel === 'string' ? record.currentModel : undefined };
+      return {
+        id, currentModel: typeof record.currentModel === 'string' ? record.currentModel : undefined,
+        instructionsHash: typeof record.instructionsHash === 'string' ? record.instructionsHash : undefined,
+      };
     }
   } catch { /* Never include the contents of an invalid state file in an error. */ }
   throw new Error('Invalid saved session');

@@ -11,8 +11,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   const reply = result => send({ id, result });
   const record = { method };
+  if (method === 'thread/start') record.instructions = params.config.developer_instructions;
   if (method === 'turn/start' || method === 'turn/steer') {
-    record.content = JSON.parse(params.input[0].text.split('\n')[0]).map(m => m.content);
+    record.prompt = params.input[0].text;
+    record.content = JSON.parse(record.prompt.split('\n')[0]).map(m => m.content);
     record.expected = params.expectedTurnId;
   }
   fs.appendFileSync('calls', JSON.stringify(record) + '\n');

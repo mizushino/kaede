@@ -1,5 +1,7 @@
 import type { Messenger } from '../core/messenger.js';
 import type { RequestCounter } from '../core/counter.js';
+import type { QueuedMessage } from '../core/messages.js';
+import { codexPrompt } from '../core/prompt_helpers.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { CodexCodeProvider } from './codex.js';
 import type { ModelListing } from './base_agent.js';
@@ -30,6 +32,10 @@ export class CodexAgent extends McpAgent {
     if (!this.processingPromise && this.provider instanceof CodexCodeProvider) {
       await this.provider.warmVoice(signal, { model: this.model, reasoningEffort: this.reasoningEffort });
     }
+  }
+
+  protected override buildPrompt(items: QueuedMessage[]): string {
+    return codexPrompt(items);
   }
 
   static async listModels(): Promise<ModelListing> {

@@ -89,6 +89,7 @@ export class CodexAppServer {
   private thread?: string;
   private settings?: string;
   private activeTurn?: string;
+  private loadedInstructions?: string;
   private pendingSteer?: {
     id: number;
     turnId: string;
@@ -233,6 +234,10 @@ export class CodexAppServer {
     return account?.type === 'chatgpt' || account?.type === 'apiKey';
   }
 
+  hasInstructions(text: string) {
+    return this.loadedInstructions === text;
+  }
+
   async prepareThread(saved: string | null, options: ThreadOptions,
     config: CodexOptions['config'], mode: 'resume-only' | 'conversation' | 'ephemeral') {
     const params = {
@@ -257,16 +262,26 @@ export class CodexAppServer {
       if (!opened && mode === 'resume-only') return;
       opened ??= await this.rpc<Opened>('thread/start', { ...params, ephemeral: mode === 'ephemeral' });
       this.thread = opened.thread.id;
+      this.loadedInstructions = typeof config?.developer_instructions === 'string' ? config.developer_instructions : undefined;
       this.settings = settings;
       return this.thread;
     }
   }
 
   async *events(prompt: string, saved: string | null, options: ThreadOptions,
-    config: CodexOptions['config'], ephemeral = false): AsyncGenerator<ThreadEvent> {
+    config: CodexOptions['config'], ephemeral = false, refreshInstructions?: string): AsyncGenerator<ThreadEvent> {
     const opened = await this.prepareThread(saved, options, config, ephemeral ? 'ephemeral' : 'conversation');
     if (!this.thread) throw new Error('Codex app-server did not open a thread');
-    if (opened) yield { type: 'thread.started', thread_id: opened };
+    // A resumed history keeps its original developer message, even when
+    // thread/resume supplies new settings. Do this only before a real turn.
+    const refresh = refreshInstructions && this.thread === saved;
+    if (refresh) {
+      await this.rpc('thread/inject_items', {
+        threadId: this.thread,
+        items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: refreshInstructions }] }],
+      });
+    }
+    if (opened || refresh) yield { type: 'thread.started', thread_id: this.thread };
 
     // Servers can publish notifications before acknowledging turn/start.
     const early: RpcMessage[] = [];

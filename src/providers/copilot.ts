@@ -7,7 +7,7 @@ import { FunctionLoader } from '../core/functions.js';
 import { createTools, type ToolContext } from '../core/tools.js';
 import { createPermissionHandler, type PermissionConfig } from '../core/permissions.js';
 import { logger } from '../core/logger.js';
-import { discordInstructions, voiceSessionInstructions } from '../core/prompt_helpers.js';
+import { discordInstructions, sessionSlashInstructions, voiceSessionInstructions, workspaceInstructions } from '../core/prompt_helpers.js';
 import { hasDiscordOutcome, type ActiveRequest } from '../core/queue_state.js';
 import { resolveEffort } from '../core/reasoning.js';
 import { prefillVoice } from './copilot_warmup.js';
@@ -313,7 +313,9 @@ export class CopilotCodeProvider extends BaseProvider {
 		return [
 			discordInstructions('copilot'),
 			this.context.botUserId && 'Your Discord ID: ' + this.context.botUserId,
-			this.sessionVoice && voiceSessionInstructions(this.context.workspaceDir),
+			sessionSlashInstructions,
+			this.sessionVoice && workspaceInstructions(this.context.workspaceDir),
+			this.sessionVoice && voiceSessionInstructions(),
 		].filter(Boolean).join('\n');
 	}
 

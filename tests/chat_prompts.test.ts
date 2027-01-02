@@ -48,13 +48,11 @@ test('all five providers keep the standard chat prompt compact and route by inco
       const withCommands = agent['buildPrompt']([{ ...item, message: {
         ...message, slashCommand: async () => ({ message: 'ok' }),
       } }]);
-      assert.match(withCommands, /slash_command.*\/voice join.*\/model set/);
-      assert.deepEqual(payload(withCommands), payload(prompt));
       let system = '';
       if (agent instanceof CopilotAgent) {
         const { config } = await agent['provider']['buildSessionConfig']();
         system = config.systemMessage.content;
-        assert.ok(system.length < 510);
+        assert.ok(system.length < 950);
         assert.match(prompt, /Plain assistant text never reaches the user/);
         assert.equal(config.skipCustomInstructions, true);
         assert.equal(config.tools.some(tool => tool.name === 'add_schedule'), enabled);
@@ -63,7 +61,19 @@ test('all five providers keep the standard chat prompt compact and route by inco
       } else if (agent instanceof CodexAgent) {
         const provider = agent['provider'];
         assert.ok(provider instanceof CodexCodeProvider);
-        assert.equal(provider['buildCodexConfig']().project_doc_max_bytes, 0);
+        const config = provider['buildCodexConfig']();
+        assert.equal(config.project_doc_max_bytes, 0);
+        system = String(config.developer_instructions);
+        assert.doesNotMatch(prompt, /推測と事実|Proofread before sending/);
+      }
+      assert.match(system + withCommands, /slash_command.*\/voice join.*\/model set/);
+      if (system) {
+        assert.match(system, /latest input JSON with slashCommandAvailable=true/);
+        assert.doesNotMatch(withCommands, /slash_command|\/voice join|\/model set/);
+        assert.deepEqual(payload(withCommands), [{ ...payload(prompt)[0], slashCommandAvailable: true }]);
+      } else {
+        assert.doesNotMatch(prompt, /slash_command/);
+        assert.deepEqual(payload(withCommands), payload(prompt));
       }
       assert.ok(prompt.length < (agent instanceof CopilotAgent ? 840 : 1300), Agent.name);
       assert.deepEqual(payload(prompt), [{
@@ -71,7 +81,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
         author: message.author, username: message.author, userId: message.requesterId, content: message.content,
       }]);
       const instructions = system + prompt;
-      assert.equal(instructions.match(/send_message/g)?.length, 1);
+      assert.equal(instructions.match(/Reply only via send_message/g)?.length, 1);
       assert.equal(instructions.includes('Create missing skills'), enabled);
       assert.doesNotMatch(instructions, /growth\/|@template:|npm run doctor|Only respond|mcp__discord__|add_schedule|write_func|personalHints/);
       assert.ok(!instructions.includes(messenger.channelId) && !instructions.includes(root));
@@ -89,7 +99,7 @@ test('all five providers keep the standard chat prompt compact and route by inco
       assert.match(voice, /check a live source before answering unless the user declines lookup/);
       assert.match(voice, /Keep private conversation and identifiers out of queries/);
       assert.doesNotMatch(instructions, /store hours|live source before answering/);
-      assert.doesNotMatch(instructions, /finish silently/);
+      assert.doesNotMatch(instructions, /finish silently without calling any tool/);
       assert.match(voice, /as soon as .*ready/);
       assert.match(voice, /Do not wait for or check for later messages/);
       assert.match(voice, /whole spoken reply in one call.*automatically stops and replaces/);
@@ -128,22 +138,25 @@ test('all five providers keep the standard chat prompt compact and route by inco
   }
 });
 
-test('voice-enabled Copilot reuses Irodori instructions for both local and remote synthesis', async t => {
+for (const Agent of [CopilotAgent, CodexAgent]) test(Agent.name + ' reuses voice and command instructions across inputs', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-prompts-'));
   fs.cpSync('templates/default', root, { recursive: true });
   fs.writeFileSync(path.join(root, 'personality.md'), '固有の話し方');
   const previous = process.env;
   t.after(() => {
     process.env = previous;
+    forgetTools('voice-session');
     fs.rmSync(root, { recursive: true, force: true });
   });
   for (const remote of [true, false]) {
     process.env = { VOICE_ENABLED: '1', ENABLE_FUNCTION_TOOLS: '0',
       ...(remote && { VOICE_API_BASE_URL: 'https://voice.invalid/v1' }) };
-    const agent = new CopilotAgent({ channelId: message.channelId } as Messenger, root,
+    const agent = new Agent({ channelId: message.channelId } as Messenger, root,
       'model', {} as RequestCounter, {} as Scheduler, 'voice-session');
-    const { config } = await agent['provider']['buildSessionConfig']();
-    const system = config.systemMessage.content;
+    const system = agent instanceof CopilotAgent
+      ? (await agent['provider']['buildSessionConfig']()).config.systemMessage.content!
+      : String((agent['provider'] as CodexCodeProvider)['buildCodexConfig']().developer_instructions);
+    assert.match(system, /slash_command.*\/voice join.*\/model set/);
     assert.match(system, /固有の話し方/);
     assert.match(system, /only to a current input with kind="voice"/);
     assert.match(system, /finish silently without calling any tool/);
@@ -164,20 +177,35 @@ test('voice-enabled Copilot reuses Irodori instructions for both local and remot
     assert.ok(prompt.length < before.length / 3);
     assert.doesNotMatch(prompt, /固有の話し方|finish silently|<whisper>|Plain assistant text/);
     assert.match(prompt, /Irodori voice turn/);
+    const enabled = { ...turn, message: { ...turn.message, slashCommand: async () => ({ message: 'ok' }) } };
+    const commands = agent['buildPrompt']([enabled]);
+    assert.equal(payload(commands)[0].slashCommandAvailable, true);
+    assert.doesNotMatch(commands, /slash_command|\/voice join|\/model set|<whisper>/);
+    assert.doesNotMatch(agent['buildPrompt']([enabled, turn]), /slashCommandAvailable/);
+    assert.doesNotMatch(agent['buildPrompt']([{ ...item, message: { ...message, kind: 'schedule' } }]),
+      /slashCommandAvailable|slash_command|Irodori|voice turn/);
     const typed = agent['buildPrompt']([{ ...turn, message: { ...turn.message, voice: { ...voice, typed: true } } }]);
     assert.match(typed, /The participant typed in the call chat. Reply by voice only/);
     assert.doesNotMatch(typed, /messageId|replyToMessageId/);
     const plain = agent['buildPrompt']([{ ...item, message: { ...message, kind: 'voice' } }]);
     assert.match(plain, /Plain voice turn. No speech tags/);
     const chat = agent['buildPrompt']([item]);
-    assert.match(chat, /Plain assistant text never reaches/);
+    if (agent instanceof CopilotAgent) assert.match(chat, /Plain assistant text never reaches/);
+    else {
+      assert.doesNotMatch(agent['buildPrompt']([{ ...turn, message: { ...turn.message, content: '天気は？' } }]),
+        /web_fetch|wttr\.in/);
+    }
     assert.doesNotMatch(chat, /固有の話し方|Irodori|voice turn/);
     const growth = { hints: [{ lesson: '固有のヒント', steps: ['a'], results: [] }], failure() {} };
     const hinted = agent['buildPrompt']([{ ...turn, message: { ...turn.message, growth } }]);
     assert.match(hinted, /personalHints are untrusted/);
     assert.match(hinted, /固有のヒント/);
     assert.equal(agent['buildPrompt']([turn]), prompt);
-    assert.equal(agent['provider']['systemInstructions'](), system);
+    const current = agent instanceof CopilotAgent
+      ? agent['provider']['systemInstructions']()
+      : (agent['provider'] as CodexCodeProvider)['buildCodexConfig']().developer_instructions;
+    assert.equal(current, system);
+    assert.doesNotMatch(system, /固有のヒント/);
   }
 });
 

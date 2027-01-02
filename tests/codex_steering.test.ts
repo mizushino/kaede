@@ -18,7 +18,8 @@ for (const mode of ['text', 'voice', 'multiple', 'late', 'conflict', 'nonSteerab
     const fixture = fs.readFileSync(new URL('./fixtures/codex-steer.mjs', import.meta.url), 'utf8');
     fs.writeFileSync(cli, '#!' + process.execPath + '\n' + fixture, { mode: 0o700 });
     const previous = process.env;
-    process.env = { CODEX_PATH: cli, CONFIG_DIR: root, TEMPORARY_DIR: path.join(root, 'state'), FIXTURE_STEER: mode };
+    process.env = { CODEX_PATH: cli, CONFIG_DIR: root, TEMPORARY_DIR: path.join(root, 'state'),
+      VOICE_ENABLED: '1', FIXTURE_STEER: mode };
     const counter = new RequestCounter(root);
     const errors: string[] = [];
     const messenger = {
@@ -41,6 +42,7 @@ for (const mode of ['text', 'voice', 'multiple', 'late', 'conflict', 'nonSteerab
     const failed: string[] = [];
     function input(id: string, content: string): IncomingMessage {
       return { channelId: 'channel', requesterId: 'alice', author: 'Alice', id, content,
+        ...(id === '1' && { slashCommand: async () => ({ message: 'ok' }) }),
         ...(voice && { kind: 'voice', voice: { signal, speak() {}, silent: () => silent.push(id), failed: () => failed.push(id) } }) };
     }
     const first = agent.processMessage(input('1', '明日の天気は？'), []);
@@ -50,6 +52,14 @@ for (const mode of ['text', 'voice', 'multiple', 'late', 'conflict', 'nonSteerab
     await Promise.all([first, second, third]);
     const calls = fs.readFileSync(path.join(root, 'calls'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
     const sent = calls.filter(c => c.content);
+    const system = calls.find(c => c.method === 'thread/start').instructions;
+    assert.match(system, /slash_command.*\/voice join/);
+    assert.match(system, /Irodori-TTS v5/);
+    assert.doesNotMatch(system, /Alice|明日の天気|やっぱり今日/);
+    for (const c of sent) {
+      assert.doesNotMatch(c.prompt, /slash_command|Irodori-TTS v5|Reply only via send_message|web_fetch/);
+      assert.equal(c.prompt.includes('slashCommandAvailable'), c === sent[0]);
+    }
     assert.equal(prepare.mock.callCount(), 1);
     assert.deepEqual(sent.slice(0, 2).map(c => [c.method, c.content]), [
       ['turn/start', ['明日の天気は？']], ['turn/steer', ['やっぱり今日']],

@@ -535,6 +535,41 @@ test('Codex retries unreadable state, preserves malformed data, and reports fail
   await assert.rejects(reopened.deleteSession());
 });
 
+test('Codex exec keeps the voice and slash rules in config and editable preferences off argv', async t => {
+  const context = setup(t);
+  context.messenger = { clearStatus() {}, stopTyping() {} } as Messenger;
+  fs.mkdirSync(context.workspaceDir);
+  const preference = path.join(context.workspaceDir, 'personality.md');
+  fs.writeFileSync(preference, 'ワークスペースの口調');
+  process.env.VOICE_ENABLED = '1';
+  process.env.CODEX_BASE_URL = 'https://custom.invalid/v1';
+  const file = sessionFile('codex-threads', context.sessionKey);
+  await writeSessionFile(file, { threadId: 'legacy' });
+  const provider = new CodexCodeProvider(context);
+  t.after(() => provider.dispose());
+  const instructions = provider['buildCodexConfig'](false).developer_instructions;
+  assert.match(instructions, /slash_command/);
+  assert.match(instructions, /Irodori-TTS v5/);
+  assert.doesNotMatch(instructions, /ワークスペースの口調/);
+  const turns: string[] = [];
+  provider['getCodex'] = () => ({
+    resumeThread(id: string) {
+      assert.equal(id, 'legacy');
+      return { async runStreamed(input: string) {
+        turns.push(input);
+        return { events: [{ type: 'thread.started', thread_id: id }] };
+      } };
+    },
+  }) as unknown as ReturnType<CodexCodeProvider['getCodex']>;
+  await provider.sendPrompt('first');
+  fs.writeFileSync(preference, '新しい口調');
+  await provider.sendPrompt('second');
+  assert.match(turns[0], /ワークスペースの口調/);
+  assert.match(turns[0], /slash_command/);
+  assert.match(turns[1], /新しい口調/);
+  assert.doesNotMatch(turns[1], /slash_command|Irodori-TTS v5|ワークスペースの口調/);
+});
+
 test('Codex replaces only a missing saved thread before any events arrive', async t => {
   const context = setup(t);
   context.messenger = { clearStatus() {}, stopTyping() {} } as Messenger;
@@ -650,6 +685,7 @@ createInterface({input:process.stdin}).on('line', line => {
   const reply = result => send({id, result});
   if (method === 'initialize') reply({});
   if (method === 'account/read') reply({account:{type:fs.readFileSync('account','utf8')}});
+  if (method === 'thread/inject_items') reply({});
   if (method === 'thread/resume' && fs.existsSync('block-once')) {
     fs.unlinkSync('block-once');
     return;
@@ -792,9 +828,50 @@ test('Codex voice warmup resumes a saved thread without sending a turn or rewrit
   await provider.sendPrompt('first speech', options);
   const all = records();
   assert.equal(new Set(all.map(r => r.pid)).size, 1);
-  assert.deepEqual(all.slice(warm.length).map(r => r.method), ['account/read', 'turn/start']);
+  assert.deepEqual(all.slice(warm.length).map(r => r.method), ['account/read', 'thread/inject_items', 'turn/start']);
+  const update = all.at(-2).params;
+  assert.equal(update.threadId, 'saved');
+  assert.equal(update.items[0].role, 'developer');
+  assert.equal(update.items[0].content[0].text, resume.config.developer_instructions);
+  assert.match(update.items[0].content[0].text, /slash_command/);
+  assert.doesNotMatch(update.items[0].content[0].text, /first speech/);
   assert.equal(all.at(-1).params.threadId, 'saved');
   assert.equal(all.at(-1).params.input[0].text, 'first speech');
+});
+
+test('Codex refreshes only changed developer instructions on the same thread and remembers the update', async t => {
+  const { context, provider, options, file, records } = codexAppServer(t);
+  process.env.VOICE_ENABLED = '1';
+  process.env.CODEX_CONFIG_JSON = JSON.stringify({ developer_instructions: 'Keep the operator instructions.' });
+  const write = (name: string, text: string) => fs.writeFileSync(path.join(context.workspaceDir, name), text);
+  write('personality.md', '元の口調');
+  write('AGENTS.md', '## 会話の方針\n好み\n## 運用\n業務');
+  await provider.sendPrompt('first input', options);
+  write('AGENTS.md', '## 会話の方針\n好み\n## 運用\n別の業務');
+  await provider.sendPrompt('second input', options);
+  const opened = records().find(r => r.method === 'thread/start').params.config;
+  assert.match(opened.developer_instructions, /Keep the operator instructions\./);
+  assert.match(opened.developer_instructions, /元の口調/);
+  assert.match(opened.developer_instructions, /Irodori-TTS v5/);
+  assert.doesNotMatch(opened.developer_instructions, /first input|業務/);
+  assert.equal(records().filter(r => r.method === 'thread/inject_items').length, 0);
+  write('personality.md', '現在の口調');
+  await provider.sendPrompt('third input', options);
+  await provider.sendPrompt('fourth input', options);
+  provider.dispose();
+  const next = new CodexCodeProvider(context);
+  t.after(() => next.dispose());
+  await next.sendPrompt('resumed input', options);
+  const injections = records().filter(r => r.method === 'thread/inject_items');
+  assert.equal(injections.length, 1);
+  assert.equal(injections[0].params.threadId, 'saved');
+  const text = injections[0].params.items[0].content[0].text;
+  assert.match(text, /現在の口調/);
+  assert.doesNotMatch(text, /元の口調|third input/);
+  assert.equal(records().filter(r => r.method === 'thread/start').length, 1);
+  assert.deepEqual(records().filter(r => r.method === 'turn/start').map(r => r.params.input[0].text),
+    ['first input', 'second input', 'third input', 'fourth input', 'resumed input']);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /口調|好み|input|slash_command/);
 });
 
 test('Discord voice joins warm the configured Codex conversation once and release it on leave', async t => {
