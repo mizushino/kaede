@@ -5,6 +5,7 @@
   "description": "kaede - Discord Bot with GitHub Copilot SDK integration",
   "main": "src/index.ts",
   "scripts": {
+    "web": "node --import tsx src/web/index.ts",
     "start": "node --import tsx src/index.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "voice:setup": "bash voice/setup.sh",
@@ -22,8 +23,10 @@
     "@discordjs/voice": "^0.19.2",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "discord.js": "^14.29.0",
+    "esbuild": "0.28.0",
     "node-cron": "^4.7.0",
     "opusscript": "^0.1.1",
+    "three": "0.180.0",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {

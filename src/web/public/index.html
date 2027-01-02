@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#204e3b">
+  <title>わかばの森</title>
+  <link rel="icon" href="/leaf.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="symbols">
+    <symbol id="key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m12 11 9-9m-5 5 3 3m0-6 3 3"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3"/></symbol>
+    <symbol id="speaker" viewBox="0 0 24 24"><path d="M3 15V9h4l5-4v14l-5-4ZM16 8q4 4 0 8m3-11q7 7 0 14"/></symbol>
+    <symbol id="mute" viewBox="0 0 24 24"><path d="M3 15V9h4l5-4v14l-5-4Zm13-6 6 6m0-6-6 6"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="more" viewBox="0 0 24 24"><path stroke-width="4" d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 1 5M4 5v6h6"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M12 4H4v16h8m-2-8h11m-5-5 5 5-5 5"/></symbol>
+    <symbol id="star" viewBox="0 0 24 24"><path d="M10 3Q9 11 2 12q7 1 8 9 1-8 8-9-7-1-8-9Zm9-2v6m-3-3h6"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12 12 27 2 12"/><circle cx="12" cy="12" r="3"/></symbol>
+  </svg>
+  <div class="lights" aria-hidden="true"></div>
+  <main id="gate" class="gate">
+    <section class="invite">
+      <div class="crest"><img src="/leaf.svg" width="67" height="67" alt=""></div>
+      <h1>わかばの森</h1>
+      <div class="ornament" aria-hidden="true">✦</div>
+      <p>招待コードを入力して、<br>わかばとおしゃべりしよう。</p>
+      <form id="join">
+        <label for="code">招待コード</label>
+        <div class="codebox">
+          <svg><use href="#key"/></svg>
+          <input id="code" type="password" placeholder="コードを入力" maxlength="64" required autocomplete="off" spellcheck="false" autocapitalize="none">
+          <button type="button" id="reveal" aria-label="コードを表示" aria-pressed="false"><svg><use href="#eye"/></svg></button>
+        </div>
+        <button class="primary" id="enter">森に入る<svg><use href="#arrow"/></svg></button>
+        <span class="error" role="alert" id="gateError"></span>
+      </form>
+    </section>
+  </main>
+  <main id="room" hidden>
+    <section id="garden" aria-label="わかばの3Dモデル">
+      <div class="brand"><img src="/leaf.svg" width="36" height="36" alt="">わかばの森</div>
+      <div id="stage"></div>
+      <div id="loading" role="status">わかばを呼んでいます…</div>
+    </section>
+    <section id="chat" aria-label="わかばと会話">
+      <header>
+        <div class="badge"><img src="/leaf.svg" width="34" height="34" alt=""></div>
+        <div class="title"><h2>わかば</h2><span>森の記録係・見習い案内人</span></div>
+        <button id="read" title="テキストの返事を自動で読み上げる" aria-pressed="false" aria-label="テキストの返事を自動で読み上げる"><svg><use href="#mute"/></svg></button>
+        <button id="moreBtn" aria-expanded="false" aria-controls="menu" aria-label="メニュー"><svg><use href="#more"/></svg></button>
+        <div id="menu" hidden>
+          <button id="clear"><svg><use href="#reset"/></svg>会話を消去</button>
+          <button id="logout"><svg><use href="#exit"/></svg>退室する</button>
+        </div>
+      </header>
+      <div id="scroll">
+        <div class="day" id="date"></div>
+        <div class="bubble greeting">ようこそ、わかばの森へ！<br>わたしはわかば。森の記録係だよ。</div>
+        <div id="suggestions">
+          <button>自己紹介して</button><button>森の話を聞かせて</button><button>ちょっと相談したい</button>
+        </div>
+        <div id="messages" role="log" aria-live="polite"></div>
+        <div id="progress" hidden role="status"></div>
+      </div>
+      <div id="bottom">
+        <div id="error" role="alert"></div>
+        <div id="voicePanel" hidden>
+          <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <strong id="voiceState" role="status"></strong>
+          <button id="skip" hidden>次を話す</button>
+          <button id="hangup">終了</button>
+        </div>
+        <form id="compose">
+          <textarea aria-label="メッセージ" id="question" maxlength="1500" rows="1" placeholder="わかばに話しかける…"></textarea>
+          <button type="button" id="voice" aria-label="音声で会話する" title="音声で会話する"><svg><use href="#mic"/></svg></button>
+          <button class="primary" id="submit" aria-label="送信" disabled><svg><use href="#send"/></svg></button>
+        </form>
+        <p class="hint" id="hint">マイクを押すと音声で話せます</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
