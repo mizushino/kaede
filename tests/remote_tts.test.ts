@@ -341,6 +341,9 @@ test('CPU retries split at sentence breaks and carry the delivery tag of each se
     ['[calm] 晴れです。寒いです。', '[calm] 晴れです。', '[calm] 寒いです。'],
     ['[calm] <soft>はい｡</soft>\n[pause] どうぞ。', '[calm] <soft>はい｡</soft>', '[pause] どうぞ。'],
     ['[calm] <slow>はい\nどうぞ。</slow>', '[calm] <slow>はい</slow>', '[calm] <slow>どうぞ。</slow>'],
+    ['<slow>はい。どうぞ。</slow>', '<slow>はい。</slow>', '<slow>どうぞ。</slow>'],
+    ['今日は<soft>晴れ。寒いです。</soft>', '今日は<soft>晴れ。</soft>', '<soft>寒いです。</soft>'],
+    ['はい。[shy] どうぞ。', 'はい。', '[shy] どうぞ。'],
     ['はい！ 次の方？', 'はい！', '次の方？'],
   ]) {
     const inputs: string[] = [];
@@ -357,7 +360,7 @@ test('a CPU server requiring single sentences gets the complete longer sentence 
   const first = 'はい。';
   const second = 'まずは、上のメニューから、設定画面を開いて、表示を選択し、一覧から日本語を選択してください。';
   const chunks = irodoriChunks(first + second);
-  assert.deepEqual(chunks, ['[calm] ' + first + second]);
+  assert.deepEqual(chunks, [first + second]);
   const inputs: string[] = [];
   const remote = new RemoteTTS(base, undefined, custom, async (_, options) => {
     const { input } = JSON.parse(options!.body as string);
@@ -365,7 +368,7 @@ test('a CPU server requiring single sentences gets the complete longer sentence 
     return /。.+/u.test(input) ? rejectVoice() : pcm([inputs.length, 0]);
   });
   const audio = await remote.synthesize(chunks[0], signal);
-  assert.deepEqual(inputs, [chunks[0], '[calm] ' + first, '[calm] ' + second]);
+  assert.deepEqual(inputs, [chunks[0], first, second]);
   assert.deepEqual([audio.readInt16LE(0), audio.readInt16LE(4)], [2, 3]);
 });
 

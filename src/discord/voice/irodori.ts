@@ -31,7 +31,6 @@ export function irodoriTranscript(raw: string) {
   return parseLine(raw).text;
 }
 
-const defaultTag = '[calm] ';
 const SHORT_SENTENCE = 5;
 
 // Work on the untagged code points. Keep repeated punctuation and closing
@@ -74,7 +73,7 @@ function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }
   let stop = offsets.indexOf(cut?.offset ?? skip);
   let boundary: ReturnType<typeof phraseBoundary> | undefined;
   let open: string[] = [];
-  let initial = defaultTag;
+  let initial = '';
   let next = 0;
   let start = 0;
 
@@ -138,7 +137,7 @@ function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }
     }
     // If the annotations alone exhaust the budget, keep the words audible.
     const plain = limit === start;
-    if (plain) limit = Math.min(start + MAX_INPUT - defaultTag.length, stop);
+    if (plain) limit = Math.min(start + MAX_INPUT, stop);
     if (limit < stop) {
       boundary ??= phraseBoundary(text, chars);
       limit = boundary(start, limit);
@@ -146,7 +145,7 @@ function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }
     const part = format(limit);
     const phrase = text.slice(offsets[start], offsets[limit]);
     if (!start && part.lead) initial = part.lead;
-    if (offsets[start] >= skip && /[\p{L}\p{N}]/u.test(phrase)) chunks.push(plain ? defaultTag + phrase : part.input);
+    if (offsets[start] >= skip && /[\p{L}\p{N}]/u.test(phrase)) chunks.push(plain ? phrase : part.input);
     open = part.scopes;
     next = part.index;
     start = limit;
@@ -160,13 +159,13 @@ function render({ text, marks }: ReturnType<typeof parseLine>, { cut, skip = 0 }
   return chunks;
 }
 
-// Plain diagnostic requests stay plain and tagged requests reopen scopes on both sides.
+// Scopes can start anywhere, including in speech without a leading delivery tag.
 export function bisectSpeech(input: string, mode: SpeechSplit = 'length') {
-  const line = input.startsWith('[') ? parseLine(input) : undefined;
-  const text = line?.text ?? input;
+  const line = parseLine(input);
+  const text = line.marks.length ? line.text : input;
   const offset = mode === 'sentences' ? sentenceMidpoint(text) : speechMidpoint(text);
   if (!offset) return;
-  return line ? render(line, { cut: { offset, mode } }) : [text.slice(0, offset).trim(), text.slice(offset).trim()];
+  return line.marks.length ? render(line, { cut: { offset, mode } }) : [text.slice(0, offset).trim(), text.slice(offset).trim()];
 }
 
 function synthesisLine(raw: string) {

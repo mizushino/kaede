@@ -859,7 +859,7 @@ test('local Irodori sends tagged speech without remote notices or changes to sto
   assert.equal(f.conversation.mock.calls[0].arguments[0].voice.irodori, true);
   f.talk('次');
   await setImmediate();
-  assert.deepEqual(synthesis.mock.calls.map(call => call.arguments[0]), [line, '[calm] 返事次。']);
+  assert.deepEqual(synthesis.mock.calls.map(call => call.arguments[0]), [line, '返事次。']);
   assert.deepEqual(f.played, ['おかえり。', '返事次。']);
 });
 
@@ -1101,7 +1101,7 @@ test('Irodori sends each tagged sentence separately and plays the whole reply on
   await setImmediate();
   assert.equal(f.conversation.mock.calls[0].arguments[0].voice.irodori, true);
   assert.deepEqual(bodies.map(({ voice, input }) => [voice, input]), [
-    ['voice3', first], ['voice3', second], ['voice2', '[calm] 次の返事。'],
+    ['voice3', first], ['voice3', second], ['voice2', '次の返事。'],
   ]);
   assert.equal(f.played.length, 3);
   assert.equal(f.transport.play.mock.callCount(), 2);
@@ -1113,7 +1113,7 @@ test('Irodori synthesizes a short opening and the next sentence in one request',
   await f.command('join');
   f.talk('はい。いますよ。');
   await setImmediate();
-  assert.deepEqual(bodies.map(body => body.input), ['[calm] はい。いますよ。']);
+  assert.deepEqual(bodies.map(body => body.input), ['はい。いますよ。']);
   assert.equal(f.played.length, 1);
 });
 
@@ -1187,8 +1187,8 @@ test('voice changes apply to the next reply, with one preset for all tagged chun
     await setImmediate();
   }
   assert.deepEqual(bodies.map(({ voice, input }) => [voice, input]), [
-    ['voice1', '[cheerful] ' + first], ['voice1', '[cheerful] 聞こえる？'], ['none', '[calm] 次です。'],
-    ['voice2', '[calm] こんにちは！聞こえる？'], ['voice3', '[calm] こんにちは！聞こえる？'],
+    ['voice1', '[cheerful] ' + first], ['voice1', '[cheerful] 聞こえる？'], ['none', '次です。'],
+    ['voice2', 'こんにちは！聞こえる？'], ['voice3', 'こんにちは！聞こえる？'],
   ]);
   assert.equal(bodies[2].voice_caption, fs.readFileSync('voice/description.txt', 'utf8').trim());
   assert.equal(f.connect.mock.callCount(), 1);
@@ -1240,7 +1240,7 @@ test('voice3 uses the same Irodori preset for the greeting and later replies on 
     await setImmediate();
     f.talk('今日は何をする？');
     await setImmediate();
-    assert.deepEqual(bodies.splice(0), [expected('[calm] こんにちは！ふふ、聞こえてるよ。'), expected('[calm] 今日は何をする？')]);
+    assert.deepEqual(bodies.splice(0), [expected('こんにちは！ふふ、聞こえてるよ。'), expected('今日は何をする？')]);
     assert.equal(f.played.length, (i + 1) * 2);
     await f.command('leave', '3');
   }
