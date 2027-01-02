@@ -16,6 +16,11 @@ interface Inference {
 // workspace, conversation history, Discord tools or permission prompts.
 export async function inferText(env: NodeJS.ProcessEnv, options: Inference) {
   options.signal.throwIfAborted();
+  return withInferenceWorkspace(env, (cliEnv, cwd) => requestProvider(cliEnv, cwd, options));
+}
+
+export async function withInferenceWorkspace<T>(env: NodeJS.ProcessEnv,
+  run: (cliEnv: Record<string, string>, cwd: string) => Promise<T>) {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'kaede-inference-'));
   try {
     const cliEnv: Record<string, string> = {};
@@ -23,7 +28,7 @@ export async function inferText(env: NodeJS.ProcessEnv, options: Inference) {
       if (value !== undefined && key !== 'DISCORD_BOT_TOKEN' && key !== 'GH_TOKEN' &&
           !key.startsWith('GROWTH_') && !key.startsWith('VOICE_')) cliEnv[key] = value;
     }
-    return await requestProvider(cliEnv, cwd, options);
+    return await run(cliEnv, cwd);
   } finally {
     await fs.rm(cwd, { recursive: true, force: true });
   }

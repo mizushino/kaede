@@ -212,7 +212,10 @@ export class DiscordBot extends Bot {
             if (this.providerType !== 'codex' && !prefillCopilot) return;
             const agent = await this.getOrCreateAgent(channel, guild);
             if (!signal.aborted) await agent.warmVoice?.(signal);
-          });
+          }, this.providerType === 'codex' ? (channel, guild, signal) => {
+            const session = this.resolveSessionKey(channel, guild);
+            return this.sessions.get(session)?.voiceDraft?.(signal);
+          } : undefined);
       }
       // Only the voice client needs this credential. Do not inherit it into provider tools.
       delete process.env.VOICE_API_KEY;

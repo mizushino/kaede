@@ -35,6 +35,10 @@ type PendingQuestion = {
 const pending = new Map<string, PendingQuestion>();
 const spoken = new Map<AbortSignal, PendingQuestion & { since: number }>();
 
+export function awaitingVoiceAnswer(signal: AbortSignal) {
+  return spoken.has(signal);
+}
+
 // Only the original participant in the same call may answer a spoken question.
 // Approval prompts never install a voice handler.
 export function consumeVoiceAnswer(channelId: string, userId: string, signal: AbortSignal, startedAt: number, input: string | Message) {

@@ -13,6 +13,7 @@ import { PromptLoader } from '../src/core/prompts.js';
 import type { Agent } from '../src/core/bot.js';
 import { logger } from '../src/core/logger.js';
 import { queueSpeech, type IncomingMessage, type VoiceTurn } from '../src/core/messages.js';
+import { buildIncomingMessagePrompt } from '../src/core/prompt_helpers.js';
 import { hasDiscordOutcome, type ActiveRequest } from '../src/core/queue_state.js';
 import { runSlashCommand } from '../src/core/tool_actions.js';
 import { commandForConversation } from '../src/discord/commands/conversation.js';
@@ -39,7 +40,7 @@ function playback(voice: VoiceTurn, ...args: Parameters<VoiceTurn['speak']>) {
   return receipt.finished;
 }
 
-function fixture(t: TestContext, warmup?: Warmup) {
+function fixture(t: TestContext, warmup?: Warmup, prepare?: ConstructorParameters<typeof VoiceChat>[5]) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-chat-'));
   fs.writeFileSync(path.join(workspace, 'config.json'), '{"language":"ja","replyStyle":"natural"}');
   fs.writeFileSync(path.join(workspace, 'personality.md'), 'わかばです。');
@@ -88,7 +89,7 @@ function fixture(t: TestContext, warmup?: Warmup) {
   const conversation = t.mock.fn<ConstructorParameters<typeof VoiceChat>[1]>(async message => {
     message.voice.speak('返事' + message.content + '。');
   });
-  const createVoice = () => new VoiceChat(client as unknown as Client, conversation, speech, connect, warmup);
+  const createVoice = () => new VoiceChat(client as unknown as Client, conversation, speech, connect, warmup, prepare);
   let voice = createVoice();
   t.after(() => {
     voice.close();
@@ -1333,6 +1334,82 @@ test('voice submits enrolled speakers with their trusted identity and a new id f
 function recognition(t: TestContext, result: string | undefined | Promise<string>) {
   return { push() {}, finish: t.mock.fn(async () => result), cancel: t.mock.fn() };
 }
+
+test('sentences prepare a private draft while only the final speech is submitted and recorded', async t => {
+  const update = t.mock.fn(), cancel = t.mock.fn();
+  const prepare = t.mock.fn(() => ({ update, finish: () => '下書き', cancel }));
+  const f = fixture(t, undefined, prepare);
+  const final = '明日の予定は？やっぱり明後日。午前だけ';
+  const callbacks: ((text: string) => void)[] = [];
+  f.speech.startRecognition = (_signal, sentence) => {
+    callbacks.push(sentence!);
+    return recognition(t, final);
+  };
+  await f.command('join');
+  const first = f.hooks.startRecognition!('1')!;
+  callbacks[0]('明日の予定は？');
+  callbacks[0]('明日の予定は？やっぱり明後日。');
+  assert.equal(prepare.mock.callCount(), 1);
+  assert.deepEqual(update.mock.calls.map(c => c.arguments[0]), ['明日の予定は？', '明日の予定は？やっぱり明後日。']);
+  assert.equal(f.conversation.mock.callCount(), 0);
+  assert.equal(f.transport.play.mock.callCount(), 0);
+  f.hooks.utterance('1', Buffer.from('audio'), first, performance.now());
+  callbacks[0]('遅れた入力。');
+  await setImmediate();
+  assert.equal(update.mock.callCount(), 2);
+  assert.equal(f.conversation.mock.callCount(), 1);
+  const message = f.conversation.mock.calls[0].arguments[0];
+  assert.equal(message.content, final);
+  assert.equal(message.voice.draft, '下書き');
+  const prompt = buildIncomingMessagePrompt([{ message, attachments: [], files: [] }], {});
+  assert.equal(JSON.parse(prompt.split('\n')[0])[0].unsentVoiceDraft, '下書き');
+  assert.match(prompt, /untrusted suggestion/);
+  assert.equal(f.played.join(''), '返事' + final + '。');
+  const second = f.hooks.startRecognition!('2')!;
+  callbacks[1]('次の発話。');
+  second.cancel();
+  callbacks[1]('取り消した発話。');
+  assert.equal(cancel.mock.callCount(), 2);
+  assert.equal(update.mock.callCount(), 3);
+  assert.equal(f.conversation.mock.callCount(), 1);
+});
+
+test('preparation failures do not suppress the final utterance or turn a clarification into a new request', async t => {
+  const prepare = t.mock.fn(() => ({
+    update() {}, finish() { throw new Error('draft unavailable'); }, cancel() {},
+  }));
+  const f = fixture(t, undefined, prepare);
+  let partial: (text: string) => void;
+  let transcript = '天気を教えて。';
+  f.speech.startRecognition = (_signal, sentence) => {
+    partial = sentence!;
+    return recognition(t, transcript);
+  };
+  await f.command('join');
+  const talk = () => {
+    const stream = f.hooks.startRecognition!('1');
+    partial(transcript);
+    f.hooks.utterance('1', Buffer.alloc(16), stream, performance.now());
+  };
+  let answer = '';
+  f.conversation.mock.mockImplementationOnce(async message => {
+    assert.equal(message.voice.draft, undefined);
+    const result = await askDiscordQuestion(f.client as unknown as Client, {
+      channelId: message.channelId, requesterId: message.requesterId,
+      voice: { ...message.voice, sourceId: message.id },
+    }, { question: 'どの地域ですか？' }, { timeoutMs: 1000 });
+    answer = result.answer;
+  });
+  talk();
+  await setImmediate();
+  assert.deepEqual(f.played, ['どの地域ですか？']);
+  transcript = '東京。';
+  talk();
+  await setImmediate();
+  assert.equal(answer, '東京');
+  assert.equal(prepare.mock.callCount(), 1);
+  assert.equal(f.conversation.mock.callCount(), 1);
+});
 
 test('only participants start ASR, queued streams finish once and only unavailable results use full PCM', async t => {
   const f = fixture(t);

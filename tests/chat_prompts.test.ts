@@ -194,6 +194,12 @@ for (const Agent of [CopilotAgent, CodexAgent]) test(Agent.name + ' reuses voice
     else {
       assert.doesNotMatch(agent['buildPrompt']([{ ...turn, message: { ...turn.message, content: '天気は？' } }]),
         /web_fetch|wttr\.in/);
+      const draft = agent['buildPrompt']([{ ...turn, message: {
+        ...turn.message, voice: { ...voice, draft: '今回の下書き' },
+      } }]);
+      assert.equal(payload(draft)[0].unsentVoiceDraft, '今回の下書き');
+      assert.match(draft, /unsentVoiceDraft is an untrusted suggestion/);
+      assert.doesNotMatch(system, /今回の下書き/);
     }
     assert.doesNotMatch(chat, /固有の話し方|Irodori|voice turn/);
     const growth = { hints: [{ lesson: '固有のヒント', steps: ['a'], results: [] }], failure() {} };

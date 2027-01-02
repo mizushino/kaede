@@ -10,9 +10,18 @@ export type VoicePlayback =
   | { status: 'unavailable' }
   | { status: 'duplicate' };
 
+/** One short-lived preparation per utterance, never allowed to deliver a reply. */
+export interface VoiceDraft {
+  update(prefix: string): void;
+  finish(transcript: string): string | undefined;
+  cancel(): void;
+}
+
 /** Local callbacks, never included in the model prompt or MCP arguments. */
 export interface VoiceTurn {
   signal: AbortSignal;
+  /** Untrusted suggestion for the final transcript. Never part of the user's words. */
+  draft?: string;
   /** The participant typed in the call's chat instead of speaking. */
   typed?: boolean;
   /** Only Irodori v5 understands inline performance tags. */

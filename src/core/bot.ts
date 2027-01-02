@@ -4,7 +4,7 @@ import type { ModelListing } from '../providers/base_agent.js';
 import type { ContextUsageInfo, ReasoningEffort } from '../providers/provider.js';
 import { RequestCounter } from './counter.js';
 import type { Scheduler } from './scheduler.js';
-import type { IncomingMessage, PrepareMessage } from './messages.js';
+import type { IncomingMessage, PrepareMessage, VoiceDraft } from './messages.js';
 import type { Messenger } from './messenger.js';
 import fs from 'fs';
 import path from 'path';
@@ -29,6 +29,7 @@ export interface Agent {
   reasoningEffort?: ReasoningEffort | '';
   messenger: Messenger;
   warmVoice?(signal: AbortSignal): Promise<void>;
+  voiceDraft?(signal: AbortSignal): VoiceDraft | undefined;
   setModel(model: string, reasoningEffort?: ReasoningEffort | ''): Promise<void>;
   processMessage(message: IncomingMessage, attachments: string[], files?: string[], prepare?: PrepareMessage): Promise<void>;
   getContextUsage(): Promise<ContextUsageInfo | null>;

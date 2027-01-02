@@ -3,7 +3,9 @@ import type { RequestCounter } from '../core/counter.js';
 import type { QueuedMessage } from '../core/messages.js';
 import { codexPrompt } from '../core/prompt_helpers.js';
 import type { Scheduler } from '../core/scheduler.js';
-import { CodexCodeProvider } from './codex.js';
+import { CodexCodeProvider, codexExtraConfig } from './codex.js';
+import { usesCustomCodexEndpoint } from './codex_app_server.js';
+import { CodexVoiceDraft } from './codex_voice_draft.js';
 import type { ModelListing } from './base_agent.js';
 import { McpAgent, type McpAgentConfig } from './mcp_agent.js';
 
@@ -16,6 +18,7 @@ const CODEX_CONFIG: McpAgentConfig = {
 };
 
 export class CodexAgent extends McpAgent {
+  private readonly drafts = new AbortController();
   constructor(
     messenger: Messenger,
     workspaceDir: string,
@@ -36,6 +39,24 @@ export class CodexAgent extends McpAgent {
 
   protected override buildPrompt(items: QueuedMessage[]): string {
     return codexPrompt(items);
+  }
+
+  voiceDraft(signal: AbortSignal) {
+    if (signal.aborted || this.drafts.signal.aborted ||
+        usesCustomCodexEndpoint(process.env, codexExtraConfig(process.env, 'inference'))) return;
+    const model = this.model, effort = this.reasoningEffort;
+    return new CodexVoiceDraft(AbortSignal.any([signal, this.drafts.signal]), model, effort,
+      () => this.model === model && this.reasoningEffort === effort);
+  }
+
+  override async dispose() {
+    this.drafts.abort();
+    await super.dispose();
+  }
+
+  override async deleteSession() {
+    this.drafts.abort();
+    await super.deleteSession();
   }
 
   static async listModels(): Promise<ModelListing> {

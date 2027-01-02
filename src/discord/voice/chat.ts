@@ -2,9 +2,9 @@ import { ChannelType, MessageType, type Client, type Guild, type Message, type V
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { apiVoice, localVoiceName } from '../../core/config.js';
-import type { IncomingMessage, VoiceTurn } from '../../core/messages.js';
+import type { IncomingMessage, VoiceDraft, VoiceTurn } from '../../core/messages.js';
 import { logger } from '../../core/logger.js';
-import { consumeVoiceAnswer } from '../questions.js';
+import { awaitingVoiceAnswer, consumeVoiceAnswer } from '../questions.js';
 import { GuildOverrides } from '../guild_overrides.js';
 import { PlaybackQueue } from './playback_queue.js';
 import { RecognitionQueue } from './recognition_queue.js';
@@ -78,6 +78,7 @@ export class VoiceChat {
     private readonly speech: Speech = createSpeech(),
     private readonly connect = connectVoice,
     private readonly warmup?: (channelId: string, guildId: string, userId: string, signal: AbortSignal) => Promise<void>,
+    private readonly prepareDraft?: (channelId: string, guildId: string, signal: AbortSignal) => VoiceDraft | undefined,
   ) {
     // Identically named local recordings and API presets can be different voices.
     this.voiceFile = speech.remoteVoice ? 'voices.json' : 'local-voices.json';
@@ -276,8 +277,8 @@ export class VoiceChat {
     const room: Room = {
       channel, speakers: new Map([[userId, speaker]]), optedOut: new Set(optedOut), announcing: false,
       connected: false, pending: 0, reported,
-      recognition: new RecognitionQueue(this.speech, (speaker, startedAt, heard) => {
-        if (!this.answer(room, speaker, startedAt, heard)) void this.submit(room, speaker, heard);
+      recognition: new RecognitionQueue(this.speech, (speaker, startedAt, heard, draft) => {
+        if (!this.answer(room, speaker, startedAt, heard)) void this.submit(room, speaker, heard, undefined, draft);
       }),
       playback: new PlaybackQueue({
         synthesis: () => this.speech.forVoice(this.currentVoice(guildId)),
@@ -318,7 +319,13 @@ export class VoiceChat {
         beforePlayback: signal => room.playback.waitForQuiet(signal),
         startRecognition: id => {
           const current = onSpeech(id);
-          if (current) return this.speech.startRecognition?.(current.signal);
+          if (!current) return;
+          const prepare = this.prepareDraft;
+          return room.recognition.start(current, prepare && (() => {
+            if (room.connected && !awaitingVoiceAnswer(current.signal)) {
+              return prepare(channel.id, guildId, current.signal);
+            }
+          }));
         },
         utterance: (id, pcm, recognition, startedAt) => {
           const current = onSpeech(id);
@@ -435,7 +442,7 @@ export class VoiceChat {
     return true;
   }
 
-  private submit(room: Room, speaker: Speaker, content: string, post?: Message) {
+  private submit(room: Room, speaker: Speaker, content: string, post?: Message, draft?: string) {
     const { userId, signal } = speaker;
     const member = room.channel.guild.voiceStates.cache.get(userId)?.member;
     if (signal.aborted || !member || member.user.bot) return;
@@ -451,7 +458,7 @@ export class VoiceChat {
       author: post?.author.username ?? member.user.username, content,
       replyToMessageId: post?.type === MessageType.Reply ? post.reference?.messageId : undefined,
       voice: {
-        irodori: true, typed: !!post,
+        irodori: true, typed: !!post, ...(draft && { draft }),
         signal, speak: room.playback.forTurn(speaker), failed,
         stopSpeaking: () => room.playback.stopSpeaking(speaker),
         silent: () => {
