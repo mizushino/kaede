@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
 import { runtimeConfig } from '../core/config.js';
 import { acquireFileLock } from '../core/file_lock.js';
@@ -9,6 +10,7 @@ import { conversation } from './conversation.js';
 import { webServer } from './server.js';
 
 if (process.env.KAEDE_RESTRICTED !== '1') throw new Error('Use npm run web');
+const preview = process.argv[2] === '--preview';
 const { workspace, config } = runtimeConfig();
 const unlock = acquireFileLock(workspacePath(config, 'server.lock'));
 const assets = new Map();
@@ -38,7 +40,7 @@ if (model.toString('ascii', 0, 4) !== 'glTF' || model.readUInt32LE(8) !== model.
 const origins = new Set<string>();
 const invite = randomBytes(8).toString('hex').toUpperCase();
 const server = webServer({ conversation: conversation(process.env), origins, assets, model, invite });
-server.listen(8787, '127.0.0.1', () => {
+server.listen(preview ? 0 : 8787, '127.0.0.1', () => {
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw new Error('Could not listen');
   const origin = 'http://127.0.0.1:' + addr.port;
@@ -53,3 +55,12 @@ function stop() {
 }
 process.once('SIGTERM', stop);
 process.once('SIGINT', stop);
+if (preview) {
+  const control = createInterface({ input: process.stdin });
+  control.once('line', line => {
+    if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(line)) return stop();
+    origins.add(line);
+    console.log(line);
+  });
+  control.once('close', stop);
+}

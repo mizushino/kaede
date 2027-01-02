@@ -6,6 +6,7 @@
   "main": "src/index.ts",
   "scripts": {
     "web": "node --import tsx src/web/index.ts",
+    "web:preview": "node scripts/web-preview.mjs",
     "start": "node --import tsx src/index.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "voice:setup": "bash voice/setup.sh",
