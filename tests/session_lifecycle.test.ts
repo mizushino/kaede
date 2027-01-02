@@ -681,7 +681,7 @@ createInterface({input:process.stdin}).on('line', line => {
         !process.argv.includes('cli_auth_credentials_store="ephemeral"')) process.exit(3);
     send({id,result:{type:'apiKey'}});
   }
-  fs.appendFileSync('calls', JSON.stringify({ method, pid: process.pid, params: method === 'account/login/start' ? {} : params })+'\\n');
+  fs.appendFileSync('calls', JSON.stringify({ id, method, pid: process.pid, params: method === 'account/login/start' ? {} : params })+'\\n');
   const reply = result => send({id, result});
   if (method === 'initialize') reply({});
   if (method === 'account/read') reply({account:{type:fs.readFileSync('account','utf8')}});
@@ -690,10 +690,23 @@ createInterface({input:process.stdin}).on('line', line => {
     fs.unlinkSync('block-once');
     return;
   }
+  if (method === 'thread/resume' && fs.existsSync('lock-once')) {
+    fs.unlinkSync('lock-once');
+    return send({id,error:{code:-32600,message:'thread ' + params.threadId + ' already has an active writer'}});
+  }
   if (method === 'thread/resume' && params.threadId === 'missing') {
     send({id,error:{code:-32600,message:'no rollout found for thread id missing'}});
   } else if (method === 'thread/start' || method === 'thread/resume') {
-    reply({thread:{id:'saved'}});
+    const data = params.initialTurnsPage && fs.existsSync('latest') ? [JSON.parse(fs.readFileSync('latest','utf8'))] : [];
+    reply({thread:{id:'saved'}, initialTurnsPage:{data}});
+  }
+  if (method === 'thread/sample') {
+    if (fs.existsSync('unsupported')) return send({id,error:{code:-32601,message:'unsupported'}});
+    if (!fs.existsSync('stall')) reply({sourceTurnId:params.expectedTurnId, text:null, inputTokens:100, cachedInputTokens:90, outputTokens:1});
+  }
+  if (method === 'thread/sample/cancel' && fs.existsSync('late')) {
+    send({id:params.requestId,error:{code:-32000,message:'sample cancelled'}});
+    reply({});
   }
   if (method === 'turn/start') {
     const threadId = params.threadId, turnId = 'turn-' + id;
@@ -837,6 +850,122 @@ test('Codex voice warmup resumes a saved thread without sending a turn or rewrit
   assert.doesNotMatch(update.items[0].content[0].text, /first speech/);
   assert.equal(all.at(-1).params.threadId, 'saved');
   assert.equal(all.at(-1).params.input[0].text, 'first speech');
+});
+
+async function voicePrefillFixture(t: TestContext) {
+  const app = codexAppServer(t);
+  Object.assign(process.env, { VOICE_ENABLED: '1', CODEX_VOICE_PREFILL: '1' });
+  await writeSessionFile(app.file, { threadId: 'saved' });
+  const mark = (name: string, value = '') => fs.writeFileSync(path.join(app.context.workspaceDir, name), value);
+  const latest = (status: string, age: number) =>
+    mark('latest', JSON.stringify({ id: 'last-turn', status, completedAt: Math.floor(Date.now() / 1000) - age }));
+  latest('completed', 600);
+  return { ...app, latest, mark };
+}
+
+test('Codex samples only an idle saved conversation and never adds the prefill to history', async t => {
+  const { provider, options, file, records, failures, onTool } = await voicePrefillFixture(t);
+  const original = fs.readFileSync(file);
+  const speaker = new AbortController();
+  await provider.warmVoice(speaker.signal, options);
+  const all = records();
+  assert.deepEqual(all.map(r => r.method), ['initialize', 'initialized', 'account/read', 'thread/resume', 'thread/sample']);
+  assert.equal(all[0].params.capabilities.experimentalApi, true);
+  assert.deepEqual(all[3].params.initialTurnsPage, { limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+  const sample = all[4].params;
+  assert.equal(sample.threadId, 'saved');
+  assert.equal(sample.expectedTurnId, 'last-turn');
+  assert.equal(sample.model, options.model);
+  assert.equal(sample.effort, options.reasoningEffort);
+  assert.equal(sample.interruptOnCancel, true);
+  assert.equal(onTool.mock.callCount(), 0);
+  assert.equal(failures.mock.callCount(), 0);
+  assert.deepEqual(fs.readFileSync(file), original);
+  speaker.abort();
+  await provider.warmVoice(new AbortController().signal, options);
+  assert.equal(records().filter(r => r.method === 'thread/sample').length, 1);
+  await provider.sendPrompt('first voice', options);
+  assert.deepEqual(records().filter(r => r.method === 'turn/start').map(r => r.params.input[0].text), ['first voice']);
+});
+
+test('Codex retries only the locked resume and keeps a freshly configured prefilled server', async t => {
+  const { provider, options, file, mark, records } = await voicePrefillFixture(t);
+  await writeSessionFile(file, { threadId: 'saved', instructionsHash: 'old instructions' });
+  mark('lock-once');
+  await provider.warmVoice(new AbortController().signal, options);
+  await provider.sendPrompt('only once', options);
+  const all = records();
+  assert.equal(new Set(all.map(r => r.pid)).size, 1);
+  assert.deepEqual(all.filter(r => r.method.startsWith('thread/') || r.method.startsWith('turn/')).map(r => r.method),
+    ['thread/resume', 'thread/resume', 'thread/sample', 'thread/inject_items', 'turn/start']);
+  assert.equal(all.at(-1).params.threadId, 'saved');
+});
+
+test('Codex skips recent, unfinished, missing and empty histories, and tolerates unsupported sampling', async t => {
+  const { provider, options, file, records, latest, mark } = await voicePrefillFixture(t);
+  const join = async () => {
+    const speaker = new AbortController();
+    await provider.warmVoice(speaker.signal, options);
+    speaker.abort();
+  };
+  latest('completed', 20);
+  await join();
+  latest('inProgress', 600);
+  await join();
+  await writeSessionFile(file, { threadId: 'missing' });
+  await join();
+  await fs.promises.unlink(file);
+  await join();
+  assert.equal(records().some(r => r.method === 'thread/sample' || r.method === 'thread/start'), false);
+  await writeSessionFile(file, { threadId: 'saved' });
+  latest('completed', 600);
+  mark('unsupported');
+  await provider.warmVoice(new AbortController().signal, options);
+  const sample = records().at(-1);
+  assert.equal(sample.method, 'thread/sample');
+  await provider.sendPrompt('real speech', options);
+  assert.equal(records().at(-1).pid, sample.pid);
+  assert.deepEqual(records().filter(r => r.method === 'turn/start').map(r => r.params.input[0].text), ['real speech']);
+});
+
+for (const late of [false, true]) {
+  test('speech takes over the same Codex connection during prefill, cancel receipt: ' + late, { timeout: 10_000 }, async t => {
+    const { provider, options, calls, records, mark } = await voicePrefillFixture(t);
+    mark('stall');
+    if (late) mark('late');
+    const pending = provider.warmVoice(new AbortController().signal, options);
+    while (!fs.existsSync(calls) || !fs.readFileSync(calls, 'utf8').includes('"thread/sample"')) {
+      await setTimeout(10, undefined, { signal: t.signal });
+    }
+    await provider.sendPrompt('actual speech', options);
+    await pending;
+    await provider.sendPrompt('second', options);
+    const all = records();
+    assert.equal(new Set(all.map(r => r.pid)).size, 1);
+    const sample = all.find(r => r.method === 'thread/sample');
+    assert.deepEqual(all.find(r => r.method === 'thread/sample/cancel').params, { requestId: sample.id });
+    assert.deepEqual(all.filter(r => r.method === 'turn/start').map(r => r.params.input[0].text), ['actual speech', 'second']);
+  });
+}
+
+test('an existing Codex connection skips fresh joins and can prefill again after idle time', async t => {
+  const { provider, options, records, mark } = await voicePrefillFixture(t);
+  await provider.sendPrompt('chat', options);
+  await provider.warmVoice(new AbortController().signal, options);
+  assert.equal(records().some(r => r.method === 'thread/sample'), false);
+  const later = Date.now() + 310_000;
+  t.mock.method(Date, 'now', () => later);
+  mark('stall');
+  const leave = new AbortController();
+  const pending = provider.warmVoice(leave.signal, options);
+  leave.abort();
+  await pending;
+  await provider.sendPrompt('chat after leaving voice', options);
+  const all = records();
+  assert.equal(new Set(all.map(r => r.pid)).size, 1);
+  const first = all.find(r => r.method === 'turn/start');
+  assert.equal(all.find(r => r.method === 'thread/sample').params.expectedTurnId, 'turn-' + first.id);
+  assert.equal(all.filter(r => r.method === 'thread/sample/cancel').length, 1);
 });
 
 test('Codex refreshes only changed developer instructions on the same thread and remembers the update', async t => {

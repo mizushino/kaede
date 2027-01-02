@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { CodexOptions, ThreadEvent, ThreadItem, ThreadOptions, Usage } from '@openai/codex-sdk';
 
 interface RpcMessage {
@@ -11,6 +12,10 @@ interface RpcMessage {
   result?: unknown;
   error?: { code: number; message: string; data?: { codexErrorInfo?: { activeTurnNotSteerable?: unknown } } };
 }
+
+interface TurnHeader { id: string; status: string; completedAt?: number | null }
+interface SampleUsage { inputTokens: number | null; cachedInputTokens: number | null; outputTokens: number | null }
+interface OpenedThread { thread: { id: string }; initialTurnsPage?: { data: TurnHeader[] } }
 
 interface Notice {
   threadId: string;
@@ -89,6 +94,9 @@ export class CodexAppServer {
   private thread?: string;
   private settings?: string;
   private activeTurn?: string;
+  private prefillEnabled = false;
+  private lastTurn?: TurnHeader;
+  private pendingRead?: Promise<RpcMessage>;
   private loadedInstructions?: string;
   private pendingSteer?: {
     id: number;
@@ -198,14 +206,26 @@ export class CodexAppServer {
     }
   }
 
-  private async rpc<T>(method: string, params: object, notices?: RpcMessage[]): Promise<T> {
+  private async rpc<T>(method: string, params: object, notices?: RpcMessage[], sampleSignal?: AbortSignal): Promise<T> {
     const id = ++this.seq;
     if (this.failure) throw this.failure;
+    sampleSignal?.throwIfAborted();
     this.send({ id, method, params });
+    const cancelled = sampleSignal && Promise.withResolvers<never>();
+    const cancel = () => {
+      if (!this.closed) this.send({ id: ++this.seq, method: 'thread/sample/cancel', params: { requestId: id } });
+      cancelled?.reject(sampleSignal?.reason);
+    };
+    sampleSignal?.addEventListener('abort', cancel, { once: true });
     const timeout = setTimeout(() => this.close(new Error('Codex app-server timed out during ' + method)), 60_000);
     try {
       while (true) {
-        const message = await this.read();
+        // Aborting a sample releases the caller immediately. The next RPC
+        // inherits the outstanding read, including any late sample response.
+        const next = this.pendingRead ??= this.read();
+        const message = cancelled ? await Promise.race([next, cancelled.promise]) : await next;
+        sampleSignal?.throwIfAborted();
+        this.pendingRead = undefined;
         if (message.id !== id) {
           if (message.method) notices?.push(message);
           continue;
@@ -214,13 +234,18 @@ export class CodexAppServer {
         return message.result as T;
       }
     } finally {
+      sampleSignal?.removeEventListener('abort', cancel);
       clearTimeout(timeout);
     }
   }
 
-  async supportsActiveAccount() {
+  async supportsActiveAccount(enableVoicePrefill = false) {
     if (!this.initialized) {
-      await this.rpc('initialize', { clientInfo: { name: 'kaede', version: '1.0' } });
+      this.prefillEnabled = enableVoicePrefill;
+      await this.rpc('initialize', {
+        clientInfo: { name: 'kaede', version: '1.0' },
+        ...(enableVoicePrefill && { capabilities: { experimentalApi: true, requestAttestation: false } }),
+      });
       this.send({ method: 'initialized' });
       if (this.apiKey) {
         await this.rpc('account/login/start', { type: 'apiKey', apiKey: this.apiKey });
@@ -238,6 +263,27 @@ export class CodexAppServer {
     return this.loadedInstructions === text;
   }
 
+  private async resumeThread(params: object, threadId: string, warm: boolean) {
+    // A process we just closed may still be releasing its writer lock. Retry
+    // only this exact pre-turn error, never start a replacement conversation.
+    const backoff = [75, 200, 450, 850];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.rpc<OpenedThread>('thread/resume', {
+          ...params, threadId, excludeTurns: true,
+          ...(this.prefillEnabled && warm && {
+            initialTurnsPage: { limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' },
+          }),
+        });
+      } catch (error) {
+        if (!(error instanceof RpcError && error.code === -32600)) throw error;
+        if ([`no rollout found for thread id ${threadId}`, `thread/resume failed: no rollout found for thread id ${threadId}`].includes(error.message)) return;
+        if (this.closed || attempt >= backoff.length || error.message !== `thread ${threadId} already has an active writer`) throw error;
+        await delay(backoff[attempt]);
+      }
+    }
+  }
+
   async prepareThread(saved: string | null, options: ThreadOptions,
     config: CodexOptions['config'], mode: 'resume-only' | 'conversation' | 'ephemeral') {
     const params = {
@@ -249,23 +295,28 @@ export class CodexAppServer {
     };
     const settings = JSON.stringify(params);
     if (!this.thread || saved !== this.thread || settings !== this.settings) {
-      type Opened = { thread: { id: string } };
-      let opened: Opened | undefined;
-      if (saved) {
-        try {
-          opened = await this.rpc<Opened>('thread/resume', { ...params, threadId: saved, excludeTurns: true });
-        } catch (error) {
-          if (!(error instanceof RpcError && error.code === -32600 &&
-            [`no rollout found for thread id ${saved}`, `thread/resume failed: no rollout found for thread id ${saved}`].includes(error.message))) throw error;
-        }
-      }
+      let opened = saved ? await this.resumeThread(params, saved, mode === 'resume-only') : undefined;
       if (!opened && mode === 'resume-only') return;
-      opened ??= await this.rpc<Opened>('thread/start', { ...params, ephemeral: mode === 'ephemeral' });
+      opened ??= await this.rpc<OpenedThread>('thread/start', { ...params, ephemeral: mode === 'ephemeral' });
       this.thread = opened.thread.id;
       this.loadedInstructions = typeof config?.developer_instructions === 'string' ? config.developer_instructions : undefined;
+      this.lastTurn = this.thread === saved ? opened.initialTurnsPage?.data?.[0] : undefined;
       this.settings = settings;
       return this.thread;
     }
+  }
+
+  // thread/sample inherits the loaded prompt and tool schemas. It neither
+  // appends a turn nor executes a predicted tool call. Never fall back to turn/start.
+  prefillVoice(options: ThreadOptions, idleBefore: number, signal: AbortSignal) {
+    const last = this.lastTurn;
+    if (!this.prefillEnabled || !this.thread || this.activeTurn || last?.status !== 'completed' ||
+        !last.id || !last.completedAt || !Number.isFinite(last.completedAt) || last.completedAt * 1000 > idleBefore) return;
+    return this.rpc<SampleUsage>('thread/sample', {
+      threadId: this.thread, expectedTurnId: last.id, model: options.model, effort: options.modelReasoningEffort,
+      prompt: 'Cache warmup only. Do not use tools. Reply with a single period.',
+      interruptOnCancel: true,
+    }, undefined, signal);
   }
 
   async *events(prompt: string, saved: string | null, options: ThreadOptions,
@@ -290,6 +341,7 @@ export class CodexAppServer {
       input: [{ type: 'text', text: prompt, text_elements: [] }],
     }, early);
     this.activeTurn = turn.id;
+    this.lastTurn = undefined;
     yield { type: 'turn.started' };
     let usage: Usage = { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, reasoning_output_tokens: 0 };
     while (true) {
@@ -310,6 +362,7 @@ export class CodexAppServer {
         // before allowing the agent loop to start its next turn.
         while (this.pendingSteer) await this.read();
         if (p.turn.status !== 'completed') throw new Error(p.turn.error?.message ?? 'Codex turn ' + p.turn.status);
+        this.lastTurn = { id: turn.id, status: 'completed', completedAt: Date.now() / 1000 };
         yield { type: 'turn.completed', usage };
         return;
       }

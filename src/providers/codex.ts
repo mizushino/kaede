@@ -26,6 +26,11 @@ import { effortChoices, resolveEffort } from '../core/reasoning.js';
 import { sessionFile, readSessionFile, writeSessionFile, removeSessionFile } from './session_state.js';
 
 const THREAD_STATE_DIRNAME = 'codex-threads';
+const PREFILL_IDLE_MS = 5 * 60_000;
+
+function voicePrefillEnabled() {
+  return process.env.VOICE_ENABLED === '1' && process.env.CODEX_VOICE_PREFILL === '1';
+}
 
 function canUseAppServer(options: ThreadOptions, config: CodexOptions['config']) {
   return !usesCustomCodexEndpoint(process.env, config) && options.approvalPolicy !== 'on-failure';
@@ -81,6 +86,8 @@ export class CodexCodeProvider extends BaseProvider {
   private codex?: Codex;
   private appServer?: CodexAppServer;
   private voiceWarmup?: { server: CodexAppServer; ready: boolean; detach(): void };
+  private voicePrefill?: AbortController;
+  private lastPrefillAt = 0;
   private disposed = false;
   private threadId: string | null = null;
   private instructionsHash?: string;
@@ -98,7 +105,7 @@ export class CodexCodeProvider extends BaseProvider {
   }
 
   async setModel(): Promise<void> {
-    // Each turn rebuilds thread options from latest model; nothing to invalidate.
+    this.finishVoiceWarmup();
   }
 
   sendToTerminal(text: string): void {
@@ -132,10 +139,13 @@ export class CodexCodeProvider extends BaseProvider {
 
   async warmVoice(signal: AbortSignal, options?: ProviderOptions): Promise<void> {
     if (this.disposed || signal.aborted || this.currentAbort || this.context.messenger.activeRequest ||
-      this.voiceWarmup || (this.appServer && !this.appServer.closed)) return;
+      this.voiceWarmup || this.voicePrefill) return;
+    const active = this.appServer && !this.appServer.closed ? this.appServer : undefined;
+    if (active && !voicePrefillEnabled()) return;
     const threadOptions = this.buildThreadOptions(options);
     const config = this.buildCodexConfig();
     if (!canUseAppServer(threadOptions, config)) return;
+    if (active) return this.prefillVoice(active, threadOptions, signal);
 
     const start = performance.now();
     const server = new CodexAppServer(codexAuthOptions(), threadOptions.workingDirectory!);
@@ -151,7 +161,7 @@ export class CodexCodeProvider extends BaseProvider {
     this.voiceWarmup = warm;
     signal.addEventListener('abort', cancel, { once: true });
     try {
-      if (!await server.supportsActiveAccount() || this.voiceWarmup !== warm) return;
+      if (!await server.supportsActiveAccount(voicePrefillEnabled()) || this.voiceWarmup !== warm) return;
       const saved = await this.readThreadState();
       if (this.voiceWarmup !== warm) return;
       if (saved) await server.prepareThread(saved.id, threadOptions, config, 'resume-only');
@@ -159,6 +169,7 @@ export class CodexCodeProvider extends BaseProvider {
       clearTimeout(timer);
       warm.ready = true;
       logger.log(`[Voice] Codex の事前起動完了 (${Math.round(performance.now() - start)} ms)。`);
+      if (saved) await this.prefillVoice(server, threadOptions, signal);
     } catch (error) {
       if (this.voiceWarmup === warm) throw error;
     } finally {
@@ -166,8 +177,33 @@ export class CodexCodeProvider extends BaseProvider {
     }
   }
 
+  private async prefillVoice(server: CodexAppServer, options: ThreadOptions, signal: AbortSignal) {
+    const idleBefore = Date.now() - PREFILL_IDLE_MS;
+    if (!voicePrefillEnabled() || signal.aborted || this.lastPrefillAt > idleBefore) return;
+    const cancel = new AbortController();
+    const deadline = AbortSignal.any([signal, cancel.signal, AbortSignal.timeout(10_000)]);
+    const pending = server.prefillVoice(options, idleBefore, deadline);
+    if (!pending) return;
+    this.voicePrefill = cancel;
+    this.lastPrefillAt = Date.now();
+    const start = performance.now();
+    try {
+      const usage = await pending;
+      if (!deadline.aborted) {
+        logger.log(`[Voice] Codex 履歴の先読み完了 (${Math.round(performance.now() - start)} ms, ` +
+          `in=${usage.inputTokens} cached=${usage.cachedInputTokens} out=${usage.outputTokens})。`);
+      }
+    } catch {
+      // Missing experimental support, stale history and timeouts must never block a real request.
+      if (!signal.aborted && !cancel.signal.aborted) logger.warn('[Voice] Codex の履歴先読みを見送りました。');
+    } finally {
+      if (this.voicePrefill === cancel) this.voicePrefill = undefined;
+    }
+  }
+
   // A turn needs exclusive access to the stdio reader. Never wait for a pending resume.
   private finishVoiceWarmup(reuse = false): void {
+    this.voicePrefill?.abort();
     const warm = this.voiceWarmup;
     if (!warm) return;
     this.voiceWarmup = undefined;
@@ -240,7 +276,7 @@ export class CodexCodeProvider extends BaseProvider {
       signal.addEventListener('abort', close, { once: true });
       try {
         signal.throwIfAborted();
-        if (await server.supportsActiveAccount()) {
+        if (await server.supportsActiveAccount(voicePrefillEnabled())) {
           const request = this.context.messenger.activeRequest;
           let stopListening: (() => void) | undefined;
           try {

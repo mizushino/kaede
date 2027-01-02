@@ -103,6 +103,12 @@ test('permission requests read the current bot response timeout', t => {
   assert.throws(() => loadPermissionConfig(), /USER_RESPONSE_TIMEOUT_MS/);
 });
 
+test('Codex voice prefill is opt-in per bot', () => {
+  assert.equal(validatePolicy({}).CODEX_VOICE_PREFILL, undefined);
+  for (const value of ['0', '1']) assert.equal(validatePolicy({ CODEX_VOICE_PREFILL: value }).CODEX_VOICE_PREFILL, value);
+  assert.throws(() => validatePolicy({ CODEX_VOICE_PREFILL: 'true' }));
+});
+
 test('voice silence defaults to 300 ms and accepts whole milliseconds in the supported range', () => {
   assert.equal(voiceSilenceMs(validatePolicy({})), 300);
   for (const ms of [100, 300, 400, 5000]) {
