@@ -15,6 +15,7 @@ import { PromptLoader } from '../core/prompts.js';
 import { logger } from '../core/logger.js';
 import { ResponseFilter } from './response_filter.js';
 import { complete, definitions, dispatch } from './commands/index.js';
+import { commandForConversation } from './commands/conversation.js';
 import type { Commands } from './commands/types.js';
 import { pruneAttachments } from '../security/attachments.js';
 import { processConversation, receive, type MessageContext } from './messages.js';
@@ -66,6 +67,8 @@ export class DiscordBot extends Bot {
     return {
       filter: this.responseFilter, voice: this.voice, growth: this.growth?.channels, temp: this.temporaryDir, model: this.model,
       duplicate: id => this.isDuplicate(id),
+      commandFor: (guildId, message, agent, invitation) =>
+        commandForConversation(this.commands(), this.discord.guilds.cache.get(guildId), message, agent, invitation),
       agent: (channel, guild) => this.getOrCreateAgent(channel, guild),
     };
   }

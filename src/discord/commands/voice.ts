@@ -2,7 +2,7 @@ import { ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits,
   type AutocompleteInteraction, type ChatInputCommandInteraction } from 'discord.js';
 import { canManageChannel } from '../../security/admin.js';
 import { replyWithResult } from './result.js';
-import type { Commands } from './types.js';
+import type { CommandMember, Commands } from './types.js';
 
 export const command = new SlashCommandBuilder()
   .setName('voice')
@@ -22,7 +22,7 @@ export const command = new SlashCommandBuilder()
 
 const timestamp = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', dateStyle: 'short', timeStyle: 'short' });
 
-function canManageVoice(i: ChatInputCommandInteraction | AutocompleteInteraction) {
+function canManageVoice(i: CommandMember) {
   return canManageChannel(i.user.id, !!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
 }
 
@@ -34,6 +34,15 @@ function sharingNotice(scope: ReturnType<Commands['sessionScope']>) {
   if (scope === 'global') return '履歴は同じ Bot で global を使う別のサーバーとも共有します。';
   if (scope === 'server') return '履歴はこのサーバーのほかのチャンネルとも共有します。';
   return '履歴はボイスチャンネル内のチャットと共有します。';
+}
+
+export function manageVoice(voice: NonNullable<Commands['voice']>, guildId: string, member: CommandMember,
+  action: 'leave' | 'set' | 'volume', value?: number | string) {
+  if (!canManageVoice(member)) return 'Bot 管理者の権限が必要です。未設定の場合はサーバー管理権限が必要です。';
+  if (action === 'set') return typeof value === 'string' ? voice.setVoice(guildId, value) : '声の名前を指定してください。';
+  if (action === 'volume') return typeof value === 'number' ? voice.setVolume(guildId, value) : '音量を指定してください。';
+  voice.leave(guildId);
+  return 'このサーバーの通話を終了しました。';
 }
 
 function historyPage(entries: ReturnType<NonNullable<Commands['voiceHistory']>>, page: number) {
@@ -82,17 +91,9 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     const summary = voice.settingsSummary(guild.id, canManageVoice(i)) + '\n' + sharingNotice(ctx.sessionScope(i));
     await reply(channel?.type === ChannelType.GuildVoice ? summary + '\n' + voice.status(channel, id) : summary);
   } else if (sub === 'leave' || sub === 'set' || sub === 'volume') {
-    if (!canManageVoice(i)) {
-      await reply('Bot 管理者の権限が必要です。未設定の場合はサーバー管理権限が必要です。');
-      return;
-    }
-    let result: string;
-    if (sub === 'set') result = voice.setVoice(guild.id, i.options.getString('voice', true));
-    else if (sub === 'volume') result = voice.setVolume(guild.id, i.options.getInteger('percent', true));
-    else {
-      voice.leave(guild.id);
-      result = 'このサーバーの通話を終了しました。';
-    }
+    const value = sub === 'set' ? i.options.getString('voice', true)
+      : sub === 'volume' ? i.options.getInteger('percent', true) : undefined;
+    const result = manageVoice(voice, guild.id, i, sub, value);
     await replyWithResult(i, result, { immediatePrivate: true });
   } else if (sub !== 'join') {
     await reply('コマンド一覧を更新してから、もう一度お試しください。');

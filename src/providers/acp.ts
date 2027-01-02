@@ -62,7 +62,7 @@ function readStringProperty(source: JsonObject, ...keys: string[]): string | nul
 }
 
 const KNOWN_TOOL_NAMES = [
-  'send_message', 'stop_speaking', 'ask_user', 'get_messages', 'get_channels', 'report_intent',
+  'send_message', 'stop_speaking', 'slash_command', 'ask_user', 'get_messages', 'get_channels', 'report_intent',
   'write_func', 'read_func', 'delete_func', 'run_func', 'list_funcs',
   'add_schedule', 'list_schedules', 'remove_schedule',
   'web_fetch', 'web_search', 'glob', 'grep', 'view', 'edit', 'bash',

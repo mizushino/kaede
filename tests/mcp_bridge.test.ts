@@ -84,17 +84,28 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
     error instanceof Error && /Discord tool failed/.test(error.message) && !error.message.includes('private'));
 
   assert.ok(names.includes('stop_speaking'));
+  assert.ok(names.includes('slash_command'));
+  await assert.rejects(call('slash_command', { command: '/scope' }), /Discord tool failed/);
   await assert.rejects(call('stop_speaking'), /Discord tool failed/);
   const participant = new AbortController();
+  const slashCommand = t.mock.fn(async () => ({ message: 'current model' }));
   const speak = t.mock.fn(async () => false);
   const stopSpeaking = t.mock.fn(() => true);
   const turn: ActiveRequest = {
     channelId: channel.id, requesterId: '7', kind: 'voice', queue: [], model: 'test',
+    signal: new AbortController().signal, slashCommand,
     voice: { sourceId: '8', signal: participant.signal, speak, stopSpeaking, failed() {} },
     meter: { sent: 0, sentMessages: t.mock.fn() },
   };
   const unbind = bindMcpQueue('chat', turn);
   try {
+    assert.deepEqual(await call('slash_command', { command: '/model get' }), { message: 'current model' });
+    for (const args of [{ command: '/restart' }, { command: '/voice join', userId: '8' },
+      { command: '/voice join', channelId: '9' }, { command: '/scope', mode: 'global' },
+      { command: '/model get', model_id: 'next' }, { command: '/voice volume', percent: 101 }]) {
+      await assert.rejects(call('slash_command', args), /Discord tool failed/);
+    }
+    assert.equal(turn.discordActionCompleted, undefined);
     const reply = { channelId: channel.id, content: '続きです。' };
     assert.equal((await call('send_message', { ...reply, interrupt: false })).voiceQueued, true);
     assert.equal((await call('send_message', { ...reply, interrupt: true })).voiceQueued, true);
@@ -103,6 +114,8 @@ test('stdio MCP uses the bot tools, private schedules and revocable session over
     assert.deepEqual(await call('stop_speaking'), { success: true, stopped: true });
     assert.ok(turn.discordActionCompleted);
     participant.abort();
+    await assert.rejects(call('slash_command', { command: '/model get' }), /Discord tool failed/);
+    assert.equal(slashCommand.mock.callCount(), 1);
     await assert.rejects(call('stop_speaking'), /Discord tool failed/);
     assert.equal(stopSpeaking.mock.callCount(), 1);
   } finally {

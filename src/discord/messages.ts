@@ -8,10 +8,17 @@ import { logger } from '../core/logger.js';
 import { canManageChannel } from '../security/admin.js';
 import type { ResponseFilter } from './response_filter.js';
 import type { VoiceChat } from './voice/chat.js';
+import type { SlashCommandHandler } from '../core/tool_contract.js';
+
+export interface VoiceInvitation {
+  channelId?: string | null;
+  react(emoji: string): Promise<unknown>;
+}
 
 export interface MessageContext {
   filter: ResponseFilter;
-  voice?: Pick<VoiceChat, 'textHandler' | 'joinFromMention'>;
+  voice?: Pick<VoiceChat, 'textHandler'>;
+  commandFor?(guildId: string, message: IncomingMessage & { requesterId: string }, agent: Agent, invitation?: VoiceInvitation): SlashCommandHandler | undefined;
   model: string;
   temp: string;
   growth?: GrowthChannels;
@@ -34,8 +41,6 @@ export function textWatch(message: Message, filter: ResponseFilter) {
   return message.react(reaction).then(() => true, () => true);
 }
 
-const voiceInvitation = /^<@!?(\d+)>\s*通話に(?:参加して|入って|来て|きて)(?:ください)?[！!。]*$/u;
-
 export async function receive(ctx: MessageContext, message: Message) {
   if (message.author.bot || message.webhookId || message.system || message.interaction || message.interactionMetadata) return;
   if ((!message.content && !message.attachments.size) || ctx.duplicate(message.id)) return;
@@ -47,28 +52,27 @@ export async function receive(ctx: MessageContext, message: Message) {
   if (inCall && ctx.filter.getEffectiveMode(message.channelId) !== 'off' && inCall.answer()) return;
   const botId = message.client.user.id;
   if (!ctx.filter.shouldRespond(message, botId, !!inCall)) return;
-  // A reply ping or a quoted invitation must never start voice recognition.
-  if (ctx.voice && message.guild && !message.attachments.size &&
-      voiceInvitation.exec(message.content.trim())?.[1] === botId &&
-      message.mentions.users.has(botId)) {
-    const joined = await ctx.voice.joinFromMention(message.guild, message.author.id);
-    await message.react(joined ? '🎙️' : '❌').catch(() => {});
-    return;
-  }
   if (inCall) return inCall.submit();
 
+  // Pin the caller's room before any asynchronous work. A reply ping alone
+  // does not authorize starting voice recognition.
+  const invitation = ctx.voice && message.guild && message.mentions.users.has(botId) &&
+    message.content.split('\n').some(line => !line.trimStart().startsWith('>') &&
+      (line.includes(`<@${botId}>`) || line.includes(`<@!${botId}>`)))
+    ? { channelId: message.guild.voiceStates.cache.get(message.author.id)?.channelId,
+        react: (emoji: string) => message.react(emoji) } : undefined;
   await processConversation(ctx, {
     id: message.id, channelId: message.channelId,
     replyToMessageId: message.type === MessageType.Reply ? message.reference?.messageId : undefined,
     requesterId: message.author.id, author: message.author.username, content: message.content,
-  }, message.guildId ?? undefined, message.attachments);
+  }, message.guildId ?? undefined, message.attachments, invitation);
 }
 
 // Speech and chat share the same growth profile, session routing and tools.
 export async function processConversation(
-  ctx: Pick<MessageContext, 'agent' | 'growth' | 'temp' | 'model'>,
+  ctx: Pick<MessageContext, 'agent' | 'growth' | 'temp' | 'model' | 'commandFor'>,
   message: IncomingMessage & { requesterId: string },
-  guildId: string | undefined, attachments?: Message['attachments'],
+  guildId: string | undefined, attachments?: Message['attachments'], invitation?: VoiceInvitation,
 ) {
   if (message.voice?.signal.aborted) return;
   const images: string[] = [], files: string[] = [];
@@ -96,7 +100,8 @@ export async function processConversation(
     };
     const voice = message.voice && growth?.clarification
       ? { ...message.voice, clarification: growth.clarification } : message.voice;
-    await agent.processMessage({ ...message, voice, growth }, images, files, prepare);
+    const slashCommand = guildId ? ctx.commandFor?.(guildId, message, agent, invitation) : undefined;
+    await agent.processMessage({ ...message, voice, growth, slashCommand }, images, files, prepare);
   } catch {
     if (message.voice?.signal.aborted) return;
     growth?.failure('provider');

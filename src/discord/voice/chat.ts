@@ -233,15 +233,21 @@ export class VoiceChat {
     for (const join of this.pendingJoins) if (join.guildId === guildId) this.pendingJoins.delete(join);
   }
 
-  async joinFromMention(guild: Guild, userId: string) {
+  async joinFromInvitation(guild: Guild, userId: string, channelId: string, signal: AbortSignal) {
     const channel = guild.voiceStates.cache.get(userId)?.channel;
-    if (channel?.type !== ChannelType.GuildVoice) return false;
+    if (channel?.type !== ChannelType.GuildVoice || channel.id !== channelId) {
+      return { message: '呼びかけたときの通話から移動または退出したため、参加しませんでした。' };
+    }
     // Only an explicit /voice join can clear a saved recognition opt-out.
-    if (this.legacyOptOuts.get(guild.id)?.includes(userId)) return false;
-    return await this.join(channel, userId) === joined;
+    if (this.legacyOptOuts.get(guild.id)?.includes(userId)) {
+      return { message: '音声認識が停止されています。再開するにはご自身で /voice join を実行してください。' };
+    }
+    const message = await this.join(channel, userId, signal);
+    return { message, delivered: message === joined };
   }
 
-  async join(channel: VoiceChannel, userId: string) {
+  async join(channel: VoiceChannel, userId: string, request?: AbortSignal) {
+    request?.throwIfAborted();
     if (this.closed) return '終了処理中です。';
     if (!present(channel, userId)) return '先にボイスチャンネルに参加してください。';
     const guildId = channel.guild.id;
@@ -284,7 +290,7 @@ export class VoiceChat {
       }, 10 * 60_000).unref(),
     };
     this.rooms.set(guildId, room);
-    const { signal } = speaker;
+    const signal = request ? AbortSignal.any([speaker.signal, request]) : speaker.signal;
     let prepared = false;
     try {
       await this.speech.ready(signal);
@@ -335,7 +341,7 @@ export class VoiceChat {
       return '通話に接続できませんでした。チャンネルと Bot の権限を確認してください。';
     }
 
-    void this.prepareSession(channel, userId, signal);
+    void this.prepareSession(channel, userId, speaker.signal);
     const muted = channel.guild.voiceStates.cache.get(userId)?.mute;
     if (muted) logger.log('[Voice] 参加者のマイクがミュートされています。');
     return joined;

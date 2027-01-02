@@ -1,5 +1,5 @@
 import type { Client } from 'discord.js';
-import { manageSchedule, ScheduleNotFound } from '../core/tool_actions.js';
+import { manageSchedule, runSlashCommand, ScheduleNotFound } from '../core/tool_actions.js';
 import { DiscordApiError } from '../core/discord_api.js';
 import { FunctionVerificationError } from '../core/function_verification.js';
 import type { FunctionService } from '../core/function_service.js';
@@ -21,6 +21,7 @@ export function createTools(discord: Client, scheduler: Scheduler | undefined, f
     switch (name) {
       case 'send_message': return messages.sendMessage(args, sessionKey);
       case 'stop_speaking': return text(stopSpeaking(request));
+      case 'slash_command': return text(await runSlashCommand(args, request));
       case 'get_messages': return messages.getMessages(args);
       case 'get_channels': return messages.getChannels(args);
       case 'ask_user': return askUser(discord, args, sessionKey);

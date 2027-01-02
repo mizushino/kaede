@@ -45,6 +45,11 @@ test('all five providers keep the standard chat prompt compact and route by inco
     for (const Agent of providers) {
       const agent: BaseAgent = new Agent(messenger, root, 'model', {} as RequestCounter, {} as Scheduler, 'server', '100000000000000001');
       const prompt = agent['buildPrompt']([item]);
+      const withCommands = agent['buildPrompt']([{ ...item, message: {
+        ...message, slashCommand: async () => ({ message: 'ok' }),
+      } }]);
+      assert.match(withCommands, /slash_command.*\/voice join.*\/model set/);
+      assert.deepEqual(payload(withCommands), payload(prompt));
       let system = '';
       if (agent instanceof CopilotAgent) {
         const { config } = await agent['provider']['buildSessionConfig']();

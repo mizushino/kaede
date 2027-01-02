@@ -232,6 +232,7 @@ export abstract class BaseAgent implements Agent {
       const controller = this.attemptController = new AbortController();
       const request: ActiveRequest = {
         ...turn, queue: this.queue, queueLifetime: this.queueLifetime.signal,
+        slashCommand: items.findLast(item => item.message.kind !== 'draft')?.message.slashCommand,
         // Retries have separate delivery receipts but share the original input.
         meter: this.counter.startRequest(this.logTag(), attempt === 1 ? received : 0), signal: controller.signal,
         react: (action, target) => this.messenger.react(action, target, controller.signal),

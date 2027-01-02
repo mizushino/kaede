@@ -1,8 +1,30 @@
 import type { Messenger, SendMessageResult } from './messenger.js';
-import { deferReplyIfPending, type ActiveRequest, type Reply } from './queue_state.js';
+import { beginDelivery, deferReplyIfPending, type ActiveRequest, type Reply } from './queue_state.js';
 import type { Scheduler } from './scheduler.js';
 import { toolInputs } from './tool_contract.js';
 import type { SCHEDULE_MANAGEMENT_TOOL_NAMES } from './tool_features.js';
+
+export async function runSlashCommand(args: unknown, request?: ActiveRequest) {
+  if (!request?.slashCommand || !request.requesterId || !request.signal ||
+      request.kind === 'schedule' || request.kind === 'command') throw new Error('No active Discord conversation');
+  request.signal.throwIfAborted();
+  request.voice?.signal.throwIfAborted();
+  const input = toolInputs.slash_command.parse(args);
+  const options = input.command === '/model set' ? ['model_id', 'effort']
+    : input.command === '/voice set' ? ['voice'] : input.command === '/voice volume' ? ['percent'] : [];
+  if (Object.keys(input).some(key => key !== 'command' && !options.includes(key))) {
+    throw new Error('Unexpected command option');
+  }
+  request.toolStarted = true;
+  const finish = beginDelivery(request);
+  try {
+    const result = await request.slashCommand(input, request.signal);
+    if (result.delivered) request.discordActionCompleted = true;
+    return result;
+  } finally {
+    finish();
+  }
+}
 
 // Only the standalone MCP server may send without a Discord turn.
 export async function sendReply(args: unknown, target: ActiveRequest | 'standalone' | undefined,

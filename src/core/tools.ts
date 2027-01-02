@@ -2,7 +2,7 @@ import { defineTool, type ToolResultObject } from '@github/copilot-sdk';
 import type { Messenger } from './messenger.js';
 import type { Scheduler } from './scheduler.js';
 import { stopSpeaking, type ActiveRequest } from './queue_state.js';
-import { manageSchedule, sendReply } from './tool_actions.js';
+import { manageSchedule, runSlashCommand, sendReply } from './tool_actions.js';
 import { toolDescriptions, toolInputs } from './tool_contract.js';
 import { areScheduleManagementToolsEnabled, SCHEDULE_MANAGEMENT_TOOL_NAMES } from './tool_features.js';
 
@@ -39,6 +39,7 @@ export function createTools(ctx: ToolContext) {
       return sent;
     }),
     nativeTool('stop_speaking', () => stopSpeaking(ctx.request())),
+    nativeTool('slash_command', args => runSlashCommand(args, ctx.request())),
     nativeTool('get_messages', args => {
       const { channelId, limit } = toolInputs.get_messages.parse(args);
       return ctx.messenger.getMessages(channelId, limit);

@@ -40,9 +40,12 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     }
   }
 
-  const scope = ctx.sessionScope(i);
+  const reset = mode === 'default' ? 'この Bot の既定の設定に戻しました。\n' : '';
+  await replyWithResult(i, reset + describeScope(ctx.sessionScope(i)));
+}
+
+export function describeScope(scope: ReturnType<Commands['sessionScope']>) {
   const lines = [];
-  if (mode === 'default') lines.push('この Bot の既定の設定に戻しました。');
   if (scope === 'global') {
     lines.push('現在はこの Bot で global を使うサーバー同士で会話履歴を共有しています。DM は共有しません。');
     lines.push('非公開チャンネルや通話での会話も、別のサーバーでの返信や通話中の音声に含まれることがあります。');
@@ -54,5 +57,5 @@ export async function run(ctx: Commands, i: ChatInputCommandInteraction) {
     lines.push('現在はチャンネル・スレッドごとに会話履歴を共有しています（channel）。');
   }
   lines.push('設定は次の投稿や発話から適用されます。切り替えても履歴は移動しません。元の範囲に残り、その範囲に戻すと続きから再開します。');
-  await replyWithResult(i, lines.join('\n'));
+  return lines.join('\n');
 }

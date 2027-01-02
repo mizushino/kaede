@@ -10,6 +10,7 @@ export interface ActiveRequest {
   signal?: AbortSignal;
   voice?: VoiceTurn & { sourceId: string };
   voiceQueued?: boolean;
+  slashCommand?: QueuedMessage['message']['slashCommand'];
   /** Only a running provider that can take more input installs this listener. */
   onQueued?(): void;
   onSteeredInput?(message: QueuedMessage['message']): void;
@@ -41,6 +42,7 @@ export interface ActiveRequest {
 
 export function acceptSteeredInput(request: ActiveRequest, message: QueuedMessage['message']) {
   request.inputSteered = true;
+  request.slashCommand = message.slashCommand;
   if (message.voice) {
     request.voice = { ...message.voice, sourceId: message.id };
     request.voiceQueued = request.sendFailed = request.questionAsked = request.toolFailed = false;

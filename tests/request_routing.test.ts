@@ -3,16 +3,18 @@ import { test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { type Client, type Message, type ChatInputCommandInteraction, MessageType, TextChannel, VoiceChannel } from 'discord.js';
+import { type Client, type Guild, type Message, type ChatInputCommandInteraction, MessageType, TextChannel, VoiceChannel } from 'discord.js';
 import { DiscordMessenger } from '../src/discord/messenger.js';
 import { observeReplies, sendDiscordMessage } from '../src/discord/delivery.js';
 import { DiscordTools } from '../src/mcp/discord_tools.js';
 import { RequestCounter } from '../src/core/counter.js';
 import { createTools as copilotTools } from '../src/core/tools.js';
 import { getDiscordToolContracts } from '../src/core/tool_contract.js';
+import { runSlashCommand } from '../src/core/tool_actions.js';
 import type { Messenger } from '../src/core/messenger.js';
 import type { Scheduler } from '../src/core/scheduler.js';
-import { activeRequest, deferReplyIfPending, type ActiveRequest } from '../src/core/queue_state.js';
+import { acceptSteeredInput, activeRequest, deferReplyIfPending, type ActiveRequest } from '../src/core/queue_state.js';
+import { commandForConversation } from '../src/discord/commands/conversation.js';
 import { GrowthChannels } from '../src/growth/store.js';
 import { run as custom } from '../src/discord/commands/custom.js';
 import type { Commands } from '../src/discord/commands/types.js';
@@ -208,6 +210,92 @@ test('automatic learning starts before session routing and attachment downloads 
   assert.deepEqual(sessions, [profile.session, profile.session]);
   assert.deepEqual(profile.events.map((e: {id:string}) => e.id), ['11','12']);
   assert.equal(fs.readdirSync(root).some(name => name.startsWith('kaede-incoming-')), false);
+});
+
+test('model commands use the actual caller, shared scope and provider choices, switching only for new requests', async t => {
+  const env = process.env;
+  process.env = { ...env, BOT_ADMIN_IDS: '3' };
+  t.after(() => { process.env = env; });
+  const guild = {
+    id: '44', available: true,
+    members: { cache: { get: (id: string) => ({
+      user: { id, bot: false }, permissionsIn: (channel: string) => ({ has: () => channel === input.channelId }),
+    }) } },
+  } as unknown as Guild;
+  const seen: unknown[] = [];
+  const answers: string[] = [];
+  const { root, agent, errors } = fixture(t, async (request, data) => {
+    seen.push([request.requesterId, request.model, request.effort]);
+    assert.ok(!('slashCommand' in data[0]));
+    const tool = copilotTools({ messenger: agent.messenger, request: () => request, model: request.model })
+      .find(tool => tool.name === 'slash_command')!;
+    const run = async (command: string, options = {}) => {
+      const result = await tool.handler!({ command, ...options } as never, {} as never) as { textResultForLlm: string };
+      answers.push(JSON.parse(result.textResultForLlm).message);
+    };
+    if (seen.length === 1) await run('/model set', { model_id: 'next' });
+    else if (seen.length === 2) {
+      await run('/scope');
+      await run('/model list');
+      await run('/model set', { model_id: 'unlisted' });
+      await run('/model get');
+      await run('/model set', { model_id: 'next', effort: 'high' });
+      assert.equal(request.model, 'default');
+    } else if (seen.length === 3) {
+      await run('/model set', { effort: 'low' });
+    } else await run('/model get');
+    request.meter.sentMessages();
+  });
+  const models = t.mock.fn(async () => ({ models: [{ id: 'next', autocompleteLabel: 'Next' }], columns: [] }));
+  const commands = {
+    sessionScope: () => 'global', current: () => agent, providerType: 'codex', model: 'default', models,
+  } as unknown as Commands;
+  const ctx: Pick<MessageContext, 'agent' | 'commandFor' | 'model' | 'temp'> = {
+    agent: async () => agent, model: 'default', temp: root,
+    commandFor: (_, message, active) => commandForConversation(commands, guild, message, active),
+  };
+  await processConversation(ctx, { ...input, requesterId: '4', content: 'モデルを変えて' }, guild.id);
+  await processConversation(ctx, { ...input, content: 'next に変更して' }, guild.id);
+  await processConversation(ctx, { ...input, content: '推論を軽くして', kind: 'voice',
+    voice: { signal: new AbortController().signal, speak() {}, failed() {} } }, guild.id);
+  await processConversation(ctx, { ...input, requesterId: '4' }, guild.id);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(seen, [['4', 'default', ''], ['3', 'default', ''], ['3', 'next', 'high'], ['4', 'next', 'low']]);
+  assert.match(answers[0], /Bot 管理者/);
+  assert.match(answers[1], /global/);
+  assert.equal(answers[2], 'next');
+  assert.match(answers[3], /一覧にない/);
+  assert.match(answers[4], /default/);
+  assert.match(answers[5], /全サーバー.*next.*high/);
+  assert.match(answers[6], /low.*そのまま/);
+  assert.match(answers[7], /next.*low/);
+  assert.equal(models.mock.callCount(), 2);
+});
+
+test('slash commands cannot reuse authorization across a correction, cancellation or scheduled request', async t => {
+  const first = t.mock.fn(async () => ({ message: 'first' }));
+  const second = t.mock.fn(async () => ({ message: 'second' }));
+  const controller = new AbortController();
+  const request: ActiveRequest = {
+    ...input, model: 'default', signal: controller.signal, slashCommand: first, queue: [],
+    meter: { sent: 0, sentMessages() {} },
+  };
+  const run = () => runSlashCommand({ command: '/model get' }, request);
+  acceptSteeredInput(request, { ...input, slashCommand: second });
+  assert.equal((await run()).message, 'second');
+  assert.equal(request.delivery, undefined);
+  acceptSteeredInput(request, input);
+  await assert.rejects(run(), /No active Discord/);
+  request.slashCommand = first;
+  for (const kind of ['schedule', 'command'] as const) {
+    request.kind = kind;
+    await assert.rejects(run(), /No active Discord/);
+  }
+  request.kind = undefined;
+  controller.abort();
+  await assert.rejects(run(), /abort/i);
+  assert.equal(first.mock.callCount(), 0);
+  assert.equal(second.mock.callCount(), 1);
 });
 
 test('Copilot and MCP expose the same voice controls with an optional interrupt flag', () => {

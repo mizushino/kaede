@@ -1,4 +1,5 @@
 import type { ReasoningEffort } from '../providers/provider.js';
+import type { SlashCommandHandler } from './tool_contract.js';
 
 export type FunctionResult = (fingerprint: string, failed: boolean) => void;
 
@@ -41,6 +42,8 @@ export interface IncomingMessage {
   /** Only Discord messages (no kind) have an ID that can be used for a reply. */
   kind?: 'command' | 'schedule' | 'draft' | 'voice';
   voice?: VoiceTurn;
+  /** Bound by Discord to this input's real sender and server. Never serialized. */
+  slashCommand?: SlashCommandHandler;
   id: string;
   replyToMessageId?: string;
   channelId: string;

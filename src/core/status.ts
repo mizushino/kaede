@@ -2,6 +2,7 @@ export const STATUS_ICON: Record<string, string> = {
   // Custom tools
   send_message:   '📨',
   stop_speaking:  '🔇',
+  slash_command:  '⚙️',
   get_messages:   '👀',
   get_channels:   '📁',
   check_message:  '👀',

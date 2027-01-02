@@ -7,13 +7,15 @@ import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
   ApplicationCommandOptionType, ChannelType, InteractionContextType, MessageFlags, MessageType, PermissionFlagsBits,
-  type AutocompleteInteraction, type ChatInputCommandInteraction, type Client, type Message, VoiceChannel,
+  type AutocompleteInteraction, type ChatInputCommandInteraction, type Client, type Guild, type Message, VoiceChannel,
 } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
 import type { Agent } from '../src/core/bot.js';
 import { logger } from '../src/core/logger.js';
 import { queueSpeech, type IncomingMessage, type VoiceTurn } from '../src/core/messages.js';
 import { hasDiscordOutcome, type ActiveRequest } from '../src/core/queue_state.js';
+import { runSlashCommand } from '../src/core/tool_actions.js';
+import { commandForConversation } from '../src/discord/commands/conversation.js';
 import { observeReplies, sendDiscordMessage } from '../src/discord/delivery.js';
 import { complete, definitions, dispatch } from '../src/discord/commands/index.js';
 import type { Commands } from '../src/discord/commands/types.js';
@@ -155,96 +157,120 @@ function callChat(t: TestContext, f: ReturnType<typeof fixture>) {
   const filter = new ResponseFilter(f.workspace);
   const text = t.mock.fn(async (_message: IncomingMessage) => {});
   const seen = new Set<string>();
-  const ctx = {
-    filter, voice: f.voice, agent: async () => ({ processMessage: text }),
+  const guild = {
+    ...f.guild, available: true,
+    members: { cache: { get: (id: string) => ({ user: { id, bot: id === '99' }, permissionsIn: () => ({ has: () => false }) }) } },
+  } as unknown as Guild;
+  const ctx: MessageContext = {
+    filter, voice: f.voice, model: 'chat', temp: f.workspace,
+    agent: async () => ({ processMessage: text } as unknown as Agent),
+    commandFor: (_, input, agent, invitation) => commandForConversation(f.ctx, guild, input, agent, invitation),
     duplicate(id: string) {
       if (seen.has(id)) return true;
       seen.add(id);
       return false;
     },
-  } as unknown as MessageContext;
+  };
   let id = 100;
   const post = (content: string, user = '1', extra = {}) => receive(ctx, {
     id: String(id++), type: MessageType.Default, guildId: f.guild.id, guild: f.guild, client: f.client,
     channel: f.channel, channelId: f.channel.id, author: { id: user, username: 'user-' + user, bot: user === '99' },
     attachments: new Map(), mentions: { users: new Map() }, content, ...extra,
   } as unknown as Message);
-  return { post, text, filter };
-}
-
-test('a direct invitation joins the author’s call once and uses reactions without starting an AI turn', async t => {
-  const f = fixture(t);
-  const { post, text } = callChat(t, f);
   const react = t.mock.fn(async (_emoji: string) => {});
   const mention = { mentions: { users: new Map([['99', f.client.user]]) }, react };
+  function request(signal = new AbortController().signal): ActiveRequest {
+    const [last] = text.mock.calls.at(-1)!.arguments;
+    return {
+      channelId: last.channelId, requesterId: last.requesterId, slashCommand: last.slashCommand,
+      model: 'chat', signal, queue: [], meter: { sent: 0, sentMessages() {} },
+    };
+  }
+  const join = (turn = request()) => runSlashCommand({ command: '/voice join' }, turn);
+  return { post, text, filter, react, mention, join, request };
+}
+
+test('only a tool call joins voice, regardless of how the invitation was phrased', async t => {
+  const f = fixture(t);
+  const { post, text, react, mention, join, request } = callChat(t, f);
   const fromText = { ...mention, channelId: '789', channel: { id: '789' }, id: '1000' };
-  await post('<@99> 通話に来て', '2', fromText);
-  await post('<@99> 通話に来て', '2', fromText);
+  await post('<@99> 通話に参加して', '2', fromText);
+  await post('<@99> 通話に参加して', '2', fromText);
+  assert.equal(text.mock.callCount(), 1);
+  assert.equal(f.connect.mock.callCount(), 0);
+  const turn = request();
+  assert.deepEqual(await Promise.all([join(turn), join(turn)]), Array(2).fill({ message: joined, delivered: true }));
+  assert.ok(hasDiscordOutcome(turn));
   assert.equal(f.connect.mock.calls[0].arguments[0], f.channel);
   assert.equal(f.hooks.allowed('2'), true);
-  await post(' <@!99>通話にきて！ ', '2', mention);
   f.move('3', { ...f.channel, id: '888' } as VoiceChannel);
-  await post('<@99> 通話に来て', '3', mention);
-  assert.deepEqual(react.mock.calls.map(c => c.arguments[0]), ['🎙️', '🎙️', '❌']);
+  await post('ちょっと相談したいから、こっちのVC来られる？ <@!99>', '3', mention);
+  const second = request();
+  assert.match((await join(second)).message, /別の通話/);
+  assert.equal(hasDiscordOutcome(second), false);
+  assert.deepEqual(react.mock.calls.map(c => c.arguments[0]), ['🎙️', '❌']);
   assert.equal(f.connect.mock.callCount(), 1);
   assert.equal(f.transport.destroy.mock.callCount(), 0);
   assert.equal(f.send.mock.callCount(), 0);
-  assert.equal(f.conversation.mock.callCount(), 0);
-  assert.equal(text.mock.callCount(), 0);
   await post('こんにちは', '2');
   await setImmediate();
   assert.deepEqual(f.played, ['返事こんにちは。']);
 });
 
-test('a request to participate in the call goes directly to voice, not the conversation agent', async t => {
+test('the voice tool cannot follow a caller to a different channel or act after cancellation', async t => {
   const f = fixture(t);
-  const { post, text } = callChat(t, f);
-  const react = t.mock.fn(async (_emoji: string) => {});
-  const mention = { mentions: { users: new Map([['99', f.client.user]]) }, react };
-  for (const request of ['通話に参加して', '通話に参加してください。', '通話に入って！', '通話に来てください']) {
-    await post('<@99> ' + request, '1', mention);
-    assert.equal(f.hooks?.allowed('1'), true, request);
-    f.voice.leave(f.guild.id);
-  }
-  assert.deepEqual(react.mock.calls.map(c => c.arguments[0]), ['🎙️', '🎙️', '🎙️', '🎙️']);
-  assert.equal(text.mock.callCount(), 0);
-  assert.equal(f.conversation.mock.callCount(), 0);
+  const { post, mention, join, request } = callChat(t, f);
+  await post('<@99> こっち来て', '2', mention);
+  f.move('2', { ...f.channel, id: '888' } as VoiceChannel);
+  assert.match((await join()).message, /移動/);
+  f.move('2', null);
+  await post('<@99> 通話に来て', '2', mention);
+  f.move('2');
+  assert.match((await join()).message, /先に通常/);
+  await post('<@99> おいで', '2', mention);
+  await assert.rejects(join(request(AbortSignal.abort())), /abort/i);
+  assert.equal(f.connect.mock.callCount(), 0);
+  const cancel = new AbortController();
+  f.transport.ready.mock.mockImplementationOnce(async () => { cancel.abort(); });
+  assert.match((await join(request(cancel.signal))).message, /中止/);
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
+  assert.equal(await f.command('join'), joined);
 });
 
-test('automatic joining requires an explicit standalone mention of this bot in an enabled channel', async t => {
+test('the join tool requires an explicit mention and respects filters even if the AI attempts to join', async t => {
   const f = fixture(t);
-  const { post, filter, text } = callChat(t, f);
-  const react = t.mock.fn(async () => {});
-  const mention = { mentions: { users: new Map([['99', f.client.user]]) }, react };
+  const { post, filter, text, react, mention, join } = callChat(t, f);
   const invite = '<@99> 通話に来て';
   filter.setOverride(f.channel.id, 'all');
-  await post('通話に来て', '1', { type: MessageType.Reply, mentions: { users: new Map(), repliedUser: f.client.user } });
+  await post('通話に来て', '1', { ...mention, type: MessageType.Reply });
+  assert.match((await join()).message, /メンション/);
   await post('<@88> 通話に来て', '1', mention);
-  await post(invite, '1', { react });
+  assert.match((await join()).message, /メンション/);
   await post('> ' + invite, '1', mention);
-  await post(invite + 'って言えばいい？', '1', mention);
-  await post('<@99> 通話に参加してる？', '1', mention);
-  await post('<@99> 通話に参加してほしくない', '1', mention);
-  assert.equal(text.mock.callCount(), 7);
+  assert.match((await join()).message, /メンション/);
+  await post(invite, '1', { react });
+  assert.match((await join()).message, /メンション/);
   await post(invite, '99', mention);
   await post(invite, '1', { ...mention, webhookId: '555' });
   filter.setOverride(f.channel.id, 'off');
   await post(invite, '1', mention);
-  assert.equal(text.mock.callCount(), 7);
+  assert.equal(text.mock.callCount(), 4);
   assert.equal(react.mock.callCount(), 0);
   assert.equal(f.connect.mock.callCount(), 0);
 });
 
-test('mention invitations require ordinary voice membership and preserve legacy opt-outs', async t => {
+test('tool invitations require ordinary voice membership and preserve legacy opt-outs', async t => {
   const f = fixture(t);
   const file = seedLegacyOptOut(f, '2');
-  const { post, text } = callChat(t, f);
-  const react = t.mock.fn(async (_emoji: string) => {});
-  const invite = (id: string) => post('<@99> 通話に来て', id, { mentions: { users: new Map([['99', f.client.user]]) }, react });
+  const { post, react, mention, join } = callChat(t, f);
+  const invite = async (id: string) => {
+    await post('<@99> 一緒にVCで話そうよ', id, mention);
+    return join();
+  };
   f.move('3', { ...f.channel, id: '888', type: ChannelType.GuildStageVoice } as unknown as VoiceChannel);
   await invite('4');
   await invite('3');
-  await invite('2');
+  assert.match((await invite('2')).message, /停止/);
   assert.equal(f.connect.mock.callCount(), 0);
   react.mock.mockImplementationOnce(async () => { throw new Error('Missing permissions'); });
   await invite('1');
@@ -253,8 +279,24 @@ test('mention invitations require ordinary voice membership and preserve legacy 
   assert.equal(f.hooks.allowed('2'), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { [f.guild.id]: ['2'] });
   assert.deepEqual(react.mock.calls.map(c => c.arguments[0]), ['❌', '❌', '❌', '🎙️', '❌']);
-  assert.equal(text.mock.callCount(), 0);
   assert.equal(f.conversation.mock.callCount(), 0);
+});
+
+test('voice settings and disconnect via the tool use the same administrator policy as manual commands', async t => {
+  const f = fixture(t);
+  const { post, mention, request } = callChat(t, f);
+  await f.command('join');
+  const fromText = { ...mention, channelId: '789' };
+  const volume = { command: '/voice volume', percent: 60 };
+  await post('<@99> 音量を60%にして', '1', fromText);
+  assert.match((await runSlashCommand(volume, request())).message, /管理者/);
+  assert.match((await runSlashCommand({ command: '/voice leave' }, request())).message, /管理者/);
+  assert.equal(f.transport.destroy.mock.callCount(), 0);
+  await post('<@99> 音量を60%にして', '3', fromText);
+  assert.match((await runSlashCommand(volume, request())).message, /60%/);
+  assert.match((await runSlashCommand({ command: '/voice status' }, request())).message, /60%/);
+  await runSlashCommand({ command: '/voice leave' }, request());
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
 });
 
 test('a muted participant can type during playback and get a single spoken reply with the original source', async t => {
