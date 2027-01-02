@@ -43,7 +43,8 @@ test('Opus keeps simultaneous speakers and playback independent across 120 ms pa
 });
 
 // Use the actual library for the receiver, Opus streams, and player, but no Discord gateway or UDP.
-function fixture(t: TestContext, volume?: () => number, startRecognition?: (id: string) => Recognition) {
+function fixture(t: TestContext, volume?: () => number, startRecognition?: (id: string) => Recognition,
+  hooks: Partial<Parameters<typeof connectVoice>[1]> = {}) {
   const outgoing: Buffer[] = [], incoming: [string, Buffer, Recognition | undefined, number][] = [];
   const sendPacket = t.mock.fn(), input = t.mock.fn();
   const blocked = new Set(['bot']);
@@ -55,6 +56,7 @@ function fixture(t: TestContext, volume?: () => number, startRecognition?: (id: 
     participants: () => ['speaker', 'other', 'bot'],
     input, volume, startRecognition, disconnected, error,
     allowed: id => !blocked.has(id), utterance: (...args) => incoming.push(args),
+    ...hooks,
   });
   t.after(() => voice.destroy());
   const connection = getVoiceConnection('guild')!;
@@ -639,6 +641,45 @@ test('voice distinguishes lost media followed by silence from silence transmitte
   assert.equal(incoming.length, 0);
   assert.ok(input.mock.calls.some(({ arguments: [id, state] }) => id === 'speaker' && state === 'unreadable'));
   assert.ok(input.mock.calls.some(({ arguments: [id, state] }) => id === 'other' && state === 'silent'));
+});
+
+test('a microphone holds playback up to segmentation or stream loss even without streaming ASR', async t => {
+  mockRefreshableTimers(t);
+  mockDecodedFrames(t);
+  const released = t.mock.fn();
+  const speaking = t.mock.fn(() => released);
+  const { online, start, voice } = fixture(t, undefined, undefined, { speaking });
+  online();
+  const input = start('speaker')!;
+  await setImmediate();
+  for (let n = 0; n < 8; n++) input.push(tone);
+  assert.equal(speaking.mock.callCount(), 1);
+  for (let n = 0; n < 14; n++) input.push(silence);
+  assert.equal(released.mock.callCount(), 0);
+  input.push(silence);
+  assert.equal(released.mock.callCount(), 1);
+  input.push(tone);
+  assert.equal(speaking.mock.callCount(), 2);
+  voice.stopUser('speaker');
+  await setImmediate();
+  assert.equal(released.mock.callCount(), 2);
+});
+
+test('the first buffered packet waits for a quiet room, later packets do not stop', { timeout: 5000 }, async t => {
+  const ready = Promise.withResolvers<void>();
+  const gate = t.mock.fn(() => ready.promise);
+  const { online, voice, outgoing } = fixture(t, undefined, undefined, { beforePlayback: gate });
+  online();
+  const started = t.mock.fn();
+  const playback = voice.play(Buffer.concat([pcm, pcm]), new AbortController().signal, started);
+  await setImmediate();
+  assert.equal(gate.mock.callCount(), 1);
+  assert.equal(started.mock.callCount(), 0);
+  assert.equal(outgoing.length, 0);
+  ready.resolve();
+  await playback;
+  assert.equal(gate.mock.callCount(), 1);
+  assert.equal(started.mock.callCount(), 1);
 });
 
 test('voice plays 48 kHz stereo Opus in 20 ms frames, pads the tail and rejects invalid output', async t => {

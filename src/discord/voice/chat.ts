@@ -311,6 +311,11 @@ export class VoiceChat {
         allowed: id => room.connected && !!room.speakers.get(id)?.active,
         participants: () => room.speakers.keys(),
         input: (id, state) => room.speakers.get(id)?.report(inputStatus[state]),
+        speaking: id => {
+          const speaker = room.speakers.get(id);
+          if (speaker?.active) return room.playback.hold(speaker);
+        },
+        beforePlayback: signal => room.playback.waitForQuiet(signal),
         startRecognition: id => {
           const current = onSpeech(id);
           if (current) return this.speech.startRecognition?.(current.signal);

@@ -27,6 +27,8 @@ interface Hooks {
   participants(): Iterable<string>;
   volume?(): number;
   input?(userId: string, state: VoiceInput): void;
+  speaking?(userId: string): (() => void) | undefined;
+  beforePlayback?(signal: AbortSignal): Promise<void>;
   startRecognition?(userId: string): Recognition | undefined;
   utterance(userId: string, pcm: Buffer, recognition: Recognition | undefined, startedAt: number): void;
   disconnected(): void;
@@ -76,6 +78,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
   let startedAt = 0;
   let segmented = false, switched = false;
   let recognition: Recognition | undefined;
+  let stopped: (() => void) | undefined;
   let sent = 0, sentBytes = 0, previewed = false;
   let windowEnd = ASR_WINDOW_BYTES;
   let gap: NodeJS.Timeout | undefined;
@@ -113,6 +116,8 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     }
     recognition?.cancel();
     recognition = undefined;
+    stopped?.();
+    stopped = undefined;
     sent = sentBytes = 0;
     windowEnd = ASR_WINDOW_BYTES;
     previewed = false;
@@ -135,6 +140,7 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     clearTimeout(utteranceEnd);
     clearTimeout(gap);
     recognition?.cancel();
+    stopped?.();
     decoder.delete();
   });
   stream.on('data', (packet: Buffer) => {
@@ -165,7 +171,10 @@ function listen(stream: AudioReceiveStream, userId: string, hooks: Hooks, stats:
     if (rms > Math.max(MIN_RMS, Math.min(100, peakRms * 0.05))) {
       // A question can start during the silence wait. Timestamp the first
       // voiced frame, excluding pre-roll and retaining it across short pauses.
-      if (!voiced) startedAt = performance.now();
+      if (!voiced) {
+        startedAt = performance.now();
+        stopped = hooks.speaking?.(userId);
+      }
       // A few quiet packets can precede a gap. They keep the subscription
       // alive but must not restart the silence wait for this utterance.
       if (utteranceEnd) utteranceEnd.refresh();
@@ -203,6 +212,8 @@ async function* packets(pcm: Output, hooks: Hooks, signal: AbortSignal, idle: No
   let gaps = 0, missing = 0, longest = 0;
   try {
     for await (const frame of bufferedPlaybackFrames(pcm, signal, () => missedFrames() > 0)) {
+      // A participant may have started talking while TTS or buffering was in flight.
+      if (previous === undefined && hooks.beforePlayback) await hooks.beforePlayback(signal);
       signal.throwIfAborted();
       idle.refresh();
       const percent = hooks.volume?.() ?? 100;

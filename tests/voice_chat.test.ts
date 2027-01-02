@@ -1636,6 +1636,45 @@ async function playbackFixture(t: TestContext) {
   return { f, message, voice: message.voice };
 }
 
+test('send_message accepts speech immediately but waits for all talkers and replaces a held reply', async t => {
+  const { f, message, voice } = await playbackFixture(t);
+  const client = f.client as unknown as Client;
+  const { channelId, requesterId } = message;
+  const request: ActiveRequest = {
+    kind: 'voice', channelId, requesterId, voice: { ...voice, sourceId: message.id },
+    model: 'test', queue: [], meter: { sent: 0, sentMessages() {} },
+  };
+  const history: string[] = [];
+  observeReplies(client, (_channel, _user, _source, _id, text) => history.push(text));
+  const first = f.hooks.speaking!('1')!, other = f.hooks.speaking!('2')!;
+  const send = (content: string) => sendDiscordMessage(client, { channelId, content }, request);
+  assert.equal((await send('古い答え。')).voiceQueued, true);
+  first();
+  first();
+  await setImmediate();
+  assert.equal(f.transport.play.mock.callCount(), 0);
+  assert.equal((await send('新しい答え。')).voiceQueued, true);
+  await setImmediate();
+  assert.deepEqual(history, []);
+  assert.deepEqual(f.played, []);
+  f.move('2', null);
+  other();
+  await setImmediate();
+  assert.deepEqual(f.played, ['新しい答え。']);
+  assert.deepEqual(history, f.played);
+});
+
+test('stop_speaking cancels a held reply without waiting for the microphone', async t => {
+  const { f, voice } = await playbackFixture(t);
+  const release = f.hooks.speaking!('1')!;
+  const held = playback(voice, '中止。');
+  assert.equal(voice.stopSpeaking!(), true);
+  assert.equal(await held, false);
+  release();
+  assert.equal(await playback(voice, '再開。'), true);
+  assert.deepEqual(f.played, ['再開。']);
+});
+
 test('voice delivery distinguishes rejected text, immediate acceptance and duplicates before playback ends', async t => {
   const { f, message, voice } = await playbackFixture(t);
   const client = f.client as unknown as Client;

@@ -28,10 +28,42 @@ const interrupted = '返事の読み上げを中断しました。';
 export class PlaybackQueue {
   private playing?: Playback;
   private waiting: Playback[] = [];
+  private talking = 0;
+  private resume?: () => void;
 
   constructor(private readonly output: Output) {}
 
   get busy() { return !!this.playing; }
+
+  // The player is shared. Each microphone holds it independently until
+  // segmentation, stream loss or departure, including with offline ASR.
+  hold(speaker: Speaker) {
+    this.talking++;
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      speaker.signal.removeEventListener('abort', release);
+      this.talking--;
+      if (!this.talking) this.resume?.();
+    };
+    speaker.signal.addEventListener('abort', release, { once: true });
+    return release;
+  }
+
+  async waitForQuiet(signal: AbortSignal) {
+    while (this.talking) {
+      signal.throwIfAborted();
+      const ready = Promise.withResolvers<void>();
+      const release = () => ready.resolve();
+      this.resume = release;
+      signal.addEventListener('abort', release, { once: true });
+      await ready.promise;
+      signal.removeEventListener('abort', release);
+      this.resume = undefined;
+    }
+    signal.throwIfAborted();
+  }
 
   forTurn(speaker: Speaker) {
     let last: { text: string; playback: Playback } | undefined;
@@ -123,6 +155,11 @@ export class PlaybackQueue {
       let stage = '音声合成';
       let played = false;
       try {
+        if (signal.aborted || !speaker.active) continue;
+        if (this.talking) {
+          speaker.report('参加者が話し終わるのを待っています。');
+          await this.waitForQuiet(signal);
+        }
         if (signal.aborted || !speaker.active) continue;
         // A change during playback takes effect at the next reply boundary.
         const tts = this.output.synthesis();
