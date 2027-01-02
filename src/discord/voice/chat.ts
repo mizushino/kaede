@@ -1,4 +1,4 @@
-import { MessageType, type Client, type Guild, type Message, type VoiceChannel, type VoiceState } from 'discord.js';
+import { ChannelType, MessageType, type Client, type Guild, type Message, type VoiceChannel, type VoiceState } from 'discord.js';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { apiVoice, localVoiceName } from '../../core/config.js';
@@ -231,6 +231,14 @@ export class VoiceChat {
 
   private cancelPendingJoins(guildId: string) {
     for (const join of this.pendingJoins) if (join.guildId === guildId) this.pendingJoins.delete(join);
+  }
+
+  async joinFromMention(guild: Guild, userId: string) {
+    const channel = guild.voiceStates.cache.get(userId)?.channel;
+    if (channel?.type !== ChannelType.GuildVoice) return false;
+    // Only an explicit /voice join can clear a saved recognition opt-out.
+    if (this.legacyOptOuts.get(guild.id)?.includes(userId)) return false;
+    return await this.join(channel, userId) === joined;
   }
 
   async join(channel: VoiceChannel, userId: string) {

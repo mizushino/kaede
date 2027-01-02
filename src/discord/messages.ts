@@ -11,7 +11,7 @@ import type { VoiceChat } from './voice/chat.js';
 
 export interface MessageContext {
   filter: ResponseFilter;
-  voice?: Pick<VoiceChat, 'textHandler'>;
+  voice?: Pick<VoiceChat, 'textHandler' | 'joinFromMention'>;
   model: string;
   temp: string;
   growth?: GrowthChannels;
@@ -43,7 +43,16 @@ export async function receive(ctx: MessageContext, message: Message) {
   const inCall = ctx.voice?.textHandler(message);
   // A direct answer to a spoken question needs no mention or keyword.
   if (inCall && ctx.filter.getEffectiveMode(message.channelId) !== 'off' && inCall.answer()) return;
-  if (!ctx.filter.shouldRespond(message, message.client.user.id, !!inCall)) return;
+  const botId = message.client.user.id;
+  if (!ctx.filter.shouldRespond(message, botId, !!inCall)) return;
+  // A reply ping or a quoted invitation must never start voice recognition.
+  if (ctx.voice && message.guild && !message.attachments.size &&
+      /^<@!?(\d+)>\s*通話に(?:来|き)て[！!。]*$/u.exec(message.content.trim())?.[1] === botId &&
+      message.mentions.users.has(botId)) {
+    const joined = await ctx.voice.joinFromMention(message.guild, message.author.id);
+    await message.react(joined ? '🎙️' : '❌').catch(() => {});
+    return;
+  }
   if (inCall) return inCall.submit();
 
   await processConversation(ctx, {

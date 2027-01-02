@@ -165,12 +165,80 @@ function callChat(t: TestContext, f: ReturnType<typeof fixture>) {
   } as unknown as MessageContext;
   let id = 100;
   const post = (content: string, user = '1', extra = {}) => receive(ctx, {
-    id: String(id++), type: MessageType.Default, guildId: f.guild.id, client: f.client,
+    id: String(id++), type: MessageType.Default, guildId: f.guild.id, guild: f.guild, client: f.client,
     channel: f.channel, channelId: f.channel.id, author: { id: user, username: 'user-' + user, bot: user === '99' },
     attachments: new Map(), mentions: { users: new Map() }, content, ...extra,
   } as unknown as Message);
   return { post, text, filter };
 }
+
+test('a direct invitation joins the author’s call once and uses reactions without starting an AI turn', async t => {
+  const f = fixture(t);
+  const { post, text } = callChat(t, f);
+  const react = t.mock.fn(async (_emoji: string) => {});
+  const mention = { mentions: { users: new Map([['99', f.client.user]]) }, react };
+  const fromText = { ...mention, channelId: '789', channel: { id: '789' }, id: '1000' };
+  await post('<@99> 通話に来て', '2', fromText);
+  await post('<@99> 通話に来て', '2', fromText);
+  assert.equal(f.connect.mock.calls[0].arguments[0], f.channel);
+  assert.equal(f.hooks.allowed('2'), true);
+  await post(' <@!99>通話にきて！ ', '2', mention);
+  f.move('3', { ...f.channel, id: '888' } as VoiceChannel);
+  await post('<@99> 通話に来て', '3', mention);
+  assert.deepEqual(react.mock.calls.map(c => c.arguments[0]), ['🎙️', '🎙️', '❌']);
+  assert.equal(f.connect.mock.callCount(), 1);
+  assert.equal(f.transport.destroy.mock.callCount(), 0);
+  assert.equal(f.send.mock.callCount(), 0);
+  assert.equal(f.conversation.mock.callCount(), 0);
+  assert.equal(text.mock.callCount(), 0);
+  await post('こんにちは', '2');
+  await setImmediate();
+  assert.deepEqual(f.played, ['返事こんにちは。']);
+});
+
+test('automatic joining requires an explicit standalone mention of this bot in an enabled channel', async t => {
+  const f = fixture(t);
+  const { post, filter, text } = callChat(t, f);
+  const react = t.mock.fn(async () => {});
+  const mention = { mentions: { users: new Map([['99', f.client.user]]) }, react };
+  const invite = '<@99> 通話に来て';
+  filter.setOverride(f.channel.id, 'all');
+  await post('通話に来て', '1', { type: MessageType.Reply, mentions: { users: new Map(), repliedUser: f.client.user } });
+  await post('<@88> 通話に来て', '1', mention);
+  await post(invite, '1', { react });
+  await post('> ' + invite, '1', mention);
+  await post(invite + 'って言えばいい？', '1', mention);
+  assert.equal(text.mock.callCount(), 5);
+  await post(invite, '99', mention);
+  await post(invite, '1', { ...mention, webhookId: '555' });
+  filter.setOverride(f.channel.id, 'off');
+  await post(invite, '1', mention);
+  assert.equal(text.mock.callCount(), 5);
+  assert.equal(react.mock.callCount(), 0);
+  assert.equal(f.connect.mock.callCount(), 0);
+});
+
+test('mention invitations require ordinary voice membership and preserve legacy opt-outs', async t => {
+  const f = fixture(t);
+  const file = seedLegacyOptOut(f, '2');
+  const { post, text } = callChat(t, f);
+  const react = t.mock.fn(async (_emoji: string) => {});
+  const invite = (id: string) => post('<@99> 通話に来て', id, { mentions: { users: new Map([['99', f.client.user]]) }, react });
+  f.move('3', { ...f.channel, id: '888', type: ChannelType.GuildStageVoice } as unknown as VoiceChannel);
+  await invite('4');
+  await invite('3');
+  await invite('2');
+  assert.equal(f.connect.mock.callCount(), 0);
+  react.mock.mockImplementationOnce(async () => { throw new Error('Missing permissions'); });
+  await invite('1');
+  assert.equal(f.hooks.allowed('1'), true);
+  await invite('2');
+  assert.equal(f.hooks.allowed('2'), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { [f.guild.id]: ['2'] });
+  assert.deepEqual(react.mock.calls.map(c => c.arguments[0]), ['❌', '❌', '❌', '🎙️', '❌']);
+  assert.equal(text.mock.callCount(), 0);
+  assert.equal(f.conversation.mock.callCount(), 0);
+});
 
 test('a muted participant can type during playback and get a single spoken reply with the original source', async t => {
   const f = fixture(t);
