@@ -9,7 +9,7 @@ import type { VoiceReferences } from './references.js';
 import { launchWorker, SpeechWorker, type WorkerPipe } from './worker.js';
 import { RemoteTTS } from './remote_tts.js';
 
-// A stream belongs to one utterance. Only finish can release text to the caller.
+// A stream belongs to one utterance. Only finish returns an authoritative transcript.
 export interface Recognition {
   push(pcm: Buffer, preview?: boolean): void;
   finish(): Promise<string | undefined>;
@@ -28,7 +28,7 @@ export interface Speech extends Synthesis {
   readonly localDevice?: 'CPU' | 'GPU';
   forVoice(voice: string): Synthesis;
   ready(signal: AbortSignal): Promise<void>;
-  startRecognition?(signal: AbortSignal): Recognition | undefined;
+  startRecognition?(signal: AbortSignal, sentence?: (prefix: string) => void): Recognition | undefined;
   transcribe(pcm: Buffer, signal: AbortSignal): Promise<string>;
   close(): void;
 }
@@ -120,7 +120,7 @@ export function createSpeech(env: NodeJS.ProcessEnv = process.env, root = proces
     async ready(signal) {
       await Promise.all([asr.ready(signal), tts.ready(signal)]);
     },
-    startRecognition: signal => asr.startRecognition(signal),
+    startRecognition: (signal, sentence) => asr.startRecognition(signal, sentence),
     transcribe: (pcm, signal) => asr.transcribe(pcm, signal),
     stream: (text, signal, emit) => tts.stream(text, signal, emit),
     synthesize: (text, signal) => tts.synthesize(text, signal),
@@ -187,11 +187,12 @@ export class LocalASR extends SpeechWorker<boolean> {
     return result;
   }
 
-  startRecognition(signal: AbortSignal): Recognition | undefined {
+  startRecognition(signal: AbortSignal, sentence?: (prefix: string) => void): Recognition | undefined {
     const worker = this.worker;
     if (!worker?.status || signal.aborted) return;
     let closed = false, finishing = false, pending = 0;
     let latestPreview: Promise<string> | undefined;
+    let emitted = '';
     const id = String(++this.nextId);
     const current = () => this.worker === worker;
     const stream = { id, valid: () => !closed && current() };
@@ -214,7 +215,18 @@ export class LocalASR extends SpeechWorker<boolean> {
         const request = this.request(preview ? 'asr_preview' : 'asr_push', signal, pcm.toString('base64'), stream);
         // Replace the promise on push so a late preview cannot overwrite resumed speech.
         latestPreview = preview ? request : undefined;
-        void request.then(result => { if (!preview && result !== 'ok') cancel(); }, cancel)
+        void request.then(result => {
+          if (preview || result === 'ok' || closed || finishing || !current()) return;
+          if (!result.startsWith('partial:')) return cancel();
+          if (!sentence) return;
+          const text = result.slice(8);
+          const stop = text.search(/[。｡！？!?][^。｡！？!?]*$/u);
+          if (stop < 0) return;
+          const prefix = text.slice(0, stop + 1).trim();
+          if (prefix === emitted || !/[\p{L}\p{N}]/u.test(prefix)) return;
+          emitted = prefix;
+          sentence(prefix);
+        }).catch(cancel)
           .finally(() => { pending--; });
       },
       finish: async () => {

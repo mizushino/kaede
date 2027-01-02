@@ -81,8 +81,10 @@ class ASR:
         if final:
             text = cached if cached is not None else session.flush()
             return text.strip() if audible else ""
+        advanced = False
         while session.ready():
             session.step()
+            advanced = True
         if preview and cached is None:
             # Flush only a snapshot during a possible pause. Share the
             # ONNX runtime and read-only weights, never mutable decoder state.
@@ -99,4 +101,8 @@ class ASR:
         self._streams[key] = session, size, audible, cached
         if preview:
             return cached.strip() if audible else ""
+        # Only the live decoder has seen real continuation audio. A flushed
+        # snapshot may invent an ending in the middle of a short pause.
+        if advanced and audible:
+            return session.text.strip()
         return None

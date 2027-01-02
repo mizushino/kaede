@@ -28,10 +28,11 @@ warm.flush.assert_called_once()
 assert (warm.chunk, warm.chunk_samples, warm.left, warm.left_samples) == (7, 8960, 21, 26880)
 model.make_stream_session.assert_called_with(mode="intended", right=8)
 a.ready.side_effect = [True, True, False, False]
+a.text = " 最初。続き "
 b.ready.return_value = False
 a.flush.return_value = " 最後まで "
 b.flush.return_value = "別の発話"
-assert call("asr_push") == "ok"
+assert call("asr_push") == "partial:最初。続き"
 assert a.step.call_count == 2
 a.flush.assert_not_called()
 assert call("asr_push", "b") == call("asr_push") == "ok"

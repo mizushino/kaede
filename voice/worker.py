@@ -37,7 +37,9 @@ def respond(request, asr):
             asr.cancel(key)
             raise
         result = asr.stream(key, pcm, final, preview=op == "asr_preview")
-        return "ok" if op == "asr_push" else result[:1000]
+        if op == "asr_push":
+            return "partial:" + result[:1000] if result else "ok"
+        return result[:1000]
     data = request["data"]
     if op == "asr":
         return asr.transcribe(decode_pcm(data)).strip()[:1000]

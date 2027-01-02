@@ -118,7 +118,8 @@ function fixture(t: TestContext, streaming = true) {
         const text = Buffer.from(data, 'base64').toString();
         if (text === 'fail') return console.log('null');
         streams.set(id, (streams.get(id) ?? '') + text);
-        return console.log(JSON.stringify(op === 'asr_preview' ? streams.get(id).trim().slice(0, 1000) : 'ok'));
+        return console.log(JSON.stringify(op === 'asr_preview' ? streams.get(id).trim().slice(0, 1000) :
+          'partial:' + streams.get(id)));
       }
       if (op === 'asr') {
         const text = Buffer.from(data, 'base64').toString();
@@ -136,6 +137,28 @@ function fixture(t: TestContext, streaming = true) {
   t.after(() => speech.close());
   return { launch, speech, signal: AbortSignal.timeout(5000) };
 }
+
+test('only newly completed live sentences are offered, never a pause preview or a cancelled stream', async t => {
+  const { speech, signal } = fixture(t);
+  await speech.ready(signal);
+  const prefixes: string[] = [];
+  const input = speech.startRecognition(signal, prefix => prefixes.push(prefix))!;
+  const flush = () => speech.transcribe(Buffer.from('sync'), signal);
+  input.push(Buffer.from('明日の予定を'));
+  input.push(Buffer.from('教えて。やっ'));
+  input.push(Buffer.from('ぱり'));
+  input.push(Buffer.from('今日は？続き！ま'));
+  await flush();
+  assert.deepEqual(prefixes, ['明日の予定を教えて。', '明日の予定を教えて。やっぱり今日は？続き！']);
+  input.push(Buffer.from('たね。'), true);
+  await flush();
+  assert.equal(await input.finish(), '明日の予定を教えて。やっぱり今日は？続き！またね。');
+  const cancelled = speech.startRecognition(signal, prefix => prefixes.push(prefix))!;
+  cancelled.push(Buffer.from('取消。'));
+  cancelled.cancel();
+  await flush();
+  assert.equal(prefixes.length, 2);
+});
 
 test('streamed speakers stay isolated through resumed speech, a failed push and cancellation', async t => {
   const { speech, signal, launch } = fixture(t);
