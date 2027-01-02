@@ -54,7 +54,7 @@ function json(res: ServerResponse, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
-function publicTurn({ id, question, answer, time }: Turn) { return { id, question, answer, time }; }
+function publicTurn({ id, question, answer, time, motion }: Turn) { return { id, question, answer, time, motion }; }
 const sessionAge = 6 * 3600;
 const chat = z.strictObject({ question: z.string().trim().min(1).max(1500), voice: z.boolean() });
 const playback = z.strictObject({ id: z.uuid() });

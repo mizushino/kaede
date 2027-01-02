@@ -3,7 +3,7 @@ import { listen, mouth, play, unlockAudio } from './audio.js';
 const $ = id => document.getElementById(id);
 const icon = (button, name) => button.querySelector('use').setAttribute('href', '#' + name);
 const output = (id, text) => { $(id).textContent = text; };
-let room, call, playback, busy = false, read = false, hasVoice;
+let room, avatar, call, playback, busy = false, read = false, hasVoice;
 const time = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit' });
 
 async function api(path, data = {}, signal = room?.signal) {
@@ -46,7 +46,7 @@ function append(turn, restored = false) {
     btn.setAttribute('aria-label', btn.title);
     btn.onclick = () => {
       if (playback?.button === btn) return stopPlay();
-      if (!busy && !call) void speak(turn.id, btn);
+      if (!busy && !call) void speak(turn, btn);
     };
     meta.append(btn);
   }
@@ -72,11 +72,12 @@ function enter(data) {
   output('loading', 'わかばを呼んでいます…');
   data.turns.forEach(turn => append(turn, true));
   bottom();
-  import('./avatar.js').then(async ({ mount }) => {
+  avatar = import('./avatar.js').then(async ({ mount }) => {
     if (signal.aborted) return;
-    await mount($('stage'), signal, mouth);
+    const perform = await mount($('stage'), signal, mouth);
     if (signal.aborted) return;
     $('loading').hidden = true;
+    return perform;
   }).catch(() => {
     if (!signal.aborted) output('loading', '3D表示には WebGL 2 が必要です');
   });
@@ -85,6 +86,7 @@ function leave(reason = '') {
   hangup();
   room?.abort();
   room = undefined;
+  avatar = undefined;
   $('messages').replaceChildren();
   $('question').value = '';
   update();
@@ -122,8 +124,15 @@ $('question').onkeydown = e => {
   }
 };
 function status(text) { output('voiceState', text); }
-function stopPlay() { playback?.abort(); }
-async function speak(id, button) {
+function gesture(motion) {
+  // A fast answer may arrive while the GLB is still loading.
+  avatar?.then(perform => perform?.(motion));
+}
+function stopPlay() {
+  playback?.abort();
+  gesture(undefined);
+}
+async function speak(turn, button) {
   stopPlay();
   const action = playback = new AbortController();
   const signal = AbortSignal.any([room.signal, action.signal]);
@@ -133,13 +142,18 @@ async function speak(id, button) {
   button.setAttribute('aria-label', '再生を停止');
   $('skip').hidden = false;
   if (call) status('声を準備中…');
+  let started = false;
   try {
     await unlockAudio();
-    const stream = await api('audio', { id }, signal);
+    const stream = await api('audio', { id: turn.id }, signal);
     signal.throwIfAborted();
-    if (call) status('わかばが話しています');
-    await play(stream, signal);
+    await play(stream, signal, () => {
+      started = true;
+      gesture(turn.motion);
+      if (call) status('わかばが話しています');
+    });
   } catch (e) {
+    if (!signal.aborted && !started) gesture(turn.motion);
     if (!signal.aborted) output('error', message(e));
   } finally {
     icon(button, 'speaker');
@@ -187,7 +201,9 @@ async function send(question, voice = false) {
     update();
     bottom();
   }
-  if (turn && !signal.aborted && (voice || read)) await speak(turn.id, button);
+  if (!turn || signal.aborted) return;
+  if (voice || read) await speak(turn, button);
+  else gesture(turn.motion);
 }
 $('compose').onsubmit = e => { e.preventDefault(); void send($('question').value.trim()); };
 for (const btn of $('suggestions').children) btn.onclick = () => void send(btn.textContent);

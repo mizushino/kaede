@@ -23,7 +23,7 @@ export function mouth(dt) {
 
 // Accumulate network fragments and schedule continuous PCM on the browser clock.
 // One analyser per reply keeps the previous vowel out of the next playback.
-export async function play(body, signal) {
+export async function play(body, signal, onStart) {
   signal.throwIfAborted();
   const analyser = context.createAnalyser();
   analyser.fftSize = context.sampleRate > 64000 ? 4096 : 2048;
@@ -62,8 +62,10 @@ export async function play(body, signal) {
         const node = context.createBufferSource();
         node.buffer = block;
         node.connect(analyser);
+        const first = !cursor;
         cursor = Math.max(context.currentTime + .025, cursor);
         node.start(cursor);
+        if (first) onStart?.();
         cursor += block.duration;
       }
       if (done) break;

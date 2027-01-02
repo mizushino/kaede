@@ -118,8 +118,12 @@ test('Web refreshes the character without passing any Discord content or tools t
     assert.doesNotMatch(JSON.stringify(options), /private-chat|private-token/);
     assert.equal(body.store, false);
     assert.deepEqual(body.tools, []);
+    assert.equal(body.text.format.type, 'json_schema');
+    assert.equal(body.text.format.strict, true);
     return Response.json({ status: 'completed', output: [{
-      type: 'message', content: [{ type: 'output_text', text: '[calm] わかばです。' }],
+      type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+        reply: '[calm] わかばです。', motion: { durationMs: 1200, tracks: [] },
+      }) }],
     }] });
   });
   for (name of ['original', 'changed']) {
@@ -127,5 +131,6 @@ test('Web refreshes the character without passing any Discord content or tools t
     const turn = await assistant.reply([], '名前は？', true, new AbortController().signal);
     assert.equal(turn.answer, 'わかばです。');
     assert.equal(turn.speech, '[calm] わかばです。');
+    assert.equal(turn.motion, undefined);
   }
 });
