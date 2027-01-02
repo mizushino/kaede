@@ -111,10 +111,12 @@ export class ResponseFilter {
     return true;
   }
 
-  shouldRespond(message: Message, botUserId: string): boolean {
+  shouldRespond(message: Message, botUserId: string, inCall = false): boolean {
     const mode = this.getEffectiveMode(message.channel.id);
     if (mode === 'off') return false;
     if (mode === 'all') return true;
+    // Participants can type instead of speaking. An explicit /watch still wins.
+    if (inCall && mode === 'mention' && !this.getOverride(message.channel.id)) return true;
 
     // Mention or reply-to-bot always passes.
     const mentioned = botUserId

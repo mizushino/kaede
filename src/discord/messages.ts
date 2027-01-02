@@ -7,9 +7,11 @@ import type { GrowthChannels, GrowthStore } from '../growth/store.js';
 import { logger } from '../core/logger.js';
 import { canManageChannel } from '../security/admin.js';
 import type { ResponseFilter } from './response_filter.js';
+import type { VoiceChat } from './voice/chat.js';
 
 export interface MessageContext {
   filter: ResponseFilter;
+  voice?: Pick<VoiceChat, 'textHandler'>;
   model: string;
   temp: string;
   growth?: GrowthChannels;
@@ -38,7 +40,11 @@ export async function receive(ctx: MessageContext, message: Message) {
   if (consumeQuestionReply(message)) return;
   const watch = textWatch(message, ctx.filter);
   if (watch) { await watch; return; }
-  if (!ctx.filter.shouldRespond(message, message.client.user.id)) return;
+  const inCall = ctx.voice?.textHandler(message);
+  // A direct answer to a spoken question needs no mention or keyword.
+  if (inCall && ctx.filter.getEffectiveMode(message.channelId) !== 'off' && inCall.answer()) return;
+  if (!ctx.filter.shouldRespond(message, message.client.user.id, !!inCall)) return;
+  if (inCall) return inCall.submit();
 
   await processConversation(ctx, {
     id: message.id, channelId: message.channelId,
@@ -47,8 +53,7 @@ export async function receive(ctx: MessageContext, message: Message) {
   }, message.guildId ?? undefined, message.attachments);
 }
 
-// Voice participation replaces the text watch/mention filter. Both inputs use the
-// same growth profile, session routing, prompt, tools and delivery pipeline.
+// Speech and chat share the same growth profile, session routing and tools.
 export async function processConversation(
   ctx: Pick<MessageContext, 'agent' | 'growth' | 'temp' | 'model'>,
   message: IncomingMessage & { requesterId: string },

@@ -226,7 +226,7 @@ test('Copilot and MCP expose the same voice controls with an optional interrupt 
   assert.deepEqual(contracts.find(t => t.name === 'stop_speaking')?.inputSchema.properties, {});
 });
 
-test('spoken and typed turns share history and model but reply only in the original medium', async t => {
+test('spoken turns and ordinary chat outside a call share history and reply in their original medium', async t => {
   const channel = Object.create(VoiceChannel.prototype);
   const delivered: { content: string; reply?: { messageReference: string } }[] = [];
   channel.send = async (payload: typeof delivered[number]) => {

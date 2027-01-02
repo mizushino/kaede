@@ -64,7 +64,7 @@ export class DiscordBot extends Bot {
 
   private messageContext(): MessageContext {
     return {
-      filter: this.responseFilter, growth: this.growth?.channels, temp: this.temporaryDir, model: this.model,
+      filter: this.responseFilter, voice: this.voice, growth: this.growth?.channels, temp: this.temporaryDir, model: this.model,
       duplicate: id => this.isDuplicate(id),
       agent: (channel, guild) => this.getOrCreateAgent(channel, guild),
     };
@@ -202,8 +202,8 @@ export class DiscordBot extends Bot {
         const { VoiceChat } = await import('./voice/chat.js');
         if (this.shuttingDown) return;
         logger.log(`[Voice] 発話終了と判定する無音時間は ${voiceSilenceMs()} ms です。`);
-        this.voice = new VoiceChat(this.discord, (message, guildId) =>
-          processConversation(this.messageContext(), message, guildId),
+        this.voice = new VoiceChat(this.discord, (message, guildId, attachments) =>
+          processConversation(this.messageContext(), message, guildId, attachments),
           undefined, undefined, async (channel, guild, _user, signal) => {
             const prefillCopilot = this.providerType === 'copilot' && process.env.COPILOT_PROVIDER_BASE_URL;
             if (this.providerType !== 'codex' && !prefillCopilot) return;

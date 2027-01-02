@@ -6,12 +6,13 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
-  ApplicationCommandOptionType, ChannelType, InteractionContextType, MessageFlags, PermissionFlagsBits,
-  type AutocompleteInteraction, type ChatInputCommandInteraction, type Client, VoiceChannel,
+  ApplicationCommandOptionType, ChannelType, InteractionContextType, MessageFlags, MessageType, PermissionFlagsBits,
+  type AutocompleteInteraction, type ChatInputCommandInteraction, type Client, type Message, VoiceChannel,
 } from 'discord.js';
 import { PromptLoader } from '../src/core/prompts.js';
+import type { Agent } from '../src/core/bot.js';
 import { logger } from '../src/core/logger.js';
-import { queueSpeech, type VoiceTurn } from '../src/core/messages.js';
+import { queueSpeech, type IncomingMessage, type VoiceTurn } from '../src/core/messages.js';
 import { hasDiscordOutcome, type ActiveRequest } from '../src/core/queue_state.js';
 import { observeReplies, sendDiscordMessage } from '../src/discord/delivery.js';
 import { complete, definitions, dispatch } from '../src/discord/commands/index.js';
@@ -21,6 +22,9 @@ import { irodoriTranscript } from '../src/discord/voice/irodori.js';
 import type { connectVoice } from '../src/discord/voice/transport.js';
 import { createSpeech, LocalASR, type Speech } from '../src/discord/voice/speech.js';
 import { askDiscordQuestion } from '../src/discord/questions.js';
+import { processConversation, receive, type MessageContext } from '../src/discord/messages.js';
+import { ResponseFilter } from '../src/discord/response_filter.js';
+import { GrowthChannels } from '../src/growth/store.js';
 import { mockRefreshableTimers } from './fixtures/voice_timers.js';
 
 type Warmup = NonNullable<ConstructorParameters<typeof VoiceChat>[4]>;
@@ -145,6 +149,157 @@ function seedLegacyOptOut(f: ReturnType<typeof fixture>, user: string) {
   f.restart();
   return file;
 }
+
+function callChat(t: TestContext, f: ReturnType<typeof fixture>) {
+  process.env.RESPONSE_MODE = 'mention';
+  const filter = new ResponseFilter(f.workspace);
+  const text = t.mock.fn(async (_message: IncomingMessage) => {});
+  const seen = new Set<string>();
+  const ctx = {
+    filter, voice: f.voice, agent: async () => ({ processMessage: text }),
+    duplicate(id: string) {
+      if (seen.has(id)) return true;
+      seen.add(id);
+      return false;
+    },
+  } as unknown as MessageContext;
+  let id = 100;
+  const post = (content: string, user = '1', extra = {}) => receive(ctx, {
+    id: String(id++), type: MessageType.Default, guildId: f.guild.id, client: f.client,
+    channel: f.channel, channelId: f.channel.id, author: { id: user, username: 'user-' + user, bot: user === '99' },
+    attachments: new Map(), mentions: { users: new Map() }, content, ...extra,
+  } as unknown as Message);
+  return { post, text, filter };
+}
+
+test('a muted participant can type during playback and get a single spoken reply with the original source', async t => {
+  const f = fixture(t);
+  f.move('2', f.channel, { mute: true });
+  await f.command('join');
+  const { post, text } = callChat(t, f);
+  const playing = Promise.withResolvers<void>();
+  f.transport.play.mock.mockImplementationOnce(async (_audio, signal) => {
+    playing.resolve();
+    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  f.talk('最初の質問');
+  await playing.promise;
+  const attachments = new Map([['file', { name: 'photo.png' }]]);
+  const reply = { id: '555', type: MessageType.Reply, reference: { messageId: '444' }, attachments };
+  await post('これは何', '2', reply);
+  await post('これは何', '2', reply);
+  await setImmediate();
+  assert.equal(f.conversation.mock.callCount(), 2);
+  const [turn, guild, files] = f.conversation.mock.calls[1].arguments;
+  assert.equal(guild, '123');
+  assert.equal(files, attachments);
+  assert.deepEqual([turn.id, turn.replyToMessageId, turn.requesterId, turn.author, turn.channelId, turn.kind, turn.content],
+    ['555', '444', '2', 'user-2', '456', 'voice', 'これは何']);
+  assert.ok(turn.voice.typed && turn.voice.irodori);
+  assert.equal((f.speech.transcribe as any).mock.callCount(), 1);
+  assert.deepEqual(f.played, ['返事これは何。']);
+  assert.match(await f.command('status', '2'), /ミュート.*再生しました/);
+  assert.equal(text.mock.callCount(), 0);
+  assert.equal(f.send.mock.callCount(), 0);
+  f.move('2', null);
+  assert.equal(turn.voice.signal.aborted, true);
+  assert.equal(queueSpeech(turn.voice, '遅れた返事').status, 'unavailable');
+});
+
+test('only enrolled participants in the connected channel route to voice, even with a shared session', async t => {
+  const f = fixture(t);
+  seedLegacyOptOut(f, '3');
+  const { post, text, filter } = callChat(t, f);
+  filter.setOverride(f.channel.id, 'all');
+  filter.setOverride('999', 'all');
+  const ready = Promise.withResolvers<void>();
+  f.transport.ready.mock.mockImplementationOnce(() => ready.promise);
+  const joining = f.command('join');
+  await setImmediate();
+  await post('接続中');
+  ready.resolve();
+  await joining;
+  await post('別チャンネル', '1', { channel: { id: '999' }, channelId: '999' });
+  await post('別サーバー', '1', { guildId: '888' });
+  await post('認識停止中', '3');
+  await post('通話外', '4');
+  await post('Bot', '99');
+  await post('Webhook', '1', { webhookId: '5' });
+  await post('通話中');
+  f.voice.leave(f.guild.id);
+  await post('通話終了後');
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['通話中']);
+  assert.deepEqual(text.mock.calls.map(c => c.arguments[0].content),
+    ['接続中', '別チャンネル', '別サーバー', '認識停止中', '通話外', '通話終了後']);
+});
+
+test('call chat honors explicit watch modes and only accepted input refreshes the idle timer', async t => {
+  mockRefreshableTimers(t);
+  const f = fixture(t);
+  await f.command('join');
+  const { post, filter, text } = callChat(t, f);
+  const mentioned = { mentions: { users: new Map([['99', f.client.user]]) } };
+  t.mock.timers.tick(599_000);
+  await post('マイクなし');
+  await setImmediate();
+  t.mock.timers.tick(1000);
+  assert.equal(f.transport.destroy.mock.callCount(), 0);
+  filter.setOverride(f.channel.id, 'mention');
+  await post('対象外');
+  await post('呼びかけ', '1', mentioned);
+  filter.setOverride(f.channel.id, 'keyword', ['質問']);
+  await post('対象外');
+  await post('質問です');
+  await setImmediate();
+  t.mock.timers.tick(599_000);
+  const react = t.mock.fn(async () => {});
+  await post('!watch off', '3', { react });
+  assert.equal(react.mock.callCount(), 1);
+  await post('停止中', '1', mentioned);
+  t.mock.timers.tick(1000);
+  assert.equal(f.transport.destroy.mock.callCount(), 1);
+  assert.deepEqual(f.conversation.mock.calls.map(c => c.arguments[0].content), ['マイクなし', '呼びかけ', '質問です']);
+  assert.equal(text.mock.callCount(), 0);
+});
+
+test('only the original participant can answer a spoken clarification in chat, in the same voice history', async t => {
+  const f = fixture(t);
+  await f.command('join');
+  const { post, filter, text } = callChat(t, f);
+  const client = f.client as unknown as Client;
+  const growth = new GrowthChannels(f.workspace, '99', async () => null);
+  observeReplies(client, (channel, user, source, id, answer) => growth.forChannel(channel).reply(user, source, id, answer));
+  const agent: Pick<Agent, 'model' | 'processMessage'> = {
+    model: 'test',
+    async processMessage(message) {
+      const { channelId, requesterId, kind, voice } = message;
+      if (requesterId !== '1') return;
+      const request = {
+        kind, channelId, requesterId, voice: { ...voice!, sourceId: message.id },
+        model: 'test', queue: [], meter: { sent: 0, sentMessages() {} },
+      };
+      const result = await askDiscordQuestion(client, request, { question: 'どの地域ですか？' }, { timeoutMs: 1000 });
+      if (result.answer === '東京！') await sendDiscordMessage(client, { channelId, content: '[calm] 晴れです。' }, request);
+    },
+  };
+  f.conversation.mock.mockImplementation((...args) =>
+    processConversation({ growth, agent: async () => agent as Agent, model: 'test', temp: f.workspace }, ...args));
+  const question = post('明日の天気は？');
+  await setImmediate();
+  assert.deepEqual(f.played, ['どの地域ですか？']);
+  await post('大阪', '2');
+  filter.setOverride(f.channel.id, 'off');
+  await post('北海道');
+  filter.setOverride(f.channel.id, 'mention');
+  await post('東京！');
+  await question;
+  await setImmediate();
+  assert.deepEqual(f.played, ['どの地域ですか？', '晴れです。']);
+  assert.deepEqual(growth.forChannel(f.channel.id).voiceHistory('1').map(event => event.turns.map(turn => turn.text)),
+    [['明日の天気は？', 'どの地域ですか？', '東京！', '晴れです。']]);
+  assert.equal(f.conversation.mock.callCount(), 2);
+  assert.equal(text.mock.callCount(), 0);
+});
 
 test('voice is optional, guild-only, checks permissions and listens to the humans present in the call', async t => {
   const f = fixture(t);

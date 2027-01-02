@@ -37,26 +37,31 @@ const spoken = new Map<AbortSignal, PendingQuestion & { since: number }>();
 
 // Only the original participant in the same call may answer a spoken question.
 // Approval prompts never install a voice handler.
-export function consumeVoiceAnswer(channelId: string, userId: string, signal: AbortSignal, startedAt: number, text: string) {
+export function consumeVoiceAnswer(channelId: string, userId: string, signal: AbortSignal, startedAt: number, input: string | Message) {
   const match = spoken.get(signal);
   if (signal.aborted || !match || match.channelId !== channelId || match.requesterId !== userId || startedAt < match.since) return false;
-  return match.accept(text.replace(/[。！？]+$/u, '').trim() || text);
+  if (typeof input !== 'string') return isPlainAnswer(input) && match.accept(input.content);
+  return match.accept(input.replace(/[。！？]+$/u, '').trim() || input);
+}
+
+// Leave forwards, commands and messages addressed to others on the normal route.
+function isPlainAnswer(message: Message) {
+  return message.type === MessageType.Default && !message.reference && !message.attachments.size &&
+    !!message.content.trim() && !/^!watch\b/i.test(message.content.trim()) && !message.mentions?.users.size;
 }
 
 export function consumeQuestionReply(message: Message): boolean {
   if (!pending.size) return false;
-  const humanText = !message.author.bot && !message.webhookId && !message.system && !!message.content.trim();
+  const human = !message.author.bot && !message.webhookId && !message.system;
   if (message.type === MessageType.Reply) {
     const id = message.reference?.messageId;
     const question = id && pending.get(id);
     if (!question || message.channelId !== question.channelId) return false;
-    if (humanText && question.requesterId === message.author.id) question.accept(message.content);
+    if (human && message.content.trim() && question.requesterId === message.author.id) question.accept(message.content);
     return true;
   }
 
-  // Leave forwards, commands and messages addressed to others on the normal route.
-  if (!humanText || message.type !== MessageType.Default || message.reference || message.attachments.size ||
-      /^!watch\b/i.test(message.content.trim()) || message.mentions?.users.size) return false;
+  if (!human || !isPlainAnswer(message)) return false;
   let match: PendingQuestion | undefined;
   for (const question of pending.values()) {
     if (question.channelId !== message.channelId || question.requesterId !== message.author.id) continue;

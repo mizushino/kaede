@@ -12,6 +12,8 @@ export type VoicePlayback =
 /** Local callbacks, never included in the model prompt or MCP arguments. */
 export interface VoiceTurn {
   signal: AbortSignal;
+  /** The participant typed in the call's chat instead of speaking. */
+  typed?: boolean;
   /** Only Irodori v5 understands inline performance tags. */
   irodori?: boolean;
   /** A new reply interrupts. Continuations and questions wait for previous speech. */

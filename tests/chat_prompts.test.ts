@@ -100,6 +100,12 @@ test('all five providers keep the standard chat prompt compact and route by inco
         ...message, kind: 'voice', voice: { irodori: true, signal: new AbortController().signal, speak() {}, failed() {} },
       } }]);
       assert.deepEqual(payload(tagged), payload(voice));
+      const typed = agent['buildPrompt']([{ ...item, message: {
+        ...message, kind: 'voice', voice: { typed: true, irodori: true, signal: new AbortController().signal, speak() {}, failed() {} },
+      } }]);
+      assert.deepEqual(payload(typed), payload(voice));
+      assert.match(typed, /The participant typed in the call chat. Reply by voice only/);
+      assert.doesNotMatch(tagged, /The participant typed/);
       assert.match(tagged, /Irodori-TTS v5/);
       assert.match(tagged, /exactly one short English/);
       assert.match(tagged, /No emoji/);
@@ -153,6 +159,9 @@ test('voice-enabled Copilot reuses Irodori instructions for both local and remot
     assert.ok(prompt.length < before.length / 3);
     assert.doesNotMatch(prompt, /固有の話し方|finish silently|<whisper>|Plain assistant text/);
     assert.match(prompt, /Irodori voice turn/);
+    const typed = agent['buildPrompt']([{ ...turn, message: { ...turn.message, voice: { ...voice, typed: true } } }]);
+    assert.match(typed, /The participant typed in the call chat. Reply by voice only/);
+    assert.doesNotMatch(typed, /messageId|replyToMessageId/);
     const plain = agent['buildPrompt']([{ ...item, message: { ...message, kind: 'voice' } }]);
     assert.match(plain, /Plain voice turn. No speech tags/);
     const chat = agent['buildPrompt']([item]);

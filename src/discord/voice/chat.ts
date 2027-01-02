@@ -1,4 +1,4 @@
-import type { Client, Guild, VoiceChannel, VoiceState } from 'discord.js';
+import { MessageType, type Client, type Guild, type Message, type VoiceChannel, type VoiceState } from 'discord.js';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { apiVoice, localVoiceName } from '../../core/config.js';
@@ -13,7 +13,7 @@ import { createSpeech, type Speech } from './speech.js';
 import { connectVoice, type VoiceInput, type VoiceTransport } from './transport.js';
 
 type VoiceMessage = IncomingMessage & { kind: 'voice'; requesterId: string; voice: VoiceTurn };
-type Conversation = (message: VoiceMessage, guildId: string) => Promise<void>;
+type Conversation = (message: VoiceMessage, guildId: string, attachments?: Message['attachments']) => Promise<void>;
 const inputStatus: Record<VoiceInput, string> = {
   source: 'Discord から話者情報が届きました。音声の受信待ちです。',
   packet: '音声パケットを受信しました。',
@@ -59,8 +59,8 @@ const joined = '🎙️ **通話に参加しました**';
 const listening = '**この通話では音声認識が有効です。** 途中参加者も含め、Bot と以前の停止設定が残っている人を除く全員が対象です。'
   + '\n自分の声を送信したくない場合はマイクをミュートするか、通話から退出してください。認識状態は `/voice status` で確認できます。'
   + '\n管理者は `/voice leave` でこのサーバーの通話から Bot を退出させられます。'
-  + '\n読み上げ中も発話を文字にして AI に送り、通話のチャットと同じ履歴・ツールを使います。必要なときに返事をします。返事は音声のみです。操作の承認はチャットで行います。'
-  + '\n停止後も履歴は残ります。GROWTH が有効なら発話と返事を保存して学習に使い、設定により学習用 AI にも送ります。自分の履歴は `/voice history` で確認できます。';
+  + '\n読み上げ中も発話を文字にして AI に送ります。この通話のチャットへの投稿も、既定ではメンションなしで AI に送ります。返事は音声のみです。操作の承認はチャットで行います。'
+  + '\n停止後も履歴は残ります。GROWTH が有効なら発話・投稿と返事を保存して学習に使い、設定により学習用 AI にも送ります。自分の履歴は `/voice history` で確認できます。';
 
 export class VoiceChat {
   private readonly rooms = new Map<string, Room>();
@@ -261,7 +261,9 @@ export class VoiceChat {
     const room: Room = {
       channel, speakers: new Map([[userId, speaker]]), optedOut: new Set(optedOut), announcing: false,
       connected: false, pending: 0, reported,
-      recognition: new RecognitionQueue(this.speech, (speaker, startedAt, heard) => this.submit(room, speaker, startedAt, heard)),
+      recognition: new RecognitionQueue(this.speech, (speaker, startedAt, heard) => {
+        if (!this.answer(room, speaker, startedAt, heard)) void this.submit(room, speaker, heard);
+      }),
       playback: new PlaybackQueue({
         synthesis: () => this.speech.forVoice(this.currentVoice(guildId)),
         play: (...args) => room.transport!.play(...args),
@@ -339,7 +341,7 @@ export class VoiceChat {
     if (!speaker && !room.optedOut.has(userId) && room.announcing) return '通話チャットに案内を投稿してから音声認識を開始します。';
     if (!speaker) return 'あなたの音声認識はオフです。ご自身で /voice join を実行してください。';
     const muted = channel.guild.voiceStates.cache.get(userId)?.mute;
-    return 'あなたの音声認識はオンです。' + (muted ? 'マイクがミュートされています。' : speaker.status) + (room.problem ?? '');
+    return 'あなたの音声認識はオンです。' + (muted ? 'マイクがミュートされています。' : '') + speaker.status + (room.problem ?? '');
   }
 
   // Moving or disconnecting only revokes the current participant's stream.
@@ -389,13 +391,32 @@ export class VoiceChat {
     logger.warn('[Voice] ' + room.problem);
   }
 
-  private submit(room: Room, speaker: Speaker, startedAt: number, heard: string) {
+  // Resolve the participant synchronously. A filtered post must not refresh
+  // the idle timer or answer a pending question.
+  textHandler(message: Message) {
+    if (!message.guildId) return;
+    const room = this.rooms.get(message.guildId);
+    if (!room?.connected || room.channel.id !== message.channelId) return;
+    const speaker = room.speakers.get(message.author.id);
+    if (!speaker?.active) return;
+    return {
+      answer: () => this.answer(room, speaker, performance.now(), message),
+      submit: () => {
+        room.idle.refresh();
+        return this.submit(room, speaker, message.content, message);
+      },
+    };
+  }
+
+  private answer(room: Room, speaker: Speaker, startedAt: number, input: string | Message) {
+    if (!consumeVoiceAnswer(room.channel.id, speaker.userId, speaker.signal, startedAt, input)) return false;
+    room.idle.refresh();
+    speaker.report('回答を受け付けました。');
+    return true;
+  }
+
+  private submit(room: Room, speaker: Speaker, content: string, post?: Message) {
     const { userId, signal } = speaker;
-    // Keep ASR available while the agent waits for a spoken clarification.
-    if (consumeVoiceAnswer(room.channel.id, userId, signal, startedAt, heard)) {
-      speaker.report('回答を受け付けました。');
-      return;
-    }
     const member = room.channel.guild.voiceStates.cache.get(userId)?.member;
     if (signal.aborted || !member || member.user.bot) return;
     const failed = () => {
@@ -403,19 +424,20 @@ export class VoiceChat {
     };
     speaker.report('AI の返事を待っています。');
     room.pending++;
-    // Growth expects a decimal source key. It is never a Discord reply target.
-    const id = BigInt('0x' + randomBytes(16).toString('hex')).toString();
-    void this.conversation({
+    // Keep the original source for learning. Only speech needs a synthetic ID.
+    const id = post?.id ?? BigInt('0x' + randomBytes(16).toString('hex')).toString();
+    return this.conversation({
       id, kind: 'voice', channelId: room.channel.id, requesterId: userId,
-      author: member.user.username, content: heard,
+      author: post?.author.username ?? member.user.username, content,
+      replyToMessageId: post?.type === MessageType.Reply ? post.reference?.messageId : undefined,
       voice: {
-        irodori: true,
+        irodori: true, typed: !!post,
         signal, speak: room.playback.forTurn(speaker), failed,
         stopSpeaking: () => room.playback.stopSpeaking(speaker),
         silent: () => {
           if (!signal.aborted) speaker.report('今回は返事を見送りました。聞き取りを続けています。');
         },
       },
-    }, room.channel.guild.id).catch(failed).finally(() => { room.pending--; });
+    }, room.channel.guild.id, post?.attachments).catch(failed).finally(() => { room.pending--; });
   }
 }
