@@ -34,6 +34,8 @@ export function textWatch(message: Message, filter: ResponseFilter) {
   return message.react(reaction).then(() => true, () => true);
 }
 
+const voiceInvitation = /^<@!?(\d+)>\s*通話に(?:参加して|入って|来て|きて)(?:ください)?[！!。]*$/u;
+
 export async function receive(ctx: MessageContext, message: Message) {
   if (message.author.bot || message.webhookId || message.system || message.interaction || message.interactionMetadata) return;
   if ((!message.content && !message.attachments.size) || ctx.duplicate(message.id)) return;
@@ -47,7 +49,7 @@ export async function receive(ctx: MessageContext, message: Message) {
   if (!ctx.filter.shouldRespond(message, botId, !!inCall)) return;
   // A reply ping or a quoted invitation must never start voice recognition.
   if (ctx.voice && message.guild && !message.attachments.size &&
-      /^<@!?(\d+)>\s*通話に(?:来|き)て[！!。]*$/u.exec(message.content.trim())?.[1] === botId &&
+      voiceInvitation.exec(message.content.trim())?.[1] === botId &&
       message.mentions.users.has(botId)) {
     const joined = await ctx.voice.joinFromMention(message.guild, message.author.id);
     await message.react(joined ? '🎙️' : '❌').catch(() => {});

@@ -196,6 +196,21 @@ test('a direct invitation joins the author’s call once and uses reactions with
   assert.deepEqual(f.played, ['返事こんにちは。']);
 });
 
+test('a request to participate in the call goes directly to voice, not the conversation agent', async t => {
+  const f = fixture(t);
+  const { post, text } = callChat(t, f);
+  const react = t.mock.fn(async (_emoji: string) => {});
+  const mention = { mentions: { users: new Map([['99', f.client.user]]) }, react };
+  for (const request of ['通話に参加して', '通話に参加してください。', '通話に入って！', '通話に来てください']) {
+    await post('<@99> ' + request, '1', mention);
+    assert.equal(f.hooks?.allowed('1'), true, request);
+    f.voice.leave(f.guild.id);
+  }
+  assert.deepEqual(react.mock.calls.map(c => c.arguments[0]), ['🎙️', '🎙️', '🎙️', '🎙️']);
+  assert.equal(text.mock.callCount(), 0);
+  assert.equal(f.conversation.mock.callCount(), 0);
+});
+
 test('automatic joining requires an explicit standalone mention of this bot in an enabled channel', async t => {
   const f = fixture(t);
   const { post, filter, text } = callChat(t, f);
@@ -208,12 +223,14 @@ test('automatic joining requires an explicit standalone mention of this bot in a
   await post(invite, '1', { react });
   await post('> ' + invite, '1', mention);
   await post(invite + 'って言えばいい？', '1', mention);
-  assert.equal(text.mock.callCount(), 5);
+  await post('<@99> 通話に参加してる？', '1', mention);
+  await post('<@99> 通話に参加してほしくない', '1', mention);
+  assert.equal(text.mock.callCount(), 7);
   await post(invite, '99', mention);
   await post(invite, '1', { ...mention, webhookId: '555' });
   filter.setOverride(f.channel.id, 'off');
   await post(invite, '1', mention);
-  assert.equal(text.mock.callCount(), 5);
+  assert.equal(text.mock.callCount(), 7);
   assert.equal(react.mock.callCount(), 0);
   assert.equal(f.connect.mock.callCount(), 0);
 });
