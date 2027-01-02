@@ -66,13 +66,28 @@ export function createMotionLayer(root, faces) {
   }
 
   function expression(pose) {
+    // Happy already closes the eyes. Summing a full Idle blink or a wink
+    // on top pushes the eyelids through the face on Wakaba's GLB.
+    const moods = ['Happy', 'Sad', 'Angry', 'Surprised'];
+    const total = moods.reduce((sum, name) => sum + Math.max(0, pose[name] || 0), 0);
+    const remaining = Math.max(0, 1 - total);
+    const wink = Math.max(0, pose.Wink_L || 0, pose.Wink_R || 0);
+    if (!total && !wink && !pose.Blink) return;
     for (const { morphTargetDictionary: slots, morphTargetInfluences: values } of faces) {
-      for (const [name, value] of Object.entries(pose)) {
+      function set(name, value) {
         const slot = slots[name];
-        if (slot === undefined || !(value > 0)) continue;
+        if (slot === undefined || value === values[slot]) return;
         weights.push([values, slot, values[slot]]);
-        values[slot] = Math.max(values[slot], value);
+        values[slot] = value;
       }
+      for (const name of moods) {
+        if (pose[name] > 0) set(name, pose[name] / Math.max(1, total));
+      }
+      for (const name of ['Wink_L', 'Wink_R']) {
+        if (pose[name] > 0) set(name, pose[name] * remaining);
+      }
+      const blink = Math.max(values[slots.Blink] ?? 0, pose.Blink || 0);
+      set('Blink', blink * remaining * (1 - wink));
     }
   }
 

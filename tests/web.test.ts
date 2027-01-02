@@ -105,6 +105,23 @@ test('Web rejects oversized input and cancels in-flight messages when clearing',
   assert.deepEqual((await (await post('state', {}, cookie)).json() as any).turns, []);
 });
 
+test('Web returns the gesture for replay but passes only speech to the synthesizer', async t => {
+  const motion = { durationMs: 1250, tracks: [{ part: 'nod' as const, values: [40, -10, 25] }] };
+  const { post, enter, heard } = await fixture(t, async () => ({
+    answer: 'うん！', speech: '[cheerful] うん！', motion,
+  }));
+  const cookie = await enter();
+  const turn = await (await post('chat', { question: 'うなずいて', voice: true }, cookie)).json() as any;
+  assert.deepEqual(turn.motion, motion);
+  assert.equal(turn.answer, 'うん！');
+  assert.ok(!('speech' in turn));
+  const state = await (await post('state', {}, cookie)).json() as any;
+  assert.deepEqual(state.turns, [turn]);
+  await (await post('audio', { id: turn.id }, cookie)).arrayBuffer();
+  assert.deepEqual(heard, ['[cheerful] うん！']);
+  assert.equal((await post('chat', { question: 'はい', voice: false, motion }, cookie)).status, 400);
+});
+
 test('Web refreshes the character without passing any Discord content or tools to the model', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-conversation-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -133,4 +150,31 @@ test('Web refreshes the character without passing any Discord content or tools t
     assert.equal(turn.speech, '[calm] わかばです。');
     assert.equal(turn.motion, undefined);
   }
+});
+
+test('Web can vary the last motion without carrying earlier tracks or speech tags into a follow-up', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-motion-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ language: 'ja', replyStyle: 'natural' }));
+  fs.writeFileSync(path.join(dir, 'personality.md'), 'わかば');
+  const motion = { durationMs: 1500, tracks: [{ part: 'raiseL' as const, values: [65, 70] }] };
+  const prior = {
+    id: 'previous', time: 0, question: '左手を上げて', answer: 'はい！', speech: '[happy] はい！', motion,
+  };
+  const assistant = conversation({ WORKSPACE_DIR: dir, AGENT_MODEL: 'test' }, async (_url, options) => {
+    const { input } = JSON.parse(String(options?.body));
+    assert.equal(input[1].content, prior.answer);
+    assert.deepEqual(JSON.parse(input[3].content), { reply: prior.answer, motion });
+    assert.equal(input[4].content, '今度は逆の手で');
+    assert.ok(!JSON.stringify(input).includes('[happy]'));
+    return Response.json({ status: 'completed', output: [{
+      type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+        reply: '右手だね！', motion: { durationMs: 1600, tracks: [{ part: 'raiseR', values: [65, 70] }] },
+      }) }],
+    }] });
+  });
+  const result = await assistant.reply([{ ...prior, id: 'older' }, prior], '今度は逆の手で', false, new AbortController().signal);
+  assert.equal(result.answer, '右手だね！');
+  assert.equal(result.speech, result.answer);
+  assert.equal(result.motion?.tracks[0].part, 'raiseR');
 });
