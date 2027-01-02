@@ -237,7 +237,29 @@ test('the voice tool cannot follow a caller to a different channel or act after 
   assert.equal(await f.command('join'), joined);
 });
 
-test('the join tool requires an explicit mention and respects filters even if the AI attempts to join', async t => {
+test('a plain invitation follows watch settings and still requires the model to request a join', async t => {
+  const f = fixture(t);
+  const { post, filter, text, react, join } = callChat(t, f);
+  const invite = () => post('通話に参加して', '2', { react });
+  await invite();
+  assert.equal(text.mock.callCount(), 0);
+  filter.setOverride(f.channel.id, 'all');
+  await invite();
+  assert.equal(text.mock.callCount(), 1);
+  assert.equal(f.connect.mock.callCount(), 0);
+  assert.deepEqual(await join(), { message: joined, delivered: true });
+  assert.equal(f.connect.mock.calls[0].arguments[0], f.channel);
+  f.voice.leave(f.guild.id);
+  filter.setOverride(f.channel.id, 'keyword', ['わかば']);
+  await invite();
+  assert.equal(text.mock.callCount(), 1);
+  await post('わかば、一緒に話そうよ', '2', { react });
+  assert.equal(text.mock.callCount(), 2);
+  assert.equal((await join()).delivered, true);
+  assert.deepEqual(react.mock.calls.map(call => call.arguments[0]), ['🎙️', '🎙️']);
+});
+
+test('the join tool rejects quotes, reply pings and posts aimed at others even in watch all', async t => {
   const f = fixture(t);
   const { post, filter, text, react, mention, join } = callChat(t, f);
   const invite = '<@99> 通話に来て';
@@ -250,11 +272,15 @@ test('the join tool requires an explicit mention and respects filters even if th
   assert.match((await join()).message, /メンション/);
   await post(invite, '1', { react });
   assert.match((await join()).message, /メンション/);
+  await post('> 通話に参加して', '1', { react });
+  assert.match((await join()).message, /メンション/);
+  await post('<@88> 通話に来て', '1', { react, mentions: { users: new Map([['88', {}]]) } });
+  assert.match((await join()).message, /メンション/);
   await post(invite, '99', mention);
   await post(invite, '1', { ...mention, webhookId: '555' });
   filter.setOverride(f.channel.id, 'off');
   await post(invite, '1', mention);
-  assert.equal(text.mock.callCount(), 4);
+  assert.equal(text.mock.callCount(), 6);
   assert.equal(react.mock.callCount(), 0);
   assert.equal(f.connect.mock.callCount(), 0);
 });

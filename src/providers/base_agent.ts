@@ -227,12 +227,13 @@ export abstract class BaseAgent implements Agent {
 
   private async sendMessages(items: QueuedMessage[], turn: Omit<ActiveRequest, 'queue' | 'meter'>): Promise<boolean> {
     const received = items.filter(item => item.message.kind !== 'draft').length;
+    const source = items.findLast(item => item.message.kind !== 'draft')?.message;
     for (let attempt = 1; attempt <= this.maxRetries && !this.disposed; attempt++) {
       if (turn.voice?.signal.aborted) return false;
       const controller = this.attemptController = new AbortController();
       const request: ActiveRequest = {
         ...turn, queue: this.queue, queueLifetime: this.queueLifetime.signal,
-        slashCommand: items.findLast(item => item.message.kind !== 'draft')?.message.slashCommand,
+        slashCommand: source?.slashCommand, sourceMessageId: source?.kind ? undefined : source?.id,
         // Retries have separate delivery receipts but share the original input.
         meter: this.counter.startRequest(this.logTag(), attempt === 1 ? received : 0), signal: controller.signal,
         react: (action, target) => this.messenger.react(action, target, controller.signal),
@@ -262,6 +263,14 @@ export abstract class BaseAgent implements Agent {
         }
         if (!request.partialSend && !request.sendFailed) {
           if (hasDiscordOutcome(request) || request.questionAsked) return true;
+          if (outcome === 'done' && request.commandFallback && request.sourceMessageId && !request.voice) {
+            // The provider may finish without calling send_message after a
+            // rejected invitation. Deliver the reason once, never retry the join.
+            try {
+              await this.messenger.sendMessage(request.channelId, request.commandFallback, request.sourceMessageId);
+              return true;
+            } catch { /* Use the normal delivery error below. */ }
+          }
           // A voice turn may end without sending anything. Failed attempts and
           // failed tools still follow the normal error and retry paths.
           if (outcome === 'done' && request.kind === 'voice' && request.voice && !request.toolFailed) {

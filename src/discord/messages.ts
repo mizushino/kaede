@@ -41,6 +41,16 @@ export function textWatch(message: Message, filter: ResponseFilter) {
   return message.react(reaction).then(() => true, () => true);
 }
 
+// The response filter already handles mention, keyword, all and off. An
+// ordinary post that passed it can invite the bot without another mention.
+function canInvite(message: Message, botId: string) {
+  const lines = message.content.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('>'));
+  if (message.mentions.users.has(botId) &&
+      lines.some(line => line.includes(`<@${botId}>`) || line.includes(`<@!${botId}>`))) return true;
+  return message.type === MessageType.Default && lines.length > 0 && !message.mentions.users.size &&
+    !message.mentions.everyone && !message.mentions.roles?.size && !/<@!?\d+>/.test(message.content);
+}
+
 export async function receive(ctx: MessageContext, message: Message) {
   if (message.author.bot || message.webhookId || message.system || message.interaction || message.interactionMetadata) return;
   if ((!message.content && !message.attachments.size) || ctx.duplicate(message.id)) return;
@@ -54,11 +64,8 @@ export async function receive(ctx: MessageContext, message: Message) {
   if (!ctx.filter.shouldRespond(message, botId, !!inCall)) return;
   if (inCall) return inCall.submit();
 
-  // Pin the caller's room before any asynchronous work. A reply ping alone
-  // does not authorize starting voice recognition.
-  const invitation = ctx.voice && message.guild && message.mentions.users.has(botId) &&
-    message.content.split('\n').some(line => !line.trimStart().startsWith('>') &&
-      (line.includes(`<@${botId}>`) || line.includes(`<@!${botId}>`)))
+  // Pin the caller's room before any asynchronous work.
+  const invitation = ctx.voice && message.guild && canInvite(message, botId)
     ? { channelId: message.guild.voiceStates.cache.get(message.author.id)?.channelId,
         react: (emoji: string) => message.react(emoji) } : undefined;
   await processConversation(ctx, {

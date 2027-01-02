@@ -18,8 +18,14 @@ export async function runSlashCommand(args: unknown, request?: ActiveRequest) {
   request.toolStarted = true;
   const finish = beginDelivery(request);
   try {
-    const result = await request.slashCommand(input, request.signal);
+    const command = request.slashCommand;
+    const result = await command(input, request.signal);
     if (result.delivered) request.discordActionCompleted = true;
+    // Join failures are fixed, user-facing messages. Never forward arbitrary
+    // tool output or the provider's private final text to Discord.
+    if (command === request.slashCommand) {
+      request.commandFallback = input.command === '/voice join' && !result.delivered ? result.message : undefined;
+    }
     return result;
   } finally {
     finish();

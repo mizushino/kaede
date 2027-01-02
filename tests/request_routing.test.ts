@@ -659,6 +659,51 @@ test('an empty provider completion without a delivery, draft or question fails t
   assert.deepEqual(errors, ['2:返信を送信できませんでした。']);
 });
 
+test('if the model omits send_message after a rejected join, deliver its reason once on the original post', async t => {
+  const reason = '先に通常のボイスチャンネルに参加してください。';
+  const channel = Object.create(TextChannel.prototype);
+  const send = channel.send = t.mock.fn(async (_payload: { content: string; reply: { messageReference: string } }) =>
+    ({ id: '999', author: bot }));
+  const client = { channels: { fetch: async () => channel } } as unknown as Client;
+  const { agent, errors, counter } = fixture(t, async request => {
+    await runSlashCommand({ command: '/voice join' }, request);
+  });
+  agent.messenger.sendMessage = (channelId, content, messageId) =>
+    sendDiscordMessage(client, { channelId, content, messageId }, agent.messenger.activeRequest);
+  const join = t.mock.fn(async () => ({ message: reason, delivered: false }));
+  await agent.processMessage({ ...input, content: '通話に参加して', slashCommand: join }, []);
+  assert.equal(join.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 1);
+  const [reply] = send.mock.calls[0].arguments;
+  assert.equal(reply.content, reason);
+  assert.equal(reply.reply.messageReference, input.id);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(counter.getLogs().map(row => row.sent), [1]);
+});
+
+test('a join fallback cannot duplicate a delivered reply or leak into a correction or voice turn', async t => {
+  const slashCommand = async () => ({ message: '参加できませんでした。' });
+  let turn = 0;
+  const { agent, errors } = fixture(t, async request => {
+    await runSlashCommand({ command: '/voice join' }, request);
+    if (++turn === 1) request.meter.sentMessages();
+    if (turn === 2) {
+      acceptSteeredInput(request, { ...input, id: '12', content: 'やっぱりいいよ' });
+      assert.equal(request.commandFallback, undefined);
+      request.questionAsked = true;
+    }
+  });
+  const send = t.mock.fn<Messenger['sendMessage']>();
+  agent.messenger.sendMessage = send;
+  await agent.processMessage({ ...input, slashCommand }, []);
+  await agent.processMessage({ ...input, slashCommand }, []);
+  await agent.processMessage({ ...input, slashCommand, kind: 'voice',
+    voice: { signal: new AbortController().signal, speak() {}, failed() {} } }, []);
+  assert.equal(turn, 3);
+  assert.equal(send.mock.callCount(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('a partial Discord delivery is counted once, cannot be replayed and fails the turn', async t => {
   const channel = Object.create(TextChannel.prototype);
   let sends = 0;
