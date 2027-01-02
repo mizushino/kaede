@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { applyMouth } from './visemes.ts';
 
-export async function mount(stage, signal) {
+export async function mount(stage, signal, mouth) {
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
   const scene = new THREE.Scene();
@@ -41,8 +42,10 @@ export async function mount(stage, signal) {
   scene.add(gltf.scene);
   if (signal.aborted) return dispose();
 
+  const faces = [];
   gltf.scene.traverse(obj => {
     if (obj.isMesh) obj.frustumCulled = false;
+    if (obj.morphTargetDictionary?.A !== undefined) faces.push(obj);
   });
   const mixer = new THREE.AnimationMixer(gltf.scene);
   const idle = THREE.AnimationClip.findByName(gltf.animations, 'Idle');
@@ -71,6 +74,7 @@ export async function mount(stage, signal) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     mixer.update(dt);
+    applyMouth(faces, mouth(dt));
     controls.update();
     renderer.render(scene, camera);
   });

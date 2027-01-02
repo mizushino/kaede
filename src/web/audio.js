@@ -1,4 +1,7 @@
-let context, installed;
+import { VowelMeter, vowels } from './visemes.ts';
+
+const closed = new Float32Array(vowels.length);
+let context, output, installed;
 
 export async function unlockAudio() {
   context ??= new AudioContext();
@@ -11,13 +14,27 @@ function level(samples) {
   return Math.sqrt(sum / samples.length);
 }
 
+export function mouth(dt) {
+  if (!output || context.state !== 'running') return closed;
+  const { analyser, spectrum, meter } = output;
+  analyser.getFloatFrequencyData(spectrum);
+  return meter.update(spectrum, dt);
+}
+
 // Accumulate network fragments and schedule continuous PCM on the browser clock.
+// One analyser per reply keeps the previous vowel out of the next playback.
 export async function play(body, signal) {
   signal.throwIfAborted();
   const analyser = context.createAnalyser();
+  analyser.fftSize = context.sampleRate > 64000 ? 4096 : 2048;
+  analyser.smoothingTimeConstant = 0;
+  const meter = new VowelMeter(context.sampleRate, analyser.fftSize);
+  const spectrum = new Float32Array(analyser.frequencyBinCount);
+  output = { analyser, spectrum, meter };
   analyser.connect(context.destination);
   const reader = body.getReader();
   const stop = () => {
+    if (output?.analyser === analyser) output = undefined;
     analyser.disconnect();
     void reader.cancel().catch(() => {});
   };

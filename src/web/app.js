@@ -1,4 +1,4 @@
-import { listen, play, unlockAudio } from './audio.js';
+import { listen, mouth, play, unlockAudio } from './audio.js';
 
 const $ = id => document.getElementById(id);
 const icon = (button, name) => button.querySelector('use').setAttribute('href', '#' + name);
@@ -74,7 +74,7 @@ function enter(data) {
   bottom();
   import('./avatar.js').then(async ({ mount }) => {
     if (signal.aborted) return;
-    await mount($('stage'), signal);
+    await mount($('stage'), signal, mouth);
     if (signal.aborted) return;
     $('loading').hidden = true;
   }).catch(() => {
