@@ -7,6 +7,8 @@ import { test, type TestContext } from 'node:test';
 import { webServer } from '../src/web/server.js';
 import { conversation, type Conversation } from '../src/web/conversation.js';
 
+const timing = { release: 'timed' as const, moves: [], holdMs: 1000, returnMs: 900 };
+
 async function fixture(t: TestContext, reply?: Conversation['reply']) {
   const origins = new Set<string>();
   const heard: string[] = [];
@@ -106,7 +108,7 @@ test('Web rejects oversized input and cancels in-flight messages when clearing',
 });
 
 test('Web returns the gesture for replay but passes only speech to the synthesizer', async t => {
-  const motion = { durationMs: 1250, tracks: [{ part: 'nod' as const, values: [40, -10, 25] }] };
+  const motion = { ...timing, durationMs: 1250, tracks: [{ part: 'nod' as const, values: [40, -10, 25] }] };
   const { post, enter, heard } = await fixture(t, async () => ({
     answer: 'うん！', speech: '[cheerful] うん！', motion,
   }));
@@ -139,7 +141,7 @@ test('Web refreshes the character without passing any Discord content or tools t
     assert.equal(body.text.format.strict, true);
     return Response.json({ status: 'completed', output: [{
       type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
-        reply: '[calm] わかばです。', motion: { durationMs: 1200, tracks: [] },
+        reply: '[calm] わかばです。', motion: { ...timing, durationMs: 1200, tracks: [] },
       }) }],
     }] });
   });
@@ -148,7 +150,7 @@ test('Web refreshes the character without passing any Discord content or tools t
     const turn = await assistant.reply([], '名前は？', true, new AbortController().signal);
     assert.equal(turn.answer, 'わかばです。');
     assert.equal(turn.speech, '[calm] わかばです。');
-    assert.equal(turn.motion, undefined);
+    assert.deepEqual(turn.motion, { ...timing, durationMs: 1200, tracks: [] });
   }
 });
 
@@ -157,7 +159,7 @@ test('Web can vary the last motion without carrying earlier tracks or speech tag
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ language: 'ja', replyStyle: 'natural' }));
   fs.writeFileSync(path.join(dir, 'personality.md'), 'わかば');
-  const motion = { durationMs: 1500, tracks: [{ part: 'raiseL' as const, values: [65, 70] }] };
+  const motion = { ...timing, durationMs: 1500, tracks: [{ part: 'raiseL' as const, values: [65, 70] }] };
   const prior = {
     id: 'previous', time: 0, question: '左手を上げて', answer: 'はい！', speech: '[happy] はい！', motion,
   };
@@ -169,7 +171,7 @@ test('Web can vary the last motion without carrying earlier tracks or speech tag
     assert.ok(!JSON.stringify(input).includes('[happy]'));
     return Response.json({ status: 'completed', output: [{
       type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
-        reply: '右手だね！', motion: { durationMs: 1600, tracks: [{ part: 'raiseR', values: [65, 70] }] },
+        reply: '右手だね！', motion: { ...timing, durationMs: 1600, tracks: [{ part: 'raiseR', values: [65, 70] }] },
       }) }],
     }] });
   });

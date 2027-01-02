@@ -1,34 +1,115 @@
-import { Euler, Quaternion } from 'three';
-
-// Track samples are equally spaced *inside* the duration. The implicit end
-// points are the current Idle pose, even when tracks have different lengths.
-export function sample(values, progress) {
-  if (progress <= 0 || progress >= 1) return 0;
-  const t = progress * (values.length + 1);
-  const i = Math.floor(t);
-  const u = t - i;
-  const from = values[i - 1] ?? 0, to = values[i] ?? 0;
-  return (from + (to - from) * u * u * (3 - 2 * u)) / 100;
-}
+import { Euler, Quaternion, Vector3 } from 'three';
+import { choreography, ease } from './timing.js';
 
 const rad = Math.PI / 180;
 function rotation(x, y, z) {
   return new Quaternion().setFromEuler(new Euler(x * rad, y * rad, z * rad, 'ZXY'));
 }
 
-export function createMotionLayer(root, faces) {
-  let current, start;
+export function createMotionLayer(root, faces, jumpClip, walkClip) {
+  const timeline = choreography();
   const bones = new Map();
   root.traverse(node => bones.set(node.name, node));
-  const rotations = new Map(), weights = [];
+  const transforms = new Map(), weights = [];
 
-  function edit(name) {
-    const q = bones.get(name)?.quaternion;
-    if (q && !rotations.has(q)) rotations.set(q, q.clone());
-    return q;
+  function save(value) {
+    if (value && !transforms.has(value)) transforms.set(value, value.clone());
+    return value;
   }
+  function edit(name) { return save(bones.get(name)?.quaternion); }
   function rotate(name, x, y, z) {
     if (x || y || z) edit(name)?.multiply(rotation(x, y, z));
+  }
+
+  // Sample authored body tracks over Idle; the face stays independent.
+  function bind(clip) {
+    const bindings = [];
+    for (const track of clip?.tracks ?? []) {
+      const [name, key] = track.name.split('.');
+      if (!['position', 'quaternion', 'scale'].includes(key)) continue;
+      const target = bones.get(name)?.[key];
+      if (target) bindings.push({ target, sample: track.createInterpolant(), value: target.clone() });
+    }
+    if (!bindings.length) return;
+    return (phase, weight) => {
+      for (const { target, sample, value } of bindings) {
+        value.fromArray(sample.evaluate(phase * clip.duration));
+        if (target.isQuaternion) save(target).slerp(value, weight);
+        else save(target).lerp(value, weight);
+      }
+    };
+  }
+  const jump = bind(jumpClip), walk = bind(walkClip);
+  function leap(phase) {
+    if (jump) jump(phase, ease(phase / .12) * ease((1 - phase) / .16));
+    else {
+      const t = (phase - .3) / .3;
+      save(root.position).y += Math.max(0, .18 * 4 * t * (1 - t));
+    }
+  }
+
+  function stride(phase, dx, dz) {
+    const weight = ease(phase / .24) * ease((1 - phase) / .24);
+    const cycles = Math.max(1, Math.round(Math.hypot(dx, dz) / .41));
+    const t = phase * cycles % 1;
+    walk?.(dz < 0 ? 1 - t : t, weight * Math.min(1, Math.hypot(dx, dz) / .32));
+    // Angle the body into a side step without turning away to back up.
+    const yaw = Math.atan2(dx, Math.abs(dz)) * weight;
+    save(root.quaternion).multiply(rotation(0, yaw / rad * .75, 0));
+    rotate('Head', 0, -yaw / rad * .3, 0);
+  }
+
+  function place({ x, z }) {
+    if (!x && !z) return;
+    // Orthographic projection has no depth falloff. Apply it to the model
+    // around the horizon while keeping the camera and orbit target unchanged.
+    const size = 1 / (1 - .45 * z);
+    save(root.scale).multiplyScalar(size);
+    const p = save(root.position);
+    p.x = (p.x + x) * size;
+    p.y = p.y * size + .66 * (1 - size);
+    p.z = p.z * size + z;
+  }
+
+  function liftLeg(side, amount) {
+    if (!amount) return;
+    const up = Math.max(0, amount), back = Math.max(0, -amount);
+    rotate(side + 'UpperLeg', -34 * up + 7 * back, 0, 0);
+    rotate(side + 'LowerLeg', 55 * up + 50 * back, 0, 0);
+    rotate(side + 'Foot', -5 * up - 12 * back, 0, 0);
+    rotate('Skirt_Front_' + side[0] + '_01', 24 * up, 0, 0);
+  }
+
+  const pivot = new Vector3();
+  function lowerBody(move, phase, pose) {
+    const jumping = move?.startsWith('jump');
+    const spin = move?.endsWith('L') ? 1 : move?.endsWith('R') ? -1 : 0;
+    if (jumping) leap(phase);
+    // Transfer weight onto the supporting foot as the other knee lifts.
+    const step = spin && !jumping ? Math.sin(Math.PI * phase) ** 2 : 0;
+    const left = (pose.legL || 0) * (1 - step) + (spin > 0 ? .8 * step : 0);
+    const right = (pose.legR || 0) * (1 - step) + (spin < 0 ? .8 * step : 0);
+    liftLeg('Left', left);
+    liftLeg('Right', right);
+    const shift = Math.abs(right) - Math.abs(left);
+    const hips = bones.get('Hips');
+    if (shift && hips) {
+      save(hips.position).x += .038 * shift;
+      for (const side of ['Left', 'Right']) rotate(side + 'UpperLeg', 0, 0, 5 * shift);
+    }
+    if (!spin) return;
+    // Rotate around the planted boot, or the body's centre while airborne.
+    // Interpolate the angle itself: slerp would take the zero-degree shortcut.
+    const foot = bones.get(spin > 0 ? 'RightFoot' : 'LeftFoot');
+    if (jumping || !foot) pivot.set(0, 0, .074);
+    else root.worldToLocal(foot.getWorldPosition(pivot));
+    const turn = jumping ? ease((phase - .28) / .31) : ease((phase - .08) / .84);
+    const yaw = rotation(0, spin * 360 * turn, 0);
+    save(root.position).add(pivot).sub(pivot.applyQuaternion(yaw));
+    save(root.quaternion).multiply(yaw);
+    const follow = spin * Math.sin(turn * 2 * Math.PI);
+    rotate('Chest', 0, 10 * follow, 0);
+    rotate('Tail_01', 0, 0, 24 * follow);
   }
 
   function arm(side, sign, raise, swing, spread, fist) {
@@ -92,24 +173,21 @@ export function createMotionLayer(root, faces) {
   }
 
   return {
-    play(motion, now = performance.now()) {
-      current = motion;
-      start = now;
-    },
+    play: timeline.play,
     // Three's mixer can skip unchanged tracks. Restore the exact base pose
     // before advancing Idle so additive rotations never accumulate.
     restore() {
-      for (const [q, base] of rotations) q.copy(base);
-      rotations.clear();
+      for (const [value, base] of transforms) value.copy(base);
+      transforms.clear();
       for (const [values, slot, base] of weights) values[slot] = base;
       weights.length = 0;
     },
     apply(now) {
-      if (!current) return;
-      const progress = (now - start) / current.durationMs;
-      if (progress >= 1) { current = undefined; return; }
-      const pose = Object.create(null);
-      for (const { part, values } of current.tracks) pose[part] = sample(values, progress);
+      const { pose, position, move, phase, dx, dz } = timeline.frame(now);
+      if (dx || dz) stride(phase, dx, dz);
+      lowerBody(move, phase, pose);
+      place(position);
+      if (!Object.keys(pose).length) return;
       const { nod = 0, turn = 0, tilt = 0, bow = 0, lean = 0, twist = 0, ears = 0, tail = 0 } = pose;
       const pitch = bow > 0 ? bow * 26 : bow * 9;
       rotate('Spine', pitch * .6, twist * 12, -lean * 8);

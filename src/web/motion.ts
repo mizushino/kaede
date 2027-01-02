@@ -6,15 +6,21 @@ export const motionInstructions = fs.readFileSync('src/web/skills/wakaba-motion/
 
 const track = z.strictObject({
   part: z.enum([
-    'nod', 'turn', 'tilt', 'bow', 'lean', 'twist', 'ears', 'tail',
+    'nod', 'turn', 'tilt', 'bow', 'lean', 'twist', 'ears', 'tail', 'legL', 'legR',
     'raiseL', 'raiseR', 'swingL', 'swingR', 'spreadL', 'spreadR', 'fistL', 'fistR',
     'happy', 'sad', 'angry', 'surprised', 'winkL', 'winkR', 'closeEyes',
   ]),
   values: z.array(z.int().min(-100).max(100)).min(1).max(16),
 });
 const motion = z.strictObject({
-  durationMs: z.int().min(600).max(6000),
+  durationMs: z.int().min(400).max(12000),
+  moves: z.array(z.enum([
+    'jump', 'spinL', 'spinR', 'jumpSpinL', 'jumpSpinR', 'back', 'forward', 'left', 'right', 'home',
+  ])).max(4),
   tracks: z.array(track).max(10),
+  release: z.enum(['timed', 'afterSpeech', 'hold']),
+  holdMs: z.int().min(0).max(30000),
+  returnMs: z.int().min(400).max(6000),
 });
 export type Motion = z.infer<typeof motion>;
 
@@ -26,9 +32,11 @@ export function parsePerformance(text: string): { speech: string; motion?: Motio
   const speech = z.string().parse(data?.reply).trim();
   // A bad gesture must never replace the reply or be read aloud.
   const result = motion.safeParse(data.motion);
-  if (!result.success || !result.data.tracks.length) return { speech };
-  const { tracks, durationMs } = result.data;
+  if (!result.success) return { speech };
+  const { tracks, durationMs, moves } = result.data;
   if (new Set(tracks.map(t => t.part)).size !== tracks.length) return { speech };
-  const intervals = Math.max(...tracks.map(t => t.values.length)) + 1;
-  return { speech, motion: { tracks, durationMs: Math.max(durationMs, intervals * 100) } };
+  const intervals = Math.max(0, ...tracks.map(t => t.values.length));
+  const stepMs = moves.map(move => move.startsWith('jump') ? 1600 : move.startsWith('spin') ? 1200 : 850);
+  const fullBodyMs = moves.length * Math.max(0, ...stepMs);
+  return { speech, motion: { ...result.data, durationMs: Math.max(durationMs, intervals * 100, fullBodyMs) } };
 }

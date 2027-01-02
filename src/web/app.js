@@ -124,13 +124,12 @@ $('question').onkeydown = e => {
   }
 };
 function status(text) { output('voiceState', text); }
-function gesture(motion) {
+function gesture(motion, speech) {
   // A fast answer may arrive while the GLB is still loading.
-  avatar?.then(perform => perform?.(motion));
+  if (motion) avatar?.then(perform => perform?.(motion, performance.now(), speech));
 }
 function stopPlay() {
   playback?.abort();
-  gesture(undefined);
 }
 async function speak(turn, button) {
   stopPlay();
@@ -143,19 +142,21 @@ async function speak(turn, button) {
   $('skip').hidden = false;
   if (call) status('声を準備中…');
   let started = false;
+  const speech = new AbortController();
   try {
     await unlockAudio();
     const stream = await api('audio', { id: turn.id }, signal);
     signal.throwIfAborted();
     await play(stream, signal, () => {
       started = true;
-      gesture(turn.motion);
+      gesture(turn.motion, speech.signal);
       if (call) status('わかばが話しています');
     });
   } catch (e) {
     if (!signal.aborted && !started) gesture(turn.motion);
     if (!signal.aborted) output('error', message(e));
   } finally {
+    speech.abort();
     icon(button, 'speaker');
     button.setAttribute('aria-label', button.title);
     if (playback === action) {
@@ -275,7 +276,10 @@ for (const id of ['clear', 'logout']) {
     try {
       await api(id);
       if (id === 'logout') leave();
-      else { $('messages').replaceChildren(); $('suggestions').hidden = false; output('error', ''); }
+      else {
+        avatar?.then(perform => perform?.(undefined));
+        $('messages').replaceChildren(); $('suggestions').hidden = false; output('error', '');
+      }
     } catch (e) { if (room) output('error', message(e)); }
   };
 }

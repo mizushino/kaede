@@ -51,7 +51,9 @@ export async function mount(stage, signal, mouth) {
   const mixer = new THREE.AnimationMixer(gltf.scene);
   const idle = THREE.AnimationClip.findByName(gltf.animations, 'Idle');
   if (idle) mixer.clipAction(idle).play();
-  const motion = createMotionLayer(gltf.scene, faces);
+  const jump = THREE.AnimationClip.findByName(gltf.animations, 'Jump');
+  const walk = THREE.AnimationClip.findByName(gltf.animations, 'Walk');
+  const motion = createMotionLayer(gltf.scene, faces, jump, walk);
 
   function resize() {
     const w = stage.clientWidth, h = stage.clientHeight;
